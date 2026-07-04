@@ -1,0 +1,49 @@
+:root {
+  --navy:        #1B2A4A;
+  --navy-700:    #243a63;
+  --gold:        #C2A24C;
+  --gold-700:    #9c8038;
+  --cream:       #F4EFE3;
+  --paper:       #FCFAF4;
+  --ink:         #1F2128;
+  --gray:        #383B48;
+  --hairline:    #E2DBCB;
+
+  --color-bg:           var(--cream);
+  --color-surface:      var(--paper);
+  --color-brand:        var(--navy);
+  --color-accent:       var(--gold);
+  --color-accent-ink:   var(--gold-700);
+  --color-text:         var(--ink);
+  --color-text-muted:   var(--gray);
+  --color-border:       var(--hairline);
+  --color-focus:        var(--navy);
+
+  --font-serif: 'Spectral', Georgia, 'Times New Roman', serif;
+  --font-sans:  'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --font-mono:  'IBM Plex Mono', ui-monospace, monospace;
+
+  --fs-meta:       13px;
+  --fs-body:       17px;
+  --fs-lead:       19px;
+  --fs-card-title: 23px;
+  --fs-h:          clamp(28px, 4.2vw, 46px);
+
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px; --sp-9: 96px;
+
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(27,42,74,.05), 0 10px 28px -14px rgba(27,42,74,.18);
+  --shadow-bar:  0 1px 2px rgba(27,42,74,.06), 0 18px 44px -22px rgba(27,42,74,.28);
+
+  --ease: cubic-bezier(.2,.7,.2,1);
+  --dur:  .22s;
+
+  --maxw: 920px;
+
+  /* F-pattern: 11.6vw mantiene la proporción de 197px @ 1700px */
+  --content-left: clamp(90px, 11.6vw, 197px);
+
+  /* Brand name: 20px @ 1700px, se achica proporcionalmente */
+  --brand-name-size: clamp(14px, 1.18vw, 20px);
+}

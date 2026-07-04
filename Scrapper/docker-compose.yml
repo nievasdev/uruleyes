@@ -1,0 +1,56 @@
+# Stack del API de Uruleyes, parametrizado por entorno (prep|prod).
+# Uso:
+#   docker compose --env-file .env.prep up -d --build   # prueba puntual, se apaga a mano
+#   docker compose --env-file .env.prod up -d --build   # siempre arriba (restart: unless-stopped)
+#
+# Postgres NO se dockeriza: corre en el host (ya tiene pgvector compilado),
+# y cada entorno apunta a su propia base (ver .env.prep / .env.prod) para
+# que romper algo en prep/test nunca afecte los datos de prod.
+
+# Nombre de proyecto explícito por entorno: sin esto, .env.prep y .env.prod
+# comparten el mismo proyecto (derivado del nombre del directorio) y el mismo
+# nombre de servicio ("api") — Compose identifica contenedores por
+# proyecto+servicio, no por container_name, así que levantar uno destruía el
+# del otro entorno. Cada entorno necesita su propio proyecto para coexistir.
+name: uruleyes-${ENV_NAME}
+
+services:
+  api:
+    build: .
+    container_name: uruleyes-api-${ENV_NAME}
+    restart: ${RESTART_POLICY}
+    ports:
+      - "${PORT}:${PORT}"
+    environment:
+      PORT: ${PORT}
+      DATABASE_URL: ${DATABASE_URL}
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      EMBED_WORKERS: ${EMBED_WORKERS}
+    # En Linux, "host.docker.internal" no existe por defecto (es una
+    # convención de Docker Desktop en Mac/Windows); esto la habilita
+    # para llegar al Postgres del host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Topes duros: el container nunca puede ahogar al resto de la máquina
+    # (IDE, estudio, otros proyectos), sea cual sea el tráfico real.
+    mem_limit: ${MEM_LIMIT}
+    cpus: ${CPUS}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:' + process.env.PORT + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - api
+
+# Subred fija por entorno (en vez de dejar que Docker la asigne dinámicamente):
+# pg_hba.conf/ufw en el host autorizan por subred, así que si la subred cambia
+# cada vez que se recrea la red (pasó al separar prep/prod en proyectos
+# distintos), esas reglas quedan obsoletas. Fijarla la vuelve estable para
+# siempre, sin importar cuántas veces se haga --build/down/up.
+networks:
+  api:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET}

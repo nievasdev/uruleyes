@@ -1,0 +1,353 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Scraper for the "Leyes Promulgadas" (Promulgated Laws) open dataset from the Uruguayan
+Parliament (parlamento.gub.uy), part of the larger Uruleyes project (sibling directories
+`../app` and `../Frontend`). This `Scrapper/` directory has no git repo of its own.
+
+## Commands
+
+```bash
+npm install
+cp .env.example .env        # then edit DATABASE_URL with real credentials
+
+npx tsx src/index.ts --backfill                    # backfill 1985 -> current year, resumable
+npx tsx src/index.ts --backfill --solo-año=2025    # single year (debug / retry an errored year)
+npx tsx src/index.ts --backfill --dry-run          # fetch only, no DB writes
+npx tsx src/index.ts --diario                      # 14-day sliding window, for cron; chains --textos at the end
+npx tsx src/index.ts --diario --solo-novedades     # same, but skip the email if no new laws found
+npx tsx src/index.ts --textos                      # fetch law texts from IMPO for laws missing them
+npx tsx src/index.ts --textos --limite=10          # cap how many texts to fetch (debug)
+npx tsx src/index.ts --decretos                    # scrape decretos from IMPO (enumerated, 1985->current, resumable)
+npx tsx src/index.ts --decretos --solo-año=2025    # single year (debug / retry an errored year)
+npx tsx src/index.ts --decretos --dry-run          # fetch only, no DB writes
+npx tsx src/index.ts --normalizar                  # parse raw HTML -> leyes + leyes_articulos (incremental)
+npx tsx src/index.ts --normalizar --full           # reprocess everything (e.g. after a parser change)
+npx tsx src/index.ts --resumenes                   # Gemini: plain-language resumen + temas per law (needs GEMINI_API_KEY)
+npx tsx src/index.ts --resumenes --limite=20       # cap how many laws to summarize (debug / test the key)
+npx tsx src/index.ts --embeddings                  # compute missing article embeddings (local model, resumable)
+
+npx tsx src/server.ts                              # Express API on PORT (default 4000)
+
+# npm shortcuts: npm run backfill | npm run dry-run | npm run diario | npm run textos | npm run decretos | npm run normalizar | npm run serve
+npx tsc --noEmit             # typecheck (strict mode); npm run typecheck
+
+npm run lint                 # ESLint (flat config); npm run lint:fix
+npm test                     # Vitest unit tests (pure: busqueda, normalizar, utils, ranking)
+npm run test:int:efimero     # API integration tests on a throwaway Postgres (supertest)
+```
+
+Tests: unit tests live in `src/__tests__/*.test.ts` (pure functions, no DB). Integration tests
+(`*.int.test.ts`) hit the real API via `supertest` against a Postgres provided by
+`scripts/con-pg-efimero.sh` (ephemeral cluster via `initdb`, no Docker). `server.ts` exposes
+`crearApp()`/`iniciarServidor()` and only listens when run as the entry point, so it's importable
+in tests. Tables are created automatically (`CREATE TABLE IF NOT EXISTS`) by
+`src/migrations.ts` on every run — no separate migration step needed. Migrations also
+create the `unaccent` extension and a custom `spanish_unaccent` text search configuration
+(unaccent + spanish_stem) used by all `tsv` columns and search queries, so accent-less
+input ("indemnizacion", "genero") matches accented text; if a `tsv` column predates the
+config, it is dropped and rebuilt automatically (idempotent, ~8s over the full corpus).
+They also create `pg_trgm` + `fuzzystrmatch` and the `busqueda_vocabulario` table
+(corpus words, unaccented, length 4-30, refreshed incrementally at the end of each
+`--normalizar`), used for typo correction: query tokens that don't exist in the corpus
+vocabulary get the closest word by trigram similarity (threshold 0.3), tie-broken by
+dmetaphone phonetic equality → levenshtein → similarity → length ("despdio"→despido,
+"jenero"→genero, "coletiva"→colectiva). Corrected tokens re-enter the synonym map;
+corrections are reported in the `correcciones` response field ("¿quisiste decir…?").
+Identifiers (ley numbers) are extracted before this step and are never fuzzy-matched.
+
+## Architecture
+
+```
+src/
+  index.ts       entry point: parses --backfill/--diario/--dry-run/--solo-año, runs migrations, dispatches
+  db.ts          pg Pool, reads DATABASE_URL from .env
+  migrations.ts  idempotent CREATE TABLE IF NOT EXISTS for both tables
+  scraper.ts     descargarRango(desde, hasta) — fetch + retry/backoff against the Parlamento endpoint
+  backfill.ts    year-by-year loop (1985..current), resumable via scraper_estado, idempotent upserts
+  diario.ts      14-day sliding window, upsert with xmax=0 trick to report nuevas vs existentes
+  textos.ts      IMPO law-text scraper: fetches Texto_Actualizado HTML for laws missing it (chained after --diario)
+  decretos.ts    IMPO decreto scraper: enumerates decretos by number per year (no listing endpoint exists), stores raw HTML
+  resumenes.ts   Gemini (gemini-2.5-flash, free tier): plain-language resumen + controlled-vocab temas per law, batch/resumable
+  normalizar.ts  parses IMPO HTML (cheerio) into `leyes` + `leyes_articulos` (chained after --textos in --diario)
+  mailer.ts      enviarMail() — SMTP daily summary email for --diario (nodemailer)
+  utils.ts       fetchConTimeout, extraerFuenteId, dormir, USER_AGENT
+  busqueda.ts    deterministic query interpreter: ley-number/date pre-parser + synonym expansion (no AI)
+  embeddings.ts  local embedding model (multilingual-e5-small, 384d): --embeddings (articles) + generarEmbeddingsLeyes (law summaries)
+  server.ts      Express API server (read-only, paginated access to the raw table)
+legacy/          earlier exploratory single-file scripts + captured run outputs (reference only)
+```
+
+### Design decisions
+
+1. **Raw storage first**: rows are stored as-is (`payload JSONB`) in
+   `raw_parlamento_leyes_promulgadas`, not normalized. Normalization to a final schema happens
+   later once we have empirical data on the shapes that occur. The *only* transformation
+   applied before storage is deriving `fuente_id` (format `parlamento-ley-<Numero_de_Ley>`) via
+   `extraerFuenteId()` in `utils.ts` — needed as the dedup key.
+2. **One request per year for backfill**: the endpoint
+   (`https://parlamento.gub.uy/transparencia/datos-abiertos/leyes-promulgadas/json`, see
+   `ENDPOINT` in `scraper.ts`) takes `Fechadesde`/`Fechahasta` and has no implicit pagination.
+   Backfill starts at `AÑO_INICIO = 1985` (1935-1984 return empty arrays — confirmed
+   empirically, see `legacy/output4.txt`).
+3. **Resumable**: `scraper_estado` (PK `(scraper_nombre, año)`, `estado` ∈
+   `pendiente|completado|error`) tracks per-year progress. `backfill()` skips years already
+   `completado` unless `--solo-año` is passed (which always reprocesses).
+4. **Idempotent**: `fuente_id` is `UNIQUE` with `ON CONFLICT ... DO UPDATE` in both
+   `backfill.ts` and `diario.ts` — re-running never duplicates rows.
+5. **Dry-run via `--dry-run`**: fetches and logs but writes nothing.
+6. **Diario mode**: `diario.ts` queries the last `VENTANA_DIAS = 14` days (overlap to catch
+   late-published laws) and uses `RETURNING (xmax = 0) AS es_nueva` to report how many rows
+   were genuinely new vs. already-existing updates.
+7. **Daily email summary**: after each `--diario` run (not in `--dry-run`), `mailer.ts` sends
+   a plain-text summary email via SMTP (nodemailer) — sent every day regardless of whether
+   new laws were found, listing any new laws (`Numero_de_Ley`, `Fecha`, `Titulo`) when
+   `nuevas > 0`. Configured via `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`MAIL_FROM`/
+   `MAIL_TO` in `.env`; if any are missing, the send is skipped with a warning (never fatal).
+8. **`--solo-novedades`**: with `--diario`, skips the email entirely if `nuevas === 0` —
+   used for frequent intraday cron checks that should stay silent unless something new
+   was published. The cron (configured in the user's crontab, `TZ=America/Montevideo`)
+   runs a full daily summary at 7am and silent `--solo-novedades` checks every 2h
+   (9-19) for near-real-time detection. Logs go to `~/.local/share/uruleyes-scraper.log`.
+
+9. **Law texts from IMPO** (`textos.ts`): for each law in `raw_parlamento_leyes_promulgadas`
+   without a `completado` row in `raw_impo_textos_leyes`, fetches the `Texto_Actualizado`
+   URL (impo.com.uy, the *updated* text reflecting later amendments — chosen over
+   `Texto_Original`, whose parlamento.gub.uy page redirects to a per-request temporary
+   infolegislativa URL and is therefore not stable) and stores the **raw HTML** (decoded
+   from ISO-8859-1 to UTF-8 — the only transformation). Same key (`fuente_id`), upsert,
+   per-row `estado` (`completado|error`); error rows are retried on the next run, so the
+   chain self-heals. Runs with `CONCURRENCIA = 3` parallel workers. Invoked standalone
+   via `--textos` (bulk) and chained automatically after every non-dry-run `--diario`,
+   so the daily cron also picks up texts for newly promulgated laws.
+
+9b. **Decretos from IMPO** (`decretos.ts`): the executive's decretos are NOT in any
+    open dataset (Parlamento only promulgates leyes), so there is no JSON listing to
+    iterate — they must be **enumerated**. IMPO serves them at
+    `impo.com.uy/bases/decretos/<numero>-<año>` with the full text **inline** (unlike
+    leyes, where the text lives behind a separate `Texto_Actualizado` URL). Numbering
+    restarts at 1 each year (~350-400/year; decreto 86 of 2025 → `86-2025`). Existence
+    is detected by `<title>`: a real decreto has "Decreto N…", a missing/unreleased one
+    falls back to IMPO's login page ("Ingreso - IMPO") — the HTTP is always 200. The
+    scraper walks numbers 1,2,3… in concurrent windows (`VENTANA = 8`) until it hits
+    `MAX_HUECOS = 20` consecutive misses, then stops the year (tolerates gaps from
+    individual unreleased decretos). Raw HTML stored as-is (ISO-8859-1 → UTF-8) in
+    `raw_impo_decretos` (key `impo-decreto-<n>-<año>`), upsert, per-row `estado`
+    (`completado|error`). Resumable via `scraper_estado` (scraper_nombre `decretos`):
+    years marked `completado` are skipped unless `--solo-año` is passed; within a year,
+    numbers already `completado` are skipped on resume. NOT yet normalized or chained
+    into `--diario` — raw storage first, per design decision 1. **Next step:** normalize
+    `raw_impo_decretos` into `decretos`/`decretos_articulos` (reuse the cheerio parser),
+    add embeddings + a search endpoint.
+
+10. **Normalization to `leyes` / `leyes_articulos`** (`normalizar.ts`): parses the raw IMPO
+    HTML with cheerio into search-ready tables. `leyes` holds one row per law (`numero_ley`,
+    `titulo`, `fecha_promulgacion`/`fecha_publicacion`, `firmantes`, `texto_completo`,
+    `acceso`) with a GENERATED `tsvector` column (`spanish` config, titulo weighted A) and
+    GIN index. `leyes_articulos` holds one row per article (`numero` like "1"/"Unico",
+    `ordinal`, `texto`, `notas` from `pre.italica`) with its own tsvector — articles are
+    kept in a **separate table** because they're the right search-result granularity for
+    the lawyer-facing search engine (big laws would drown relevance as single documents).
+    `acceso` ∈ `completo|sin_acceso|sin_texto`: IMPO returns an "Acceso no válido" page
+    for laws not yet publicly released — those are detected, marked `sin_acceso`, and
+    their `raw_impo_textos_leyes` row is flipped back to `error` so `--textos` re-fetches
+    them later (self-healing). Incremental by default (only laws whose raw rows are newer
+    than `fecha_normalizacion`); `--full` reprocesses all. Chained after `--textos` inside
+    every non-dry-run `--diario`, so the cron keeps the search tables current. FTS queries
+    can use `websearch_to_tsquery('spanish', ...)` + `ts_rank` + `ts_headline` over
+    `leyes_articulos.tsv` (verified working). Semantic/embedding search can be layered
+    on later (e.g. pgvector over articles) without schema changes to raw tables.
+
+11. **Plain-language summaries + topic tags with Gemini** (`resumenes.ts`, `--resumenes`):
+    the raw law text has no human-readable summary for result cards, so we precompute one
+    per law with the Gemini API (`gemini-2.5-flash`, free tier) — in the INGESTION, never
+    at query-time (search principle 2). Each call returns `{ resumen, temas }`: `resumen`
+    is a **descriptive, neutral** plain-language summary (what the norm regulates, no legal
+    interpretation/advice — principle 4), `temas` are 1-3 ramas del derecho from a
+    **controlled list** (`RAMAS` in `resumenes.ts`: laboral, penal, civil, tributario,
+    familia…), filtered server-side against that set so the LLM can't invent free-form
+    keywords (which drift and add noise). Stored in `leyes.resumen` / `leyes.temas`
+    (`TEXT[]`) / `leyes.temas_texto` (flat copy of temas — `array_to_string` isn't
+    IMMUTABLE so the array can't go straight into the generated tsv). Both `resumen` and
+    `temas_texto` feed `leyes.tsv` at **weight B** (high value for colloquial queries and
+    for disambiguating "is about" vs "merely mentions"); `temas` also powers faceted
+    filtering by rama. Structured JSON output via Gemini's `responseSchema`. Incremental
+    (`resumen IS NULL`, ordered `numero_ley DESC` so reruns resume where they left off),
+    self-healing (failed laws retried next run). **Free-tier rate limits** (gemini-2.5-flash:
+    10 RPM, 250 RPD): `PAUSA_MS = 6500` (~9/min, under 10 RPM) and `CUOTA_DIARIA = 240` cap
+    per run (margin under 250/day); a 429 after all retries = daily quota exhausted → the run
+    stops cleanly (`break`) and continues next day (quota resets midnight Pacific). Full
+    corpus (~4.7k laws) takes ~3 weeks of daily runs. Needs `GEMINI_API_KEY` in `.env`;
+    if missing, the job warns and no-ops (never fatal). **Embedding chain:** right after
+    summarizing, `--resumenes` calls `generarEmbeddingsLeyes` (`embeddings.ts`) to vectorize
+    the new summaries into `leyes.embedding` (`vector(384)`, HNSW; embeds "Ley N: título\n
+    resumen" with the same e5 model as articles) — so each summary becomes a law-level
+    semantic vector. **Daily cron** (`30 5 * * *` America/Montevideo, after the
+    Pacific-midnight quota reset, before the 7am `--diario`): runs `--resumenes`, and on a
+    full run (no `--limite`) emails ONE report via `mailer.ts` AFTER both summarizing and
+    embedding — laws summarized this run, summaries vectorized, total done vs remaining,
+    percentage, ETA. Debug runs with `--limite=N` skip the email (`limite === undefined`
+    gate in index.ts). **New laws**: the `--diario` chain (after textos→normalizar→article
+    embeddings) also calls `resumenes` + `generarEmbeddingsLeyes`, so newly promulgated laws
+    get summarized + embedded on discovery (no email there — the nightly cron owns the
+    report; the daily cap + 429 stop keep daytime runs from blowing the quota). Surfaced by
+    the API on `/api/leyes`, `/api/leyes/:fuenteId`, `/api/buscar/leyes`. (Law-level
+    `leyes.embedding` is populated but not yet wired into `/api/buscar/leyes` — that
+    endpoint is still pure FTS; hybridizing it like `/api/buscar/articulos` is the natural
+    next step.)
+
+### Data quirks (from the real JSON response)
+
+- All fields come back as **strings**, even numeric-looking ones (`Numero_de_Ley`, `Asunto`,
+  `Leyes_Referenciadas`, etc.).
+- `Asunto` is HTML-wrapped (`<a href="...ficha-asunto/166897/...">166897</a>`) — stored raw,
+  unparsed; parsing happens at normalization time, not in the scraper.
+- `Fecha` appears as ISO (`2026-03-19`) or `DD-MM-YYYY HH:MM`.
+- `Texto_Actualizado` (IMPO link) is empty for laws before ~1985 — expected, not an error.
+  Rows with an empty link are excluded from the `textos.ts` pending query.
+- At least one row has `Numero_de_Ley = "0"` (a 1997 pensión graciable) — its IMPO URL
+  returns a 200 with a stub page; stored as-is, to be dealt with at normalization time.
+- `Leyes_Referenciadas` / `Leyes_que_referencia` are **counts**, not lists of citations.
+- The JSON response can be a bare array or `{ data: [...] }` — `descargarRango()` handles both.
+- Rows without a parseable `Numero_de_Ley` are skipped (counted as "saltadas"), never fatal.
+
+### Networking conventions
+
+- Always fetch via `fetchConTimeout()` (30s `AbortController` timeout).
+- Descriptive `User-Agent` (`USER_AGENT` in `utils.ts`).
+- Retries: `MAX_REINTENTOS=3` with exponential backoff (`BACKOFF_BASE_MS=1000`), in `scraper.ts`.
+- `PAUSA_ENTRE_REQUESTS_MS=500` pause between yearly requests in backfill.
+
+### API server (`src/server.ts`)
+
+Independent Express service exposing read-only, paginated access to the raw table — designed
+so sibling projects (e.g. `../app`) can consume the data over HTTP instead of connecting to
+PostgreSQL directly. It shares only the DB connection (`db.ts`) with the scraper, no other
+state or process.
+
+- `npm run serve` (or `npx tsx src/server.ts`) — listens on `PORT` (default `4000`).
+- `CORS_ORIGIN` env var: comma-separated list of allowed origins; if unset, allows all origins.
+- `GET /health` → `{ "ok": true }`
+- `GET /api/raw/parlamento-leyes-promulgadas?page=1&pageSize=20` (`pageSize` capped at 100,
+  default 20) → rows ordered by `año_consultado DESC, id DESC`, payload returned unmodified:
+  ```json
+  {
+    "data": [{ "id": 1, "fuente_id": "parlamento-ley-20403", "año_consultado": 2025, "fecha_scraping": "...", "payload": { "...": "..." } }],
+    "page": 1,
+    "pageSize": 20,
+    "total": 4755,
+    "totalPages": 238
+  }
+  ```
+
+- `GET /api/raw/impo-textos-leyes?page=1&pageSize=20` — same pagination envelope, but
+  **without** the `html` field (it can be tens of KB per row); returns metadata plus
+  `html_length`. Rows ordered by `id DESC`.
+- `GET /api/raw/impo-textos-leyes/:fuenteId` (e.g. `parlamento-ley-20460`) — single row
+  **with** the full raw `html`; `404` if that law's text hasn't been scraped yet.
+
+- `GET /api/leyes?page=&pageSize=` — paginated list of the normalized `leyes` table
+  **without** `texto_completo` (returns `texto_length`); ordered by `numero_ley DESC`.
+- `GET /api/leyes/:fuenteId` — one law with `texto_completo` plus its `articulos`
+  (`ordinal`, `numero`, `texto`, `notas`); `404` if not normalized.
+- `GET /api/buscar/leyes?q=...&page=&pageSize=` — natural-language search over `leyes.tsv`.
+  `q` first goes through the deterministic pre-parser (`interpretarQuery()` in
+  `src/busqueda.ts`): "ley 19.889" or purely numeric `q` → exact `numero_ley` filter
+  (never fuzzy); relative dates ("después de 2020", "antes de 1995", "entre X y Y",
+  "desde/hasta/en/del YYYY") → `fecha_promulgacion` range; domain stopwords
+  ("ley(es)", "norma(s)") dropped. The remaining conceptual text is tokenized and
+  synonym-expanded (`SINONIMOS` map, colloquial→legal, e.g. inquilino→arrendatario) into
+  a `to_tsquery` — unless `q` has explicit syntax (quotes/OR/`-term`), which is honored
+  verbatim via `websearch_to_tsquery` without synonyms. Implicit-AND with OR fallback
+  when 0 results. Hits include `rank` + `ts_headline` `fragmento`; the response carries
+  `modo` (`"and"`|`"or"`|`"filtros"` — the latter when only filters remain, ordered by
+  `numero_ley DESC`), `filtros` (numero_ley/fecha_desde/fecha_hasta) and `sinonimos`
+  applied, so the frontend can render active filters and "buscando también: …".
+- `GET /api/buscar/articulos?q=...` — same query pipeline, but **hybrid**: a window of up to
+  `CANDIDATOS_FTS` FTS candidates (default 200, env `BUSCAR_CANDIDATOS_FTS`; the FTS branch is the
+  navigable backbone, with the AND→OR cascade) are fused via Reciprocal Rank Fusion (k=60) with
+  the top-50 semantic candidates (cosine over `leyes_articulos.embedding`, pgvector HNSW;
+  the query is embedded locally with multilingual-e5-small, ~10ms). The RRF fusion lives in
+  `src/ranking.ts` (`fusionarRRF`, pure + unit-tested). Anti-noise tuning:
+  semantic candidates need cosine similarity >= 0.85 (`UMBRAL_SIM_SEMANTICA`) and the
+  semantic branch weighs 0.5 vs FTS's 1 in the RRF (`PESO_RAMA_SEMANTICA`) — semantics
+  complements keyword matches rather than competing head-to-head (e5-small compresses
+  similarities, so the threshold alone can't separate fine; see
+  docs/decisiones-busqueda.md). Pre-parser filters
+  (date range, ley number) apply to both branches. Each hit carries `origen`
+  (`fts`|`semantica`|`ambos`) and the response a `semantica` boolean. If pgvector isn't
+  installed or no embeddings exist yet, it degrades cleanly to pure FTS
+  (`semantica: false`). **Pagination is real**: the fused list is sliced by `page`/`pageSize`,
+  so every page is reachable; `total` is the navigable count and `totalCoincidencias` is the
+  honest match count (exact FTS `count(*)` + semantic-only extras), which exceeds `total` only
+  when the FTS window was truncated (then the UI shows "N coincidencias · mostrando las M más
+  relevantes"). This is the primary search endpoint for the lawyer-facing UI.
+- Semantic prerequisites: the `vector` extension must exist in Postgres (pgvector is not
+  in the Arch repos — build from source and `sudo make install`); migrations then add
+  the `embedding vector(384)` column + HNSW index automatically (and just warn if the
+  extension is missing), and `--embeddings` backfills vectors.
+- Search endpoints return `400` if `q` is missing/empty; response envelope adds `q` to the
+  standard pagination fields.
+
+### Search architecture decisions
+
+See `docs/decisiones-busqueda.md` for the agreed search-architecture principles (single
+Postgres, no LLM at query-time, exact match for law/article numbers — never fuzzy, sources
+not legal conclusions / no answer-writing RAG) and the roadmap (unaccent + synonym
+dictionaries → deterministic query pre-parser for dates/type/number → pg_trgm typo
+tolerance → pgvector + RRF only when real coverage complaints appear). Consult it before
+adding search features.
+
+### Deployment (`Dockerfile`, `docker-compose.yml`)
+
+Only the API (`src/server.ts`) is containerized — the scraper/pipeline commands (backfill,
+diario, normalizar, resumenes, embeddings) keep running on the host, cron-scheduled, outside
+Docker. Postgres also stays on the host (pgvector was built from source there) — the container
+reaches it via `host.docker.internal` (mapped to the host gateway via `extra_hosts`, since that
+hostname isn't automatic on Linux like it is on Docker Desktop).
+
+Three environments, only one of which runs continuously:
+- **testing**: this is just the existing local dev flow (host Postgres `uruleyes` db, `npm run
+  serve` by hand) — not dockerized, unchanged.
+- **prep**: dockerized, but started on demand to validate a build before promoting it
+  (`docker compose --env-file .env.prep up -d --build`, `... down` when done). Own database
+  (`uruleyes_prep`) so breaking something here never touches prod data.
+- **prod**: the only one meant to run 24/7 as the public MVP (`restart: unless-stopped` in
+  `.env.prod`). Own database (`uruleyes_prod`). Hard `mem_limit`/`cpus` caps in
+  `docker-compose.yml` so it can never starve the host machine, which is also used for
+  unrelated dev/coursework — that's the point of the resource limits, not a performance target.
+
+Both `.env.prep`/`.env.prod` set `DATABASE_URL` to their own database and `EMBED_WORKERS` (the
+worker-thread pool for query-time semantic embedding inference, see `src/embeddings.ts`) lower
+in prod (1) than prep (2) to trade a bit of semantic-search latency for a smaller CPU footprint.
+`GEMINI_API_KEY`/SMTP vars are intentionally not passed to the container — `server.ts` never
+reads them (only the host-side `resumenes.ts`/`mailer.ts` jobs do).
+
+`CORS_ORIGIN` in `.env.prod` is a placeholder domain (`https://uruleyes.uy`) — update it once
+there's a real domain/reverse proxy in front (see `deploy/Caddyfile` / `deploy/nginx.conf`).
+
+**Host-side prerequisites** (one-time setup on this dev machine, not part of the repo):
+Postgres's `listen_addresses` includes the fixed Docker subnets below plus `172.17.0.1`
+(`docker0`'s gateway — `host.docker.internal` via `extra_hosts: host-gateway` always resolves
+there on Linux regardless of which bridge network the container is actually on, a Docker Engine
+quirk that doesn't apply to Docker Desktop's Mac/Windows VM); `pg_hba.conf` has a `trust` line
+per environment subnet (matches by source IP, not destination); `ufw` allows port 5432 from each
+of those subnets. Each environment's network has a **fixed subnet** pinned in `docker-compose.yml`
+(`networks.api.ipam.config.subnet`, set via `DOCKER_SUBNET` in `.env.prep`/`.env.prod` —
+`172.20.0.0/24`/`172.21.0.0/24`) instead of letting Docker assign one dynamically: pg_hba/ufw
+authorize by subnet, so a subnet that changes on every `--build`/`down`/`up` would silently break
+host DB access. Also: `docker-compose.yml` sets a top-level `name: uruleyes-${ENV_NAME}` — without
+it, `.env.prep` and `.env.prod` share the same Compose project (derived from the directory name)
+and the same service name (`api`), and Compose identifies containers by project+service rather
+than `container_name`, so bringing up one environment would silently delete the other's container.
+`server.ts` runs `ejecutarMigraciones()` before listening (only on the real entry-point path, not
+when imported by integration tests) so a brand-new empty database gets its schema on first boot —
+this only happens at the API container's startup, not via any other trigger.
+
+### Out of scope for this scraper
+
+- Pre-1985 laws (not in this dataset; would need a different scraper for individual pages).
+- Normalization to final schema — deferred until there's empirical evidence of needed shapes.

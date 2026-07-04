@@ -1,0 +1,67 @@
+# Caddyfile — reverse proxy delante del API de Uruleyes
+# ─────────────────────────────────────────────────────────────
+# Termina TLS, comprime respuestas grandes (texto_completo de leyes)
+# y cachea las búsquedas "calientes" para descargar al Node de CPU.
+# Ver docs/prueba-carga.md (mejora de medio plazo: reverse proxy).
+#
+#   caddy run --config deploy/Caddyfile
+#
+# Reemplazá api.uruleyes.uy por tu dominio. En local podés usar
+# `localhost` (Caddy emite un cert interno) o `:8080` (sin TLS).
+
+api.uruleyes.uy {
+	encode zstd gzip            # compresión (el cliente negocia)
+
+	# TLS automático vía Let's Encrypt (con dominio real).
+	# tls tu-email@dominio.uy
+
+	reverse_proxy localhost:4000 {
+		# El API ya manda Cache-Control en /api/leyes/:id; Caddy lo respeta.
+		# Salud del backend para no rutear a una instancia caída:
+		health_uri /health
+		health_interval 10s
+	}
+
+	header {
+		# Endurecimiento básico.
+		-Server
+		X-Content-Type-Options nosniff
+	}
+
+	log {
+		output file /var/log/caddy/uruleyes.log
+		format console
+	}
+}
+
+# ── Caché de búsquedas calientes (opcional) ───────────────────
+# Caddy de base no cachea respuestas dinámicas. Para cachear
+# /api/buscar?* (querystring) hace falta el plugin `caddy-cache`
+# (souin) compilado con xcaddy. Si lo agregás, descomentá:
+#
+# {
+# 	order cache before reverse_proxy
+# 	cache {
+# 		ttl 60s
+# 		default_cache_control public
+# 	}
+# }
+#
+# y dentro del sitio:
+# 	cache
+#
+# Alternativa más simple ya implementada en la app: el endpoint
+# /api/leyes/:id cachea en memoria (X-Cache: HIT|MISS) y la búsqueda
+# cachea los embeddings de query, así que el proxy aporta sobre todo
+# TLS + compresión + balanceo si sumás réplicas (ver abajo).
+
+# ── Escalado horizontal (varias réplicas del API) ─────────────
+# Levantá N instancias en puertos distintos:
+#   PORT=4000 npm run serve &
+#   PORT=4001 npm run serve &
+# y balanceá:
+#
+# 	reverse_proxy localhost:4000 localhost:4001 {
+# 		lb_policy least_conn
+# 		health_uri /health
+# 	}

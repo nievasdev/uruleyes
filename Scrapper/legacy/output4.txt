@@ -1,0 +1,115 @@
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Scraper Parlamento - Leyes Promulgadas (Producción)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Modo:        DRY RUN (no escribe en la base)
+  Rango años:  1935 → 2026
+  Pausa:       500ms entre requests
+  Reintentos:  3 con backoff exponencial
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ℹ Para ejecutar de verdad, correr con flag --execute
+  ℹ Para probar un solo año:    --solo-año=2025
+
+  1935  ✓    0 leyes en 278ms
+  1936  ✓    0 leyes en 512ms
+  1937  ✓    0 leyes en 413ms
+  1938  ✓    0 leyes en 522ms
+  1939  ✓    0 leyes en 524ms
+  1940  ✓    0 leyes en 523ms
+  1941  ✓    0 leyes en 421ms
+  1942  ✓    0 leyes en 477ms
+  1943  ✓    0 leyes en 569ms
+  1944  ✓    0 leyes en 524ms
+  1945  ✓    0 leyes en 420ms
+  1946  ✓    0 leyes en 516ms
+  1947  ✓    0 leyes en 531ms
+  1948  ✓    0 leyes en 525ms
+  1949  ✓    0 leyes en 523ms
+  1950  ✓    0 leyes en 421ms
+  1951  ✓    0 leyes en 524ms
+  1952  ✓    0 leyes en 524ms
+  1953  ✓    0 leyes en 523ms
+  1954  ✓    0 leyes en 422ms
+  1955  ✓    0 leyes en 524ms
+  1956  ✓    0 leyes en 524ms
+  1957  ✓    0 leyes en 524ms
+  1958  ✓    0 leyes en 421ms
+  1959  ✓    0 leyes en 523ms
+  1960  ✓    0 leyes en 524ms
+  1961  ✓    0 leyes en 525ms
+  1962  ✓    0 leyes en 421ms
+  1963  ✓    0 leyes en 496ms
+  1964  ✓    0 leyes en 552ms
+  1965  ✓    0 leyes en 523ms
+  1966  ✓    0 leyes en 420ms
+  1967  ✓    0 leyes en 524ms
+  1968  ✓    0 leyes en 525ms
+  1969  ✓    0 leyes en 525ms
+  1970  ✓    0 leyes en 525ms
+  1971  ✓    0 leyes en 523ms
+  1972  ✓    0 leyes en 421ms
+  1973  ✓    0 leyes en 523ms
+  1974  ✓    0 leyes en 528ms
+  1975  ✓    0 leyes en 524ms
+  1976  ✓    0 leyes en 416ms
+  1977  ✓    0 leyes en 523ms
+  1978  ✓    0 leyes en 523ms
+  1979  ✓    0 leyes en 421ms
+  1980  ✓    0 leyes en 524ms
+  1981  ✓    0 leyes en 523ms
+  1982  ✓    0 leyes en 523ms
+  1983  ✓    0 leyes en 422ms
+  1984  ✓    0 leyes en 526ms
+  1985  ✓   64 leyes en 3398ms
+  1986  ✓   54 leyes en 1342ms
+  1987  ✓   86 leyes en 1550ms
+  1988  ✓   77 leyes en 1038ms
+  1989  ✓   87 leyes en 1341ms
+  1990  ✓   67 leyes en 1339ms
+  1991  ✓   66 leyes en 1139ms
+  1992  ✓  107 leyes en 1859ms
+  1993  ✓  118 leyes en 1034ms
+  1994  ✓  231 leyes en 2063ms
+  1995  ✓   42 leyes en 1028ms
+  1996  ✓   77 leyes en 1651ms
+  1997  ✓   94 leyes en 1070ms
+  1998  ✓  174 leyes en 1725ms
+  1999  ✓  143 leyes en 1546ms
+  2000  ✓   70 leyes en 1031ms
+  2001  ✓  155 leyes en 2269ms
+  2002  ✓  169 leyes en 4310ms
+  2003  ✓  118 leyes en 1429ms
+  2004  ✓  128 leyes en 1562ms
+  2005  ✓   77 leyes en 1237ms
+  2006  ✓  147 leyes en 1959ms
+  2007  ✓  163 leyes en 2064ms
+  2008  ✓  209 leyes en 2780ms
+  2009  ✓  184 leyes en 1743ms
+  2010  ✓   87 leyes en 1442ms
+  2011  ✓  155 leyes en 1755ms
+  2012  ✓  163 leyes en 1957ms
+  2013  ✓  142 leyes en 1960ms
+  2014  ✓  121 leyes en 1543ms
+  2015  ✓   60 leyes en 826ms
+  2016  ✓  107 leyes en 1142ms
+  2017  ✓  116 leyes en 1342ms
+  2018  ✓  143 leyes en 1546ms
+  2019  ✓  128 leyes en 1450ms
+  2020  ✓   77 leyes en 924ms
+  2021  ✓   83 leyes en 937ms
+  2022  ✓   88 leyes en 931ms
+  2023  ✓  137 leyes en 1244ms
+  2024  ✓  148 leyes en 1554ms
+  2025  ✓   64 leyes en 41ms
+  2026  ✓   15 leyes en 659ms
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  RESUMEN
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Años procesados:  92
+  Años con error:   0
+  Total leyes:      4741
+  Promedio/año:     51.5
+
+  ℹ Esto fue un DRY RUN. No se escribió nada en la base.
+  ℹ Para escribir de verdad: npx tsx scraper_parlamento_produccion.ts --execute

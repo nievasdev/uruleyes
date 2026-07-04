@@ -1,0 +1,13 @@
+{
+  "name": "uruleyes-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Workspace raíz de Uruleyes. Orquesta la verificación de los proyectos Scrapper/ y app/.",
+  "scripts": {
+    "test": "bash test-all.sh",
+    "test:quick": "bash test-all.sh --quick",
+    "test:int": "bash test-all.sh --int",
+    "test:load": "bash test-all.sh --load",
+    "test:all": "bash test-all.sh --int --load"
+  }
+}

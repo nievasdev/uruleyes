@@ -1,0 +1,234 @@
+/**
+ * migrations.ts
+ * ──────────────────────────────────────────────────────────
+ * Crea las tablas necesarias si no existen. Idempotente:
+ * se ejecuta al arrancar cualquier modo del scraper.
+ * ──────────────────────────────────────────────────────────
+ */
+
+import { pool } from "./db";
+
+/**
+ * Extensión unaccent + configuración FTS 'spanish_unaccent'
+ * (unaccent antes del stemmer español): "publicacion" machea
+ * "publicación". Va antes de las tablas porque las columnas
+ * tsv generadas la referencian. El segundo DO reconstruye las
+ * columnas tsv viejas que quedaron creadas con 'spanish'.
+ */
+const SQL_FTS_CONFIG = `
+  CREATE EXTENSION IF NOT EXISTS unaccent;
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
+
+  DO $$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'spanish_unaccent') THEN
+      CREATE TEXT SEARCH CONFIGURATION spanish_unaccent (COPY = spanish);
+      ALTER TEXT SEARCH CONFIGURATION spanish_unaccent
+        ALTER MAPPING FOR hword, hword_part, word
+        WITH unaccent, spanish_stem;
+    END IF;
+  END
+  $$;
+
+  DO $$
+  BEGIN
+    -- Reconstruir el tsv de leyes si quedó con 'spanish' (pre-unaccent)
+    -- o si todavía no incluye el resumen en lenguaje claro (peso B).
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'leyes' AND column_name = 'tsv'
+                 AND (generation_expression NOT LIKE '%spanish_unaccent%'
+                      OR generation_expression NOT LIKE '%resumen%')) THEN
+      ALTER TABLE leyes DROP COLUMN tsv;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'leyes_articulos' AND column_name = 'tsv'
+                 AND generation_expression NOT LIKE '%spanish_unaccent%') THEN
+      ALTER TABLE leyes_articulos DROP COLUMN tsv;
+    END IF;
+  END
+  $$;
+`;
+
+const SQL_TABLAS = `
+  CREATE TABLE IF NOT EXISTS raw_parlamento_leyes_promulgadas (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      año_consultado  INT NOT NULL,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      payload         JSONB NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_parl_año
+      ON raw_parlamento_leyes_promulgadas(año_consultado);
+
+  CREATE INDEX IF NOT EXISTS idx_raw_parl_payload
+      ON raw_parlamento_leyes_promulgadas USING GIN (payload);
+
+  CREATE TABLE IF NOT EXISTS raw_impo_textos_leyes (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      url             TEXT NOT NULL,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_impo_estado
+      ON raw_impo_textos_leyes(estado);
+
+  CREATE TABLE IF NOT EXISTS raw_impo_decretos (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      numero          INT NOT NULL,
+      anio            INT NOT NULL,
+      url             TEXT NOT NULL,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_decretos_estado
+      ON raw_impo_decretos(estado);
+  CREATE INDEX IF NOT EXISTS idx_raw_decretos_anio
+      ON raw_impo_decretos(anio);
+
+  -- Bookkeeping del barrido número→año de leyes pre-1985 (leyes-historicas.ts).
+  -- estado: 'completado' (html guardado) | 'no_existe' (no se halló en la ventana).
+  -- Las 'completado' también se puentean a raw_parlamento_leyes_promulgadas +
+  -- raw_impo_textos_leyes para que --normalizar las procese sin cambios.
+  CREATE TABLE IF NOT EXISTS raw_impo_leyes_historicas (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      numero          INT NOT NULL,
+      anio            INT NOT NULL,
+      url             TEXT NOT NULL,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_leyes_hist_numero
+      ON raw_impo_leyes_historicas(numero);
+  CREATE INDEX IF NOT EXISTS idx_raw_leyes_hist_estado
+      ON raw_impo_leyes_historicas(estado);
+
+  CREATE TABLE IF NOT EXISTS leyes (
+      id                  SERIAL PRIMARY KEY,
+      fuente_id           TEXT UNIQUE NOT NULL,
+      numero_ley          INT,
+      titulo              TEXT,
+      fecha_promulgacion  DATE,
+      fecha_publicacion   DATE,
+      firmantes           TEXT,
+      texto_completo      TEXT,
+      acceso              TEXT NOT NULL,
+      fecha_normalizacion TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  -- Resumen en lenguaje claro + temas (rama del derecho, lista
+  -- controlada), generados por Gemini en la ingesta (--resumenes).
+  -- temas_texto es la versión plana de temas (array_to_string no es
+  -- inmutable, así que no se puede usar el array directo en el tsv
+  -- GENERATED); lo rellena el job junto con temas.
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS resumen TEXT;
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS temas TEXT[];
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS temas_texto TEXT;
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS fecha_resumen TIMESTAMPTZ;
+
+  -- Decretos del Poder Ejecutivo (puenteados desde raw_impo_decretos):
+  -- mismo esquema que las leyes, pero numero_ley no es un identificador
+  -- global (la numeración de decretos reinicia cada año) y la URL de
+  -- IMPO usa /bases/decretos/ en vez de /bases/leyes/. anio_norma guarda
+  -- el año de esa numeración para reconstruir la URL.
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS tipo_norma TEXT NOT NULL DEFAULT 'ley';
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS anio_norma INT;
+
+  CREATE INDEX IF NOT EXISTS idx_leyes_tipo_norma ON leyes(tipo_norma);
+
+  -- tsv: título (A) + resumen en lenguaje claro y temas (B, alto
+  -- valor para queries coloquiales y "about-ness") + texto (C).
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS tsv tsvector GENERATED ALWAYS AS (
+      setweight(to_tsvector('spanish_unaccent', coalesce(titulo, '')), 'A') ||
+      setweight(to_tsvector('spanish_unaccent', coalesce(resumen, '')), 'B') ||
+      setweight(to_tsvector('spanish_unaccent', coalesce(temas_texto, '')), 'B') ||
+      setweight(to_tsvector('spanish_unaccent', coalesce(texto_completo, '')), 'C')
+  ) STORED;
+
+  CREATE INDEX IF NOT EXISTS idx_leyes_tsv ON leyes USING GIN (tsv);
+  CREATE INDEX IF NOT EXISTS idx_leyes_numero ON leyes(numero_ley);
+
+  CREATE TABLE IF NOT EXISTS leyes_articulos (
+      id         SERIAL PRIMARY KEY,
+      fuente_id  TEXT NOT NULL REFERENCES leyes(fuente_id) ON DELETE CASCADE,
+      ordinal    INT NOT NULL,
+      numero     TEXT NOT NULL,
+      texto      TEXT NOT NULL,
+      notas      TEXT,
+      UNIQUE (fuente_id, ordinal)
+  );
+
+  ALTER TABLE leyes_articulos ADD COLUMN IF NOT EXISTS tsv tsvector GENERATED ALWAYS AS (
+      to_tsvector('spanish_unaccent', coalesce(texto, ''))
+  ) STORED;
+
+  CREATE INDEX IF NOT EXISTS idx_leyes_articulos_tsv ON leyes_articulos USING GIN (tsv);
+  CREATE INDEX IF NOT EXISTS idx_leyes_articulos_fuente ON leyes_articulos(fuente_id);
+
+  CREATE TABLE IF NOT EXISTS busqueda_vocabulario (
+      palabra TEXT PRIMARY KEY
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_vocab_trgm
+      ON busqueda_vocabulario USING GIN (palabra gin_trgm_ops);
+
+  CREATE TABLE IF NOT EXISTS scraper_estado (
+      scraper_nombre  TEXT NOT NULL,
+      año             INT NOT NULL,
+      estado          TEXT NOT NULL,
+      filas           INT,
+      error_msg       TEXT,
+      ultima_corrida  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (scraper_nombre, año)
+  );
+`;
+
+/**
+ * pgvector (búsqueda semántica): columna de embeddings por artículo
+ * (384 dims, Xenova/multilingual-e5-small) + índice HNSW coseno.
+ * Es opcional: si la extensión no está instalada en el servidor
+ * (compilar pgvector y 'make install'), se avisa y todo lo demás
+ * funciona igual — el buscador degrada a FTS puro.
+ */
+const SQL_VECTOR = `
+  CREATE EXTENSION IF NOT EXISTS vector;
+
+  ALTER TABLE leyes_articulos ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_articulos_embedding
+      ON leyes_articulos USING hnsw (embedding vector_cosine_ops);
+
+  -- Embedding del resumen (título + resumen en lenguaje claro) a nivel
+  -- ley, para búsqueda semántica de la ley completa. Se calcula tras
+  -- generar el resumen (--resumenes encadena el embedding).
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_leyes_embedding
+      ON leyes USING hnsw (embedding vector_cosine_ops);
+`;
+
+export async function ejecutarMigraciones(): Promise<void> {
+  await pool.query(SQL_FTS_CONFIG);
+  await pool.query(SQL_TABLAS);
+  try {
+    await pool.query(SQL_VECTOR);
+  } catch (err) {
+    console.warn(
+      `⚠ pgvector no disponible (${err instanceof Error ? err.message : err}). ` +
+      `Búsqueda semántica deshabilitada; el resto funciona normal.`
+    );
+  }
+}

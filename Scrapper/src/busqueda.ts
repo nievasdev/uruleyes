@@ -1,0 +1,304 @@
+/**
+ * busqueda.ts
+ * ──────────────────────────────────────────────────────────
+ * Pipeline determinista de interpretación de la query del
+ * buscador (sin IA en query-time — ver docs/decisiones-busqueda.md):
+ *
+ *   1. Pre-parser de identificadores: "ley 19.889" → match
+ *      exacto sobre numero_ley (regla de oro: identificadores
+ *      exactos, nunca fuzzy).
+ *   2. Pre-parser de fechas relativas: "después de 2020",
+ *      "antes de 1995", "entre 2018 y 2020", "en 2019" →
+ *      filtro de rango sobre fecha_promulgacion.
+ *   3. Lo que queda es texto conceptual: se tokeniza y cada
+ *      token se expande con el diccionario de sinónimos
+ *      coloquial→jurídico ("inquilino" → arrendatario) en un
+ *      to_tsquery `(tok | sin1 | sin2)` AND entre tokens.
+ *
+ * Si la query trae sintaxis explícita de buscador (comillas,
+ * OR, -término), se respeta tal cual vía websearch_to_tsquery
+ * y NO se aplican sinónimos (el usuario sabe lo que pide).
+ * ──────────────────────────────────────────────────────────
+ */
+
+/**
+ * Diccionario de sinónimos coloquial→jurídico, aplicado a nivel
+ * query (cada entrada se expande como OR junto al término original).
+ * Curado a mano; crece con quejas reales de búsquedas fallidas.
+ * Solo conceptos — los identificadores jamás pasan por acá.
+ */
+export const SINONIMOS: Record<string, string[]> = {
+  inquilino: ["arrendatario"],
+  alquiler: ["arrendamiento"],
+  alquilar: ["arrendar"],
+  casero: ["arrendador"],
+  desalojar: ["desalojo", "lanzamiento"],
+  sueldo: ["salario", "remuneración"],
+  plata: ["dinero"],
+  echar: ["despido", "despedir"],
+  jubilación: ["pasividad", "retiro"],
+  jubilado: ["pasivo", "pensionista"],
+  campo: ["rural", "agropecuario"],
+  chacra: ["rural", "agropecuario"],
+  auto: ["vehículo", "automotor"],
+  moto: ["motocicleta", "birrodado"],
+  casa: ["vivienda", "inmueble"],
+  hijo: ["menor", "hijos"],
+  pareja: ["concubino", "cónyuge"],
+  matrimonio: ["cónyuge", "casamiento"],
+  divorcio: ["disolución"],
+  juicio: ["proceso", "litigio"],
+  multa: ["sanción"],
+  robo: ["hurto", "rapiña"],
+  preso: ["recluso", "privado de libertad"],
+  cárcel: ["penitenciario", "reclusión"],
+  patrón: ["empleador"],
+  empresa: ["sociedad", "empresas"],
+  impuesto: ["tributo", "gravamen"],
+};
+
+export interface QueryInterpretada {
+  /** Texto conceptual que queda después de extraer filtros. */
+  textoConceptual: string;
+  /** Expresión para to_tsquery con sinónimos (null si textoConceptual vacío o sintaxis explícita). */
+  tsquery: string | null;
+  /** Variante OR de la expresión, para el fallback. */
+  tsqueryOr: string | null;
+  /** true si hay que usar websearch_to_tsquery con el texto tal cual. */
+  usarWebsearch: boolean;
+  /** Filtro exacto por número de ley ("ley 19.889" o q numérico puro). */
+  numeroLey: number | null;
+  /** Rango sobre fecha_promulgacion (ISO, inclusive). */
+  fechaDesde: string | null;
+  fechaHasta: string | null;
+  /** Sinónimos efectivamente aplicados (para transparencia en la respuesta). */
+  sinonimosAplicados: Record<string, string[]>;
+  /** Typos corregidos vía pg_trgm: token original → palabra del corpus ("¿quisiste decir…?"). */
+  correcciones: Record<string, string>;
+}
+
+/**
+ * Corrector de typos: recibe tokens (ya sin tildes) que no machearon
+ * ni sinónimo y devuelve, para los que NO existen en el vocabulario
+ * del corpus, la palabra más parecida por trigramas (si la hay).
+ */
+export type CorrectorTypos = (tokens: string[]) => Promise<Record<string, string>>;
+
+/** Extrae "ley 19.889" / "ley nº 19889" / q numérico puro. */
+function extraerNumeroLey(q: string): { resto: string; numero: number | null } {
+  if (/^\d{1,6}$/.test(q.trim())) {
+    return { resto: "", numero: parseInt(q.trim(), 10) };
+  }
+  const re = /\bley\s*(?:n\s*[°º.]?\s*)?(\d{1,2}\.\d{3}|\d{3,6})\b/i;
+  const m = re.exec(q);
+  if (!m) return { resto: q, numero: null };
+  return {
+    resto: q.replace(re, " "),
+    numero: parseInt(m[1].replace(".", ""), 10),
+  };
+}
+
+/** Extrae expresiones de fecha relativas y devuelve el rango y el texto restante. */
+function extraerFechas(q: string): { resto: string; desde: string | null; hasta: string | null } {
+  let resto = q;
+  let desde: string | null = null;
+  let hasta: string | null = null;
+
+  const reglas: Array<{ re: RegExp; aplicar: (m: RegExpExecArray) => void }> = [
+    {
+      // "entre 2018 y 2020"
+      re: /\bentre\s+(?:el\s+)?(\d{4})\s+y\s+(?:el\s+)?(\d{4})\b/i,
+      aplicar: m => { desde = `${m[1]}-01-01`; hasta = `${m[2]}-12-31`; },
+    },
+    {
+      // "después de(l) 2020", "posterior(es) a(l) 2020", "a partir de(l) 2020"
+      re: /\b(?:despu[ée]s\s+de(?:l)?|posteriores?\s+a(?:l)?|a\s+partir\s+de(?:l)?)\s+(?:año\s+)?(\d{4})\b/i,
+      aplicar: m => { desde = `${parseInt(m[1], 10) + 1}-01-01`; },
+    },
+    {
+      // "antes de(l) 1995", "anterior(es) a(l) 1995", "previo a 1995"
+      re: /\b(?:antes\s+de(?:l)?|anteriores?\s+a(?:l)?|previ[oa]s?\s+a(?:l)?)\s+(?:año\s+)?(\d{4})\b/i,
+      aplicar: m => { hasta = `${parseInt(m[1], 10) - 1}-12-31`; },
+    },
+    {
+      // "desde (el) 2020"
+      re: /\bdesde\s+(?:el\s+)?(?:año\s+)?(\d{4})\b/i,
+      aplicar: m => { desde = `${m[1]}-01-01`; },
+    },
+    {
+      // "hasta (el) 2020"
+      re: /\bhasta\s+(?:el\s+)?(?:año\s+)?(\d{4})\b/i,
+      aplicar: m => { hasta = `${m[1]}-12-31`; },
+    },
+    {
+      // "en (el año) 2020", "del (año) 2020", "del año 2020"
+      re: /\b(?:en|del?)\s+(?:el\s+)?(?:año\s+)?(\d{4})\b/i,
+      aplicar: m => { desde = `${m[1]}-01-01`; hasta = `${m[1]}-12-31`; },
+    },
+  ];
+
+  for (const { re, aplicar } of reglas) {
+    const m = re.exec(resto);
+    if (m) {
+      aplicar(m);
+      resto = resto.replace(re, " ");
+      break; // una sola expresión de fecha por query (la primera que machee)
+    }
+  }
+
+  return { resto, desde, hasta };
+}
+
+/** Quita tildes/diacríticos para comparar de forma insensible a acentos. */
+function quitarTildes(s: string): string {
+  return s.normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+/**
+ * SINONIMOS indexado sin tildes, para que "jubilacion" (mal escrito,
+ * sin acento) encuentre la entrada "jubilación". El lado del texto lo
+ * resuelve la config FTS 'spanish_unaccent' en Postgres.
+ */
+const SINONIMOS_SIN_TILDES: Record<string, string[]> = Object.fromEntries(
+  Object.entries(SINONIMOS).map(([k, v]) => [quitarTildes(k), v])
+);
+
+/**
+ * Stopwords de dominio: en este corpus TODO es una ley, así que
+ * "ley(es)"/"norma(s)" como término de búsqueda es puro ruido
+ * ("leyes del 2024" debe ser solo el filtro de fecha).
+ */
+const STOPWORDS_DOMINIO = ["ley", "leyes", "norma", "normas", "normativa"];
+
+/**
+ * Stopwords genéricas del español: palabras-función (artículos,
+ * preposiciones, pronombres, conjunciones, adverbios comunes) que
+ * solo aportan ruido como término conceptual. Para queries
+ * conversacionales tipo "mi jefe me despidió y tengo dudas, buscame
+ * todo sobre…": sin esto, cada palabra-función entra como término
+ * AND y dispara el fallback OR donde mete ruido.
+ *
+ * CURADA A MANO (no es una lista estándar tipo NLTK): se excluyen a
+ * propósito participios y formas que en derecho son términos de
+ * contenido — sobre todo "estado(s)" (el Estado, bienes del Estado),
+ * que las listas genéricas incluyen como participio de "estar". Ante
+ * la duda, una palabra NO entra acá (mejor un poco de ruido que
+ * perder un término jurídico real). El stemmer de Postgres ya
+ * descarta varias de estas en el tsvector; las filtramos antes para
+ * que tampoco contaminen el fallback OR ni el conteo de tokens.
+ */
+const STOPWORDS_ES = [
+  // artículos y contracciones
+  "el", "la", "los", "las", "un", "una", "unos", "unas", "lo", "al", "del",
+  // preposiciones
+  "a", "ante", "bajo", "con", "contra", "de", "desde", "en", "entre", "hacia",
+  "hasta", "para", "por", "segun", "sin", "so", "sobre", "tras",
+  // conjunciones
+  "y", "e", "o", "u", "ni", "que", "pero", "porque", "pues", "aunque", "sino",
+  "como", "si", "cuando", "mientras", "donde",
+  // pronombres
+  "yo", "tu", "vos", "el", "ella", "ello", "nosotros", "ustedes", "ellos",
+  "ellas", "me", "te", "se", "nos", "les", "le", "mi", "mis", "tus", "su",
+  "sus", "nuestro", "nuestra", "suyo", "este", "esta", "estos", "estas",
+  "ese", "esa", "esos", "esas", "esto", "eso", "aquel", "quien", "quienes",
+  "cual", "cuales", "cuyo",
+  // adverbios y cuantificadores frecuentes
+  "no", "si", "ya", "muy", "mas", "menos", "tan", "tanto", "tambien", "tampoco",
+  "solo", "solamente", "aqui", "alli", "ahi", "asi", "todo", "toda", "todos",
+  "todas", "algo", "nada", "alguna", "algunas", "alguno", "algunos", "cada",
+  "mucho", "mucha", "muchos", "muchas", "poco", "poca", "otro", "otra", "otros",
+  "otras", "mismo", "misma",
+  // verbos de encuadre de la consulta (no son contenido jurídico)
+  "busca", "buscar", "busco", "buscame", "quiero", "necesito",
+  "dame", "mostrame", "mostrar", "encontrar", "saber", "decime", "ayudame",
+  "dice", "dijo", "dicen", "tengo", "tiene", "tienen", "tener", "tenes", "hay",
+];
+
+const STOPWORDS = new Set([...STOPWORDS_DOMINIO, ...STOPWORDS_ES]);
+
+/** Tokeniza el texto conceptual (letras/números, lowercase). Las
+ * stopwords se comparan sin tildes ("según"→"segun") para que la
+ * lista funcione con o sin acentos en la query. */
+function tokenizar(texto: string): string[] {
+  return (texto.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter(t => t.length > 1 && !STOPWORDS.has(quitarTildes(t)));
+}
+
+/** Escapa un término para interpolarlo dentro de to_tsquery. */
+function comillasTsquery(termino: string): string {
+  // Los sinónimos multi-palabra ("privado de libertad") van como frase <->
+  return termino
+    .split(/\s+/)
+    .map(p => `'${p.replace(/'/g, "")}'`)
+    .join(" <-> ");
+}
+
+/**
+ * Interpreta la query completa del usuario. Punto de entrada del módulo.
+ *
+ * Cascada por token (ver docs/decisiones-busqueda.md): sinónimo →
+ * exacto en vocabulario → fuzzy (pg_trgm vía `corrector`, solo para
+ * tokens que no existen en el corpus — los identificadores ya fueron
+ * extraídos antes y jamás se corrigen). El token corregido vuelve a
+ * pasar por el diccionario de sinónimos ("inqilino" → inquilino →
+ * arrendatario).
+ */
+export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
+  const conNumero = extraerNumeroLey(q);
+  const conFechas = extraerFechas(conNumero.resto);
+  const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
+
+  // Sintaxis explícita de buscador: respetar tal cual, sin sinónimos.
+  const usarWebsearch = /["]|(\s|^)-\S|\bor\b/i.test(textoConceptual);
+
+  let tsquery: string | null = null;
+  let tsqueryOr: string | null = null;
+  const sinonimosAplicados: Record<string, string[]> = {};
+  const correcciones: Record<string, string> = {};
+
+  if (textoConceptual && !usarWebsearch) {
+    let tokens = tokenizar(textoConceptual);
+
+    if (corrector && tokens.length > 0) {
+      // Candidatos a corrección: sin entrada de sinónimo y largo >= 4
+      // (corregir tokens muy cortos mete más ruido del que saca).
+      const candidatos = tokens
+        .map(quitarTildes)
+        .filter(t => t.length >= 4 && !SINONIMOS_SIN_TILDES[t]);
+      if (candidatos.length > 0) {
+        const sugerencias = await corrector(candidatos);
+        tokens = tokens.map(tok => {
+          const sug = sugerencias[quitarTildes(tok)];
+          if (sug && sug !== quitarTildes(tok)) {
+            correcciones[tok] = sug;
+            return sug;
+          }
+          return tok;
+        });
+      }
+    }
+
+    const grupos = tokens.map(tok => {
+      const sins = SINONIMOS_SIN_TILDES[quitarTildes(tok)];
+      if (sins) sinonimosAplicados[tok] = sins;
+      const variantes = [tok, ...(sins ?? [])].map(comillasTsquery);
+      return variantes.length > 1 ? `(${variantes.join(" | ")})` : variantes[0];
+    });
+    if (grupos.length > 0) {
+      tsquery = grupos.join(" & ");
+      tsqueryOr = grupos.length > 1 ? grupos.join(" | ") : null;
+    }
+  }
+
+  return {
+    textoConceptual,
+    tsquery,
+    tsqueryOr,
+    usarWebsearch: usarWebsearch && textoConceptual.length > 0,
+    numeroLey: conNumero.numero,
+    fechaDesde: conFechas.desde,
+    fechaHasta: conFechas.hasta,
+    sinonimosAplicados,
+    correcciones,
+  };
+}

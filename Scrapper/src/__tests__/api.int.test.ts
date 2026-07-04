@@ -1,0 +1,205 @@
+/**
+ * Tests de INTEGRACIÓN del API (src/server.ts) contra un Postgres real.
+ *
+ * Se ejecutan SOLO si hay TEST_DATABASE_URL (si no, se auto-saltean). Corren
+ * con su propia config (vitest.int.config.ts) — el runner unitario los excluye.
+ * El helper scripts/con-pg-efimero.sh levanta un Postgres descartable y setea
+ * TEST_DATABASE_URL, así que `npm run test:int:efimero` los corre sin necesitar
+ * una base pre-provisionada.
+ *
+ * Flujo: migraciones → seed de un par de leyes → supertest sobre crearApp().
+ * No se siembran embeddings, así que la rama semántica queda inactiva
+ * (haySemantica() = false) y se ejercita el camino FTS + RRF + paginación real
+ * sin cargar el modelo ni la red.
+ */
+import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import request from "supertest";
+import type { Express } from "express";
+import type { Pool } from "pg";
+import { pool } from "../db";
+import { ejecutarMigraciones } from "../migrations";
+import { crearApp } from "../server";
+
+const HAY_DB = !!process.env.TEST_DATABASE_URL;
+const suite = HAY_DB ? describe : describe.skip;
+
+async function sembrar(pool: Pool): Promise<void> {
+  // Limpieza idempotente (por si la base de test se reutiliza).
+  await pool.query(
+    `TRUNCATE leyes, leyes_articulos, raw_parlamento_leyes_promulgadas,
+              raw_impo_textos_leyes, busqueda_vocabulario, scraper_estado
+     RESTART IDENTITY CASCADE`,
+  );
+
+  // Tabla raw (para /api/raw/parlamento-leyes-promulgadas).
+  await pool.query(
+    `INSERT INTO raw_parlamento_leyes_promulgadas (fuente_id, año_consultado, payload)
+     VALUES ($1, $2, $3)`,
+    ["parlamento-ley-20000", 2021, JSON.stringify({ Numero_de_Ley: "20000", Titulo: "Ley de despido" })],
+  );
+
+  // Texto raw de IMPO (para /api/raw/impo-textos-leyes y su detalle).
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ($1, $2, 'completado', $3)`,
+    ["parlamento-ley-20000", "https://www.impo.com.uy/bases/leyes/20000-2021", "<html><body>Texto de prueba</body></html>"],
+  );
+
+  // Leyes normalizadas (tsv se genera solo a partir de título/resumen/texto).
+  const leyes: Array<[string, number, string, string, string, string[], string, string]> = [
+    [
+      "parlamento-ley-20000", 20000, "Ley de despido y trabajo", "2021-05-10",
+      "Regula el despido de los trabajadores y su indemnización.", ["laboral"],
+      "El trabajador despedido tiene derecho a indemnización por despido.\n\nEl empleador debe preavisar el despido.", "completo",
+    ],
+    [
+      "parlamento-ley-19999", 19999, "Ley de arrendamiento de vivienda", "2019-03-01",
+      "Regula el arrendamiento de inmuebles destinados a vivienda.", ["vivienda"],
+      "El arrendatario debe pagar el arrendamiento en plazo.", "completo",
+    ],
+  ];
+  for (const [fid, num, titulo, fecha, resumen, temas, texto, acceso] of leyes) {
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, resumen, temas, temas_texto, texto_completo, acceso)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [fid, num, titulo, fecha, resumen, temas, temas.join(" "), texto, acceso],
+    );
+  }
+
+  // Artículos (la unidad de búsqueda). Ley 20000 con dos que mencionan "despido".
+  const arts: Array<[string, number, string, string]> = [
+    ["parlamento-ley-20000", 1, "1", "El trabajador despedido tiene derecho a indemnización por despido."],
+    ["parlamento-ley-20000", 2, "2", "El empleador debe preavisar el despido con antelación."],
+    ["parlamento-ley-19999", 1, "1", "El arrendatario debe pagar el arrendamiento en plazo."],
+  ];
+  for (const [fid, ord, numero, texto] of arts) {
+    await pool.query(
+      `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, $2, $3, $4)`,
+      [fid, ord, numero, texto],
+    );
+  }
+}
+
+suite("API de integración (/api/*)", () => {
+  let app: Express;
+
+  beforeAll(async () => {
+    await ejecutarMigraciones();
+    await sembrar(pool);
+    app = crearApp();
+  });
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it("GET /health → 200 { ok: true }", async () => {
+    const r = await request(app).get("/health");
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true });
+  });
+
+  it("GET /api/raw/parlamento-leyes-promulgadas → envelope paginado", async () => {
+    const r = await request(app).get("/api/raw/parlamento-leyes-promulgadas?page=1&pageSize=10");
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.data)).toBe(true);
+    expect(r.body.total).toBeGreaterThanOrEqual(1);
+    expect(r.body.page).toBe(1);
+    expect(r.body.data[0].payload).toBeDefined();
+  });
+
+  it("GET /api/raw/impo-textos-leyes → lista sin html, con html_length", async () => {
+    const lista = await request(app).get("/api/raw/impo-textos-leyes");
+    expect(lista.status).toBe(200);
+    expect(lista.body.data[0].html).toBeUndefined();
+    expect(lista.body.data[0].html_length).toBeGreaterThan(0);
+
+    const detalle = await request(app).get("/api/raw/impo-textos-leyes/parlamento-ley-20000");
+    expect(detalle.status).toBe(200);
+    expect(detalle.body.html).toContain("Texto de prueba");
+  });
+
+  it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(200);
+    expect(r.body.total).toBe(2);
+    expect(r.body.data[0].numero_ley).toBe(20000); // DESC
+    expect(r.body.data[0].texto_completo).toBeUndefined();
+    expect(r.body.data[0].texto_length).toBeGreaterThan(0);
+  });
+
+  it("GET /api/leyes/:id → 200 con artículos, y cachea (MISS → HIT)", async () => {
+    const miss = await request(app).get("/api/leyes/parlamento-ley-20000");
+    expect(miss.status).toBe(200);
+    expect(miss.body.texto_completo).toBeTruthy();
+    expect(miss.body.articulos).toHaveLength(2);
+    expect(miss.headers["x-cache"]).toBe("MISS");
+
+    const hit = await request(app).get("/api/leyes/parlamento-ley-20000");
+    expect(hit.headers["x-cache"]).toBe("HIT");
+  });
+
+  it("GET /api/leyes/:id inexistente → 404", async () => {
+    const r = await request(app).get("/api/leyes/parlamento-ley-99999");
+    expect(r.status).toBe(404);
+  });
+
+  it("GET /api/buscar/leyes?q=despido → encuentra la ley con fragmento resaltado", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido");
+    expect(r.status).toBe(200);
+    expect(r.body.total).toBeGreaterThanOrEqual(1);
+    const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+    expect(hit).toBeDefined();
+    expect(hit.fragmento).toContain("<b>");
+  });
+
+  it("GET /api/buscar/leyes sin q → 400", async () => {
+    const r = await request(app).get("/api/buscar/leyes");
+    expect(r.status).toBe(400);
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20000 → filtro exacto por número (modo filtros)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("ley 20000"));
+    expect(r.status).toBe(200);
+    expect(r.body.modo).toBe("filtros");
+    expect(r.body.filtros.numero_ley).toBe(20000);
+    expect(r.body.data.every((l: { numero_ley: number }) => l.numero_ley === 20000)).toBe(true);
+  });
+
+  it("GET /api/buscar/leyes?q=inquilino → expande sinónimo a arrendatario", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=inquilino");
+    expect(r.status).toBe(200);
+    expect(r.body.sinonimos).toHaveProperty("inquilino");
+    const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 19999);
+    expect(hit).toBeDefined();
+  });
+
+  it("GET /api/buscar/articulos?q=despido → FTS puro (sin embeddings), origen fts", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=despido");
+    expect(r.status).toBe(200);
+    expect(r.body.semantica).toBe(false); // no se sembraron embeddings
+    expect(r.body.total).toBeGreaterThanOrEqual(2);
+    expect(r.body.totalCoincidencias).toBeGreaterThanOrEqual(r.body.total);
+    expect(r.body.data.every((a: { origen: string }) => a.origen === "fts")).toBe(true);
+  });
+
+  it("GET /api/buscar/articulos → paginación real (toda página alcanzable)", async () => {
+    const p1 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=1");
+    const p2 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=2");
+    expect(p1.body.total).toBe(2);
+    expect(p1.body.totalPages).toBe(2);
+    expect(p1.body.data).toHaveLength(1);
+    expect(p2.body.data).toHaveLength(1);
+    // La página 2 trae un artículo distinto al de la 1 (no se repite ni queda vacía).
+    expect(p2.body.data[0].id).not.toBe(p1.body.data[0].id);
+  });
+
+  it("GET /api/buscar/articulos repetido → caché de búsqueda (MISS → HIT)", async () => {
+    const url = "/api/buscar/articulos?q=" + encodeURIComponent("preavisar antelación");
+    const miss = await request(app).get(url);
+    expect(miss.status).toBe(200);
+    expect(miss.headers["x-cache"]).toBe("MISS");
+    const hit = await request(app).get(url);
+    expect(hit.headers["x-cache"]).toBe("HIT");
+  });
+});

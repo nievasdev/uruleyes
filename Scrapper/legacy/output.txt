@@ -1,0 +1,72 @@
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Test de fetch al dataset de Leyes Promulgadas
+  Parlamento Uruguayo - Datos Abiertos
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. Fetcheando: https://parlamento.gub.uy/transparencia/datos-abiertos/leyes-promulgadas/json?Fechadesde=2025-10-01&Fechahasta=2025-12-31
+
+   Status: 200 OK
+   Content-Type: application/json
+   Tamaño del body: 15201 caracteres
+
+2. Filas recibidas: 30
+
+3. Inspección del schema (primera fila cruda):
+   Fecha                     string     "2025-12-29..."
+   Numero_de_Ley             string     "20459..."
+   Texto_Original            string     "https://parlamento.gub.uy/documentosyleyes/leyes/ley/20459..."
+   Texto_Actualizado         string     "https://www.impo.com.uy/bases/leyes/20459-2025..."
+   Titulo                    string     "SUBSIDIO POR DESEMPLEO TRABAJADORES DE LA EMPRESA SOMICAR S...."
+   Asunto                    string     "<a href="http://parlamento.gub.uy/documentosyleyes/ficha-asu..."
+   Leyes_Referenciadas       string     "2..."
+   Leyes_que_referencia      string     "0..."
+
+4. Normalizando 30 filas...
+
+   ✓ OK:       30
+   ✗ Saltadas: 0
+
+5. Muestra de las primeras 3 filas normalizadas:
+
+   ┌─ parlamento-ley-20459
+   │  Fecha:  2025-12-29
+   │  Título: SUBSIDIO POR DESEMPLEO TRABAJADORES DE LA EMPRESA SOMICAR S.A. EXTENSI
+   │  Orig:   https://parlamento.gub.uy/documentosyleyes/leyes/ley/20459
+   │  IMPO:   https://www.impo.com.uy/bases/leyes/20459-2025
+   │  Asunto: (sin asunto)
+   └─
+   ┌─ parlamento-ley-20458
+   │  Fecha:  2025-12-29
+   │  Título: TRABAJADORES EMPRESA LORSINAL S.A. EXTENSIÓN SUBSIDIO POR DESEMPLEO. (
+   │  Orig:   https://parlamento.gub.uy/documentosyleyes/leyes/ley/20458
+   │  IMPO:   https://www.impo.com.uy/bases/leyes/20458-2025
+   │  Asunto: (sin asunto)
+   └─
+   ┌─ parlamento-ley-20457
+   │  Fecha:  2025-12-29
+   │  Título: SUBSIDIO POR DESEMPLEO TRABAJADORES EMPRESA RONDATEL S.A.. EXTENSIÓN. 
+   │  Orig:   https://parlamento.gub.uy/documentosyleyes/leyes/ley/20457
+   │  IMPO:   https://www.impo.com.uy/bases/leyes/20457-2025
+   │  Asunto: (sin asunto)
+   └─
+
+6. Sanity checks:
+
+   Leyes sin versión actualizada en IMPO: 0
+   Números únicos vs total: 30 / 30
+   Fechas fuera del rango pedido: 0
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  TEST COMPLETO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Siguientes pasos (tarea E0-11 del plan):
+  1. Envolver este script en un loop por año (1935-2026)
+  2. Insertar cada fila normalizada en PostgreSQL
+     con ON CONFLICT (fuente_id) DO NOTHING
+  3. Agregar backoff exponencial en fetchConTimeout
+  4. Guardar progreso en tabla 'scraper_estado' para
+     poder reanudar si se cae el proceso
+  5. Lanzar el scraper secundario de texto completo
+     (tarea E0-11b) sobre las filas ya insertadas
+

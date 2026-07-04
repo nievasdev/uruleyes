@@ -1,0 +1,5 @@
+# Permite que esbuild (dep de Vite/Vitest) corra su script de instalación.
+# Sin esto, pnpm marca el build como ignorado y falla el chequeo de deps
+# previo a `pnpm run`.
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,802 @@
+/**
+ * server.ts
+ * ──────────────────────────────────────────────────────────
+ * Servidor HTTP (Express) que expone la tabla raw vía API REST
+ * paginada, para que proyectos hermanos (ej. ../app) puedan
+ * consultarla sin acceso directo a PostgreSQL.
+ *
+ * Pensado para correr como servicio independiente: no comparte
+ * proceso ni imports con el scraper (backfill/diario), solo la
+ * conexión a la misma base de datos.
+ * ──────────────────────────────────────────────────────────
+ */
+
+import express from "express";
+import cors from "cors";
+import * as dotenv from "dotenv";
+import { pool } from "./db";
+import { ejecutarMigraciones } from "./migrations";
+import { interpretarQuery, QueryInterpretada, CorrectorTypos } from "./busqueda";
+import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
+import { fusionarRRF } from "./ranking";
+import { crearLimitador, cacheBusquedaMw } from "./middleware";
+
+dotenv.config();
+
+const app = express();
+
+const corsOrigin = process.env.CORS_ORIGIN?.trim();
+app.use(
+  cors({
+    origin: corsOrigin ? corsOrigin.split(",").map(o => o.trim()) : true,
+  })
+);
+
+const MAX_PAGE_SIZE = 100;
+const DEFAULT_PAGE_SIZE = 20;
+
+/** parseInt de una variable de entorno con guardia de NaN (cae al default). */
+function intEnv(nombre: string, def: number): number {
+  const v = parseInt(process.env[nombre] ?? "", 10);
+  return Number.isFinite(v) ? v : def;
+}
+
+/**
+ * Caché en memoria del detalle de ley (`/api/leyes/:id`). Las leyes
+ * normalizadas casi no cambian (solo al reprocesar), así que servir el
+ * mismo objeto evita rearmar ley+artículos en cada request — gran parte
+ * del tráfico del escenario real son estas consultas. LRU con TTL: clave
+ * = fuente_id, se descarta el más viejo al pasar el tope. Ver
+ * docs/prueba-carga.md.
+ */
+const CACHE_LEY_MAX = 2000;
+const CACHE_LEY_TTL_MS = parseInt(process.env.CACHE_LEY_TTL_MS ?? "300000", 10); // 5 min
+const cacheLey = new Map<string, { hasta: number; valor: unknown }>();
+
+function leyCacheGet(fuenteId: string): unknown | undefined {
+  const e = cacheLey.get(fuenteId);
+  if (!e) return undefined;
+  if (Date.now() > e.hasta) { cacheLey.delete(fuenteId); return undefined; }
+  cacheLey.delete(fuenteId); cacheLey.set(fuenteId, e); // MRU
+  return e.valor;
+}
+
+function leyCacheSet(fuenteId: string, valor: unknown): void {
+  cacheLey.set(fuenteId, { hasta: Date.now() + CACHE_LEY_TTL_MS, valor });
+  if (cacheLey.size > CACHE_LEY_MAX) {
+    cacheLey.delete(cacheLey.keys().next().value as string);
+  }
+}
+
+/**
+ * Back-pressure: limita los requests en vuelo de las rutas pesadas
+ * (búsqueda). En sobrecarga responde 503 + Retry-After al instante, en
+ * vez de encolar todo hasta el timeout y degradar la latencia de todos
+ * (ver docs/prueba-carga.md). El cap por env permite ajustarlo a la
+ * capacidad real del hardware.
+ */
+const MAX_INFLIGHT_BUSQUEDA = parseInt(process.env.MAX_INFLIGHT_BUSQUEDA ?? "150", 10);
+
+// crearLimitador (back-pressure) y cacheBusquedaMw (caché + coalescing) viven
+// en ./middleware (sin dependencias de DB) para poder testearlos en unidad.
+
+// Orden en /api/buscar: caché+coalescing (sirve hits sin gastar cupo) → back-pressure → handler.
+app.use("/api/buscar", cacheBusquedaMw);
+app.use("/api/buscar", crearLimitador(MAX_INFLIGHT_BUSQUEDA));
+
+/**
+ * Back-pressure para el detalle de ley (`/api/leyes/:id`): es la otra ruta
+ * de alto volumen del frontend y la única que, sin tope, inundaba el pool de
+ * Postgres bajo sobrecarga (ver docs/prueba-carga.md). Funciona out-of-the-box
+ * con un default razonable; `MAX_INFLIGHT_LEY` solo si se quiere afinar.
+ */
+const MAX_INFLIGHT_LEY = parseInt(process.env.MAX_INFLIGHT_LEY ?? "200", 10);
+const limitarLey = crearLimitador(MAX_INFLIGHT_LEY);
+
+/** Sirve el detalle de ley cacheado ANTES del limitador (un hit no gasta cupo). */
+function servirLeyCacheada(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const cacheado = leyCacheGet(String(req.params.fuenteId));
+  if (cacheado !== undefined) {
+    res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
+    res.set("X-Cache", "HIT");
+    res.json(cacheado);
+    return;
+  }
+  next();
+}
+
+function parsePaginacion(query: express.Request["query"]): { page: number; pageSize: number } {
+  const page = Math.max(1, parseInt(String(query.page ?? "1"), 10) || 1);
+  const pageSizeRaw = parseInt(String(query.pageSize ?? DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE;
+  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, pageSizeRaw));
+  return { page, pageSize };
+}
+
+app.get("/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+/**
+ * Lista paginada de raw_parlamento_leyes_promulgadas, ordenada
+ * por año descendente y luego por id descendente (más reciente
+ * primero). No transforma el payload: lo devuelve tal cual.
+ */
+app.get("/api/raw/parlamento-leyes-promulgadas", async (req, res) => {
+  const { page, pageSize } = parsePaginacion(req.query);
+  const offset = (page - 1) * pageSize;
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT id, fuente_id, año_consultado, fecha_scraping, payload
+       FROM raw_parlamento_leyes_promulgadas
+       ORDER BY año_consultado DESC, id DESC
+       LIMIT $1 OFFSET $2`,
+      [pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM raw_parlamento_leyes_promulgadas`),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * Lista paginada de raw_impo_textos_leyes SIN el campo html
+ * (puede pesar decenas de KB por fila): devuelve metadata y el
+ * largo del html. El texto completo se pide por fuente_id.
+ */
+app.get("/api/raw/impo-textos-leyes", async (req, res) => {
+  const { page, pageSize } = parsePaginacion(req.query);
+  const offset = (page - 1) * pageSize;
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT id, fuente_id, url, estado, error_msg, fecha_scraping,
+              length(html) AS html_length
+       FROM raw_impo_textos_leyes
+       ORDER BY id DESC
+       LIMIT $1 OFFSET $2`,
+      [pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM raw_impo_textos_leyes`),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * Texto completo (HTML crudo de IMPO) de una ley, por fuente_id
+ * (ej. parlamento-ley-20460). 404 si no fue scrapeado todavía.
+ */
+app.get("/api/raw/impo-textos-leyes/:fuenteId", async (req, res) => {
+  const filaRes = await pool.query(
+    `SELECT id, fuente_id, url, estado, html, error_msg, fecha_scraping
+     FROM raw_impo_textos_leyes
+     WHERE fuente_id = $1`,
+    [req.params.fuenteId]
+  );
+
+  if (filaRes.rows.length === 0) {
+    res.status(404).json({ error: "No hay texto scrapeado para ese fuente_id" });
+    return;
+  }
+
+  res.json(filaRes.rows[0]);
+});
+
+/**
+ * Lista paginada de la tabla normalizada `leyes`, SIN texto_completo
+ * (se pide por fuente_id). Más reciente primero.
+ */
+app.get("/api/leyes", async (req, res) => {
+  const { page, pageSize } = parsePaginacion(req.query);
+  const offset = (page - 1) * pageSize;
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
+              fecha_promulgacion, fecha_publicacion, firmantes, acceso, fecha_normalizacion,
+              length(texto_completo) AS texto_length
+       FROM leyes
+       ORDER BY numero_ley DESC NULLS LAST
+       LIMIT $1 OFFSET $2`,
+      [pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM leyes`),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * Una ley completa: metadata + texto_completo + sus artículos.
+ * 404 si no existe en la tabla normalizada.
+ */
+app.get("/api/leyes/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) => {
+  const fuenteId = String(req.params.fuenteId);
+  const [leyRes, artsRes] = await Promise.all([
+    pool.query(
+      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
+              fecha_promulgacion, fecha_publicacion, firmantes, acceso, texto_completo,
+              fecha_normalizacion
+       FROM leyes WHERE fuente_id = $1`,
+      [fuenteId]
+    ),
+    pool.query(
+      `SELECT ordinal, numero, texto, notas
+       FROM leyes_articulos WHERE fuente_id = $1 ORDER BY ordinal`,
+      [fuenteId]
+    ),
+  ]);
+
+  if (leyRes.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa ley en la tabla normalizada" });
+    return;
+  }
+
+  const cuerpo = { ...leyRes.rows[0], articulos: artsRes.rows };
+  leyCacheSet(fuenteId, cuerpo);
+  res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
+  res.set("X-Cache", "MISS");
+  res.json(cuerpo);
+});
+
+/** Valida y devuelve el término de búsqueda, o responde 400 y devuelve null. */
+function parseQ(req: express.Request, res: express.Response): string | null {
+  const q = String(req.query.q ?? "").trim();
+  if (!q) {
+    res.status(400).json({ error: "Falta el parámetro q (texto a buscar)" });
+    return null;
+  }
+  return q;
+}
+
+/**
+ * Reescribe q uniendo sus términos con OR, para el fallback cuando
+ * la búsqueda AND (websearch_to_tsquery exige todos los términos)
+ * devuelve 0 resultados. Las frases entre comillas se preservan.
+ * Ej: 'plazo para reclamar despido' -> 'plazo or reclamar or despido'
+ */
+function reescribirComoOr(q: string): string | null {
+  const terminos = (q.match(/"[^"]+"|\S+/g) ?? [])
+    .filter(t => !/^(or|-)/i.test(t));
+  if (terminos.length < 2) return null;
+  return terminos.join(" or ");
+}
+
+/**
+ * Tamaño de la ventana de ranking FTS: cuántos artículos (top por ts_rank)
+ * entran al pool que luego se fusiona y se PAGINA. Es el tope real de
+ * resultados navegables de la rama FTS — la espina dorsal del buscador.
+ * Subirlo permite paginar más profundo a costa de un ORDER BY más grande.
+ * Configurable por env (BUSCAR_CANDIDATOS_FTS).
+ */
+const CANDIDATOS_FTS = intEnv("BUSCAR_CANDIDATOS_FTS", 200);
+/**
+ * Candidatos de la rama semántica: es un COMPLEMENTO de los resultados de
+ * arriba (no la espina dorsal), y traer muchos de HNSW es caro y de baja
+ * calidad bajo el umbral de similitud, así que se mantiene acotado.
+ */
+const CANDIDATOS_SEMANTICA = 50;
+/** Constante k de Reciprocal Rank Fusion (valor estándar). */
+const RRF_K = 60;
+/**
+ * Piso de similitud coseno para que un artículo entre al pool semántico.
+ * Ojo: e5-small comprime las similitudes (~0.85-0.88 para casi todo lo
+ * laboral, relevante o no), así que esto solo descarta candidatos
+ * realmente lejanos — no separa fino. La separación fina la hace
+ * PESO_RAMA_SEMANTICA.
+ */
+const UMBRAL_SIM_SEMANTICA = 0.85;
+/**
+ * Peso de la rama semántica en el RRF (la FTS pesa 1). Con 0.5, un hit
+ * solo-semántico rankea como un hit FTS de posición ~2x: la semántica
+ * complementa a la búsqueda por palabras, no compite de igual a igual
+ * — reduce el ruido de candidatos cercanos-en-coseno pero irrelevantes
+ * (presupuestos, rendiciones de cuentas con vocabulario laboral).
+ */
+const PESO_RAMA_SEMANTICA = 0.5;
+
+/**
+ * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
+ * un embedding calculado). Cacheado 60s para no consultar por request.
+ */
+let semanticaCache: { valor: boolean; hasta: number } = { valor: false, hasta: 0 };
+async function haySemantica(): Promise<boolean> {
+  if (Date.now() < semanticaCache.hasta) return semanticaCache.valor;
+  let valor = false;
+  try {
+    valor =
+      (await semanticaDisponible()) &&
+      (await pool.query("SELECT 1 FROM leyes_articulos WHERE embedding IS NOT NULL LIMIT 1")).rows.length > 0;
+  } catch {
+    valor = false;
+  }
+  semanticaCache = { valor, hasta: Date.now() + 60_000 };
+  return valor;
+}
+
+/** Umbral de similitud trigram para aceptar una corrección de typo. */
+const UMBRAL_SIMILITUD = 0.3;
+
+/**
+ * Corrector de typos con pg_trgm: para cada token que NO existe en
+ * busqueda_vocabulario (palabras reales del corpus, sin tildes),
+ * busca la palabra más parecida por trigramas. Los que sí existen
+ * no se tocan (cascada: exacto gana siempre).
+ */
+const corregirTypos: CorrectorTypos = async tokens => {
+  const res = await pool.query<{ tok: string; sugerencia: string | null }>(
+    `
+    SELECT t.tok,
+           (SELECT v.palabra
+            FROM busqueda_vocabulario v
+            WHERE v.palabra % t.tok
+              AND similarity(v.palabra, t.tok) >= $2
+            ORDER BY (dmetaphone(v.palabra) = dmetaphone(t.tok)) DESC,
+                     levenshtein(v.palabra, t.tok),
+                     similarity(v.palabra, t.tok) DESC,
+                     abs(length(v.palabra) - length(t.tok)),
+                     v.palabra
+            LIMIT 1) AS sugerencia
+    FROM unnest($1::text[]) AS t(tok)
+    WHERE NOT EXISTS (SELECT 1 FROM busqueda_vocabulario v2 WHERE v2.palabra = t.tok)
+    `,
+    [tokens, UMBRAL_SIMILITUD]
+  );
+
+  const sugerencias: Record<string, string> = {};
+  for (const fila of res.rows) {
+    if (fila.sugerencia) sugerencias[fila.tok] = fila.sugerencia;
+  }
+  return sugerencias;
+};
+
+/**
+ * Plan de tsquery para una query interpretada: qué función de
+ * Postgres usar y con qué texto (y la variante OR del fallback).
+ * fn null = la query quedó sin texto conceptual (solo filtros).
+ */
+function planificarTsquery(interp: QueryInterpretada): {
+  fn: "to_tsquery" | "websearch_to_tsquery" | null;
+  texto: string | null;
+  textoOr: string | null;
+} {
+  if (interp.usarWebsearch) {
+    return {
+      fn: "websearch_to_tsquery",
+      texto: interp.textoConceptual,
+      textoOr: reescribirComoOr(interp.textoConceptual),
+    };
+  }
+  if (interp.tsquery) {
+    return { fn: "to_tsquery", texto: interp.tsquery, textoOr: interp.tsqueryOr };
+  }
+  return { fn: null, texto: null, textoOr: null };
+}
+
+/** Campos de transparencia que acompañan toda respuesta de búsqueda. */
+function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" | "filtros") {
+  return {
+    q,
+    modo,
+    filtros: {
+      numero_ley: interp.numeroLey,
+      fecha_desde: interp.fechaDesde,
+      fecha_hasta: interp.fechaHasta,
+    },
+    sinonimos: interp.sinonimosAplicados,
+    correcciones: interp.correcciones,
+  };
+}
+
+/**
+ * Búsqueda full-text sobre leyes (título con peso A + texto completo).
+ * Si q es un número, también machea numero_ley exacto (ej. q=19889).
+ * Sintaxis de q estilo buscador web (websearch_to_tsquery): comillas
+ * para frases, OR, -término para excluir.
+ * Si la búsqueda AND no machea nada (consultas largas en lenguaje
+ * natural), reintenta con los términos en OR y ts_rank ordena por
+ * cuántos machearon; la respuesta lo señala con modo='or'.
+ */
+app.get("/api/buscar/leyes", async (req, res) => {
+  const q = parseQ(req, res);
+  if (q === null) return;
+  const { page, pageSize } = parsePaginacion(req.query);
+  const offset = (page - 1) * pageSize;
+  const interp = await interpretarQuery(q, corregirTypos);
+  const plan = planificarTsquery(interp);
+
+  async function ejecutar(texto: string | null) {
+    const params: unknown[] = [];
+    const where: string[] = [];
+    let expr: string | null = null;
+
+    if (texto && plan.fn) {
+      params.push(texto);
+      expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
+      where.push(`l.tsv @@ ${expr}`);
+    }
+    if (interp.numeroLey !== null) {
+      params.push(interp.numeroLey);
+      // numero_ley no es global para decretos (la numeración reinicia cada
+      // año), así que una búsqueda por número de ley nunca debe matchear
+      // decretos con ese mismo número.
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.fechaDesde) {
+      params.push(interp.fechaDesde);
+      where.push(`l.fecha_promulgacion >= $${params.length}`);
+    }
+    if (interp.fechaHasta) {
+      params.push(interp.fechaHasta);
+      where.push(`l.fecha_promulgacion <= $${params.length}`);
+    }
+    if (where.length === 0) return null;
+
+    const whereSql = where.join(" AND ");
+    // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
+    // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
+    // hundía /api/buscar/leyes bajo carga (ver docs/prueba-carga.md). Lo
+    // acotamos a un prefijo: ~20× más rápido (≈15-20ms) y el fragmento
+    // sigue siendo útil para casi todas las leyes (las grandes pierden el
+    // resaltado solo si el término aparece muy profundo; el título pesa A).
+    const HEADLINE_MAX_CHARS = 8000;
+    const columnas = expr
+      ? `ts_rank(l.tsv, ${expr}) AS rank,
+         ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
+                     'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`
+      : `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
+    const orden = expr ? "rank DESC, l.numero_ley DESC" : "l.numero_ley DESC";
+
+    const [filasRes, totalRes] = await Promise.all([
+      pool.query(
+        `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
+                l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, ${columnas}
+         FROM leyes l
+         WHERE ${whereSql}
+         ORDER BY ${orden}
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset]
+      ),
+      pool.query(`SELECT count(*)::int AS total FROM leyes l WHERE ${whereSql}`, params),
+    ]);
+
+    return { filas: filasRes.rows, total: totalRes.rows[0].total as number };
+  }
+
+  let modo: "and" | "or" | "filtros" = plan.texto ? "and" : "filtros";
+  let resultado = await ejecutar(plan.texto);
+  if (resultado === null) {
+    res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
+    return;
+  }
+  if (resultado.total === 0 && plan.textoOr) {
+    const conOr = await ejecutar(plan.textoOr);
+    if (conOr && conOr.total > 0) {
+      modo = "or";
+      resultado = conOr;
+    }
+  }
+
+  res.json({
+    ...metaBusqueda(q, interp, modo),
+    data: resultado.filas,
+    page,
+    pageSize,
+    total: resultado.total,
+    totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
+  });
+});
+
+/**
+ * Búsqueda híbrida sobre artículos (la unidad de resultado del buscador):
+ * cada hit trae el artículo + la metadata de su ley y un fragmento
+ * resaltado con <b>…</b>.
+ *
+ * Paginación: la rama FTS aporta una ventana de hasta CANDIDATOS_FTS
+ * artículos ordenados por ts_rank (la espina dorsal navegable), y la rama
+ * semántica un complemento acotado; se fusionan con RRF (ranking.ts) y se
+ * pagina con slice sobre la lista fusionada — toda página es alcanzable.
+ * La respuesta trae `total` (resultados navegables) y `totalCoincidencias`
+ * (conteo honesto; mayor que `total` cuando la ventana FTS se truncó, para
+ * que la UI muestre "N coincidencias · mostrando las M más relevantes").
+ */
+app.get("/api/buscar/articulos", async (req, res) => {
+  const q = parseQ(req, res);
+  if (q === null) return;
+  const { page, pageSize } = parsePaginacion(req.query);
+  const offset = (page - 1) * pageSize;
+
+  const interp = await interpretarQuery(q, corregirTypos);
+  const plan = planificarTsquery(interp);
+
+  // Filtros estructurados compartidos por todas las ramas.
+  function filtros(params: unknown[]): string[] {
+    const where: string[] = [];
+    if (interp.numeroLey !== null) {
+      params.push(interp.numeroLey);
+      // numero_ley no es global para decretos (la numeración reinicia cada
+      // año), así que una búsqueda por número de ley nunca debe matchear
+      // decretos con ese mismo número.
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.fechaDesde) {
+      params.push(interp.fechaDesde);
+      where.push(`l.fecha_promulgacion >= $${params.length}`);
+    }
+    if (interp.fechaHasta) {
+      params.push(interp.fechaHasta);
+      where.push(`l.fecha_promulgacion <= $${params.length}`);
+    }
+    return where;
+  }
+
+  /** Detalle + headline de un conjunto de ids, en el orden dado. */
+  async function detalles(ids: number[], textoTsquery: string | null) {
+    if (ids.length === 0) return [];
+    const params: unknown[] = [ids];
+    let columnas = `NULL::float AS rank, left(a.texto, 300) AS fragmento`;
+    if (textoTsquery && plan.fn) {
+      params.push(textoTsquery);
+      const expr = `${plan.fn}('spanish_unaccent', $2)`;
+      columnas = `ts_rank(a.tsv, ${expr}) AS rank,
+                  ts_headline('spanish_unaccent', a.texto, ${expr},
+                              'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
+    }
+    const filasRes = await pool.query(
+      `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
+              l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion, ${columnas}
+       FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE a.id = ANY($1::int[])
+       ORDER BY array_position($1::int[], a.id)`,
+      params
+    );
+    return filasRes.rows;
+  }
+
+  // ── Camino sin texto conceptual: solo filtros estructurados ──
+  if (!plan.texto) {
+    const params: unknown[] = [];
+    const where = filtros(params);
+    if (where.length === 0) {
+      res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
+      return;
+    }
+    const whereSql = where.join(" AND ");
+    const [filasRes, totalRes] = await Promise.all([
+      pool.query(
+        `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
+                l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
+                NULL::float AS rank, left(a.texto, 300) AS fragmento
+         FROM leyes_articulos a
+         JOIN leyes l ON l.fuente_id = a.fuente_id
+         WHERE ${whereSql}
+         ORDER BY l.numero_ley DESC, a.ordinal
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset]
+      ),
+      pool.query(
+        `SELECT count(*)::int AS total
+         FROM leyes_articulos a JOIN leyes l ON l.fuente_id = a.fuente_id
+         WHERE ${whereSql}`,
+        params
+      ),
+    ]);
+    const total = totalRes.rows[0].total as number;
+    res.json({
+      ...metaBusqueda(q, interp, "filtros"),
+      semantica: false,
+      data: filasRes.rows,
+      page,
+      pageSize,
+      total,
+      totalCoincidencias: total, // solo filtros: paginación SQL real, total exacto
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+    return;
+  }
+
+  // ── Camino con texto: FTS (+ semántica si está operativa), fusión RRF ──
+
+  /** Ids candidatos por FTS, ordenados por ts_rank (ventana de ranking). */
+  async function idsFts(texto: string): Promise<number[]> {
+    const params: unknown[] = [texto];
+    const expr = `${plan.fn}('spanish_unaccent', $1)`;
+    const where = [`a.tsv @@ ${expr}`, ...filtros(params)];
+    const r = await pool.query<{ id: number }>(
+      `SELECT a.id FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY ts_rank(a.tsv, ${expr}) DESC, l.numero_ley DESC, a.ordinal
+       LIMIT ${CANDIDATOS_FTS}`,
+      params
+    );
+    return r.rows.map(f => f.id);
+  }
+
+  /** Conteo exacto de artículos que machean la rama FTS (con los filtros). */
+  async function contarFts(texto: string): Promise<number> {
+    const params: unknown[] = [texto];
+    const expr = `${plan.fn}('spanish_unaccent', $1)`;
+    const where = [`a.tsv @@ ${expr}`, ...filtros(params)];
+    const r = await pool.query<{ total: number }>(
+      `SELECT count(*)::int AS total FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}`,
+      params
+    );
+    return r.rows[0].total;
+  }
+
+  /** Ids candidatos por similitud coseno de embeddings. */
+  async function idsSemantica(): Promise<number[]> {
+    const vec = await embeberConsulta(interp.textoConceptual);
+    const params: unknown[] = [vectorALiteral(vec)];
+    const where = [
+      "a.embedding IS NOT NULL",
+      `a.embedding <=> $1::vector <= ${1 - UMBRAL_SIM_SEMANTICA}`,
+      ...filtros(params),
+    ];
+    const r = await pool.query<{ id: number }>(
+      `SELECT a.id FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY a.embedding <=> $1::vector
+       LIMIT ${CANDIDATOS_SEMANTICA}`,
+      params
+    );
+    return r.rows.map(f => f.id);
+  }
+
+  const usarSemantica = await haySemantica();
+
+  let modo: "and" | "or" = "and";
+  let textoUsado = plan.texto;
+  let ftsIds = await idsFts(plan.texto);
+  if (ftsIds.length === 0 && plan.textoOr) {
+    ftsIds = await idsFts(plan.textoOr);
+    if (ftsIds.length > 0) {
+      modo = "or";
+      textoUsado = plan.textoOr;
+    }
+  }
+
+  const semIds = usarSemantica ? await idsSemantica() : [];
+
+  // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
+  const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
+    k: RRF_K,
+    pesoSemantica: PESO_RAMA_SEMANTICA,
+  });
+
+  // `total` = tamaño de la lista fusionada: es navegable de punta a punta
+  // (toda página es alcanzable). `totalCoincidencias` es el conteo honesto
+  // de cuántos artículos machean de verdad — puede superar a `total` cuando
+  // la rama FTS se truncó en la ventana de ranking; ahí la UI muestra
+  // "N coincidencias · mostrando las M más relevantes". Solo pedimos el
+  // count(*) exacto si el pool FTS llegó al tope (si no, ya lo sabemos).
+  const total = ordenados.length;
+  const ftsSet = new Set(ftsIds);
+  const soloSemantica = semIds.filter(id => !ftsSet.has(id)).length;
+  const ftsCount = ftsIds.length < CANDIDATOS_FTS ? ftsIds.length : await contarFts(textoUsado);
+  const totalCoincidencias = ftsCount + soloSemantica;
+
+  const pagina = ordenados.slice(offset, offset + pageSize);
+
+  const filas = (await detalles(pagina, textoUsado)).map(f => ({
+    ...f,
+    origen: origen.get(f.id) ?? "fts",
+  }));
+
+  res.json({
+    ...metaBusqueda(q, interp, modo),
+    semantica: usarSemantica,
+    data: filas,
+    page,
+    pageSize,
+    total,
+    totalCoincidencias,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * Middleware de error central: cualquier excepción no atrapada en un handler
+ * async (p. ej. un error de Postgres o un statement_timeout) cae acá. Express 5
+ * reenvía las promesas rechazadas a este handler. Logueamos server-side y
+ * respondemos un 500 genérico — nunca filtramos el stack al cliente.
+ * Debe ir DESPUÉS de todas las rutas (firma de 4 args = error handler).
+ */
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error("Error no manejado:", err);
+  if (!res.headersSent) res.status(500).json({ error: "Error interno" });
+});
+
+/**
+ * Devuelve la app Express ya configurada (CORS + rutas + middleware de error)
+ * SIN ponerla a escuchar. Desacoplar la configuración del `listen()` permite
+ * testear la API de integración con supertest (sin abrir un puerto). La
+ * instancia se arma una vez al importar el módulo.
+ */
+export function crearApp(): express.Express {
+  return app;
+}
+
+const PORT = intEnv("PORT", 4000);
+
+/**
+ * Consultas frecuentes para pre-calentar la caché de embeddings al arrancar:
+ * carga el modelo en los workers y deja cacheadas las búsquedas más comunes,
+ * para que el primer usuario no pague la carga perezosa (~2 s) ni el miss.
+ * Se pasan por interpretarQuery para cachear la MISMA clave (texto conceptual)
+ * que usarán los requests reales.
+ */
+const QUERIES_POPULARES = [
+  "despido", "despido indirecto", "indemnización por despido", "licencia por maternidad",
+  "accidente de trabajo", "horas extras", "aguinaldo", "seguro de paro", "acoso laboral",
+  "teletrabajo", "arrendamiento de vivienda", "desalojo", "pensión alimenticia", "divorcio",
+  "tenencia de menores", "violencia doméstica", "herencia", "impuesto a la renta", "IVA",
+  "defensa del consumidor", "protección de datos personales", "jubilación", "daños y perjuicios",
+];
+
+async function precalentar() {
+  try {
+    if (!(await semanticaDisponible())) return; // sin pgvector no se usan embeddings
+    const conceptuales: string[] = [];
+    for (const q of QUERIES_POPULARES) {
+      const interp = await interpretarQuery(q, corregirTypos);
+      if (interp.textoConceptual) conceptuales.push(interp.textoConceptual);
+    }
+    await precalentarConsultas(conceptuales);
+  } catch (e) {
+    console.warn(`  ⚠ Pre-calentamiento omitido: ${(e as Error).message}`);
+  }
+}
+
+/** Arranca el servidor HTTP. Solo se llama cuando este archivo es el entry point. */
+export function iniciarServidor(port = PORT) {
+  return app.listen(port, () => {
+    console.log(`API escuchando en http://localhost:${port}`);
+    precalentar(); // en segundo plano: no bloquea el arranque
+  });
+}
+
+// Levantamos el servidor solo si se ejecuta directamente (tsx src/server.ts),
+// no cuando el módulo se importa desde un test de integración (que corre sus
+// propias migraciones contra la base efímera antes de usar crearApp()).
+// Las migraciones corren acá porque server.ts es el único entry point en el
+// container Docker: a diferencia del scraper (index.ts), nadie más las dispara
+// en ese entorno, así que una DB nueva (prep/prod) se auto-provisiona al arrancar.
+if (require.main === module) {
+  ejecutarMigraciones()
+    .then(() => iniciarServidor())
+    .catch(e => {
+      console.error("Error fatal corriendo migraciones:", e);
+      process.exit(1);
+    });
+}

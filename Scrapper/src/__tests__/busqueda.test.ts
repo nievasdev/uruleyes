@@ -1,0 +1,115 @@
+/**
+ * Tests del intérprete de queries (busqueda.ts) — el corazón del buscador.
+ * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
+ */
+import { describe, it, expect, vi } from "vitest";
+import { interpretarQuery, SINONIMOS, type CorrectorTypos } from "../busqueda";
+
+describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
+  it("extrae 'ley 19.889' como numeroLey y deja el texto vacío", async () => {
+    const r = await interpretarQuery("ley 19.889");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.textoConceptual).toBe("");
+    expect(r.tsquery).toBeNull();
+  });
+
+  it("acepta un q puramente numérico", async () => {
+    const r = await interpretarQuery("19889");
+    expect(r.numeroLey).toBe(19889);
+  });
+
+  it("acepta 'ley nº 18.331'", async () => {
+    const r = await interpretarQuery("ley nº 18.331");
+    expect(r.numeroLey).toBe(18331);
+  });
+
+  it("no inventa número cuando no hay ley", async () => {
+    const r = await interpretarQuery("despido injustificado");
+    expect(r.numeroLey).toBeNull();
+  });
+});
+
+describe("interpretarQuery — rangos de fecha relativos", () => {
+  it("'después de 2020' → desde el año siguiente", async () => {
+    const r = await interpretarQuery("teletrabajo después de 2020");
+    expect(r.fechaDesde).toBe("2021-01-01");
+    expect(r.fechaHasta).toBeNull();
+  });
+
+  it("'entre 2018 y 2020' → rango cerrado", async () => {
+    const r = await interpretarQuery("normas entre 2018 y 2020");
+    expect(r.fechaDesde).toBe("2018-01-01");
+    expect(r.fechaHasta).toBe("2020-12-31");
+  });
+
+  it("'antes de 1995' → hasta el año anterior", async () => {
+    const r = await interpretarQuery("algo antes de 1995");
+    expect(r.fechaHasta).toBe("1994-12-31");
+  });
+
+  it("'en 2019' → un único año", async () => {
+    const r = await interpretarQuery("leyes en 2019");
+    expect(r.fechaDesde).toBe("2019-01-01");
+    expect(r.fechaHasta).toBe("2019-12-31");
+  });
+
+  it("'leyes del 2024' → solo filtro de fecha, sin término conceptual", async () => {
+    const r = await interpretarQuery("leyes del 2024");
+    expect(r.fechaDesde).toBe("2024-01-01");
+    expect(r.fechaHasta).toBe("2024-12-31");
+    expect(r.tsquery).toBeNull(); // "leyes" es stopword de dominio
+  });
+});
+
+describe("interpretarQuery — sinónimos coloquial→jurídico", () => {
+  it("expande 'inquilino' con su sinónimo jurídico", async () => {
+    const r = await interpretarQuery("inquilino");
+    expect(r.sinonimosAplicados).toHaveProperty("inquilino");
+    expect(r.sinonimosAplicados.inquilino).toContain("arrendatario");
+    expect(r.tsquery).toContain("arrendatario");
+    expect(r.tsquery).toContain("|"); // término | sinónimo
+  });
+
+  it("arma un AND entre tokens distintos", async () => {
+    const r = await interpretarQuery("despido indirecto");
+    expect(r.tsquery).toContain("&");
+    expect(r.tsqueryOr).toContain("|"); // variante OR para el fallback
+  });
+
+  it("no aplica sinónimos cuando hay sintaxis explícita de buscador", async () => {
+    const r = await interpretarQuery('"despido indirecto" OR licencia');
+    expect(r.usarWebsearch).toBe(true);
+    expect(r.tsquery).toBeNull();
+    expect(Object.keys(r.sinonimosAplicados)).toHaveLength(0);
+  });
+});
+
+describe("interpretarQuery — corrección de typos (corrector inyectado)", () => {
+  it("corrige un token que no existe en el corpus y lo reporta", async () => {
+    const corrector: CorrectorTypos = vi.fn(async (tokens: string[]) => {
+      expect(tokens).toContain("despdio");
+      return { despdio: "despido" };
+    });
+    const r = await interpretarQuery("despdio", corrector);
+    expect(r.correcciones).toEqual({ despdio: "despido" });
+    expect(r.tsquery).toContain("despido");
+    expect(corrector).toHaveBeenCalledOnce();
+  });
+
+  it("no manda a corregir tokens cortos (<4) ni con sinónimo", async () => {
+    const corrector: CorrectorTypos = vi.fn(async () => ({}));
+    await interpretarQuery("casa", corrector); // 'casa' tiene sinónimo → no es candidato
+    const candidatos = (corrector as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] ?? [];
+    expect(candidatos).not.toContain("casa");
+  });
+});
+
+describe("SINONIMOS", () => {
+  it("es un diccionario no vacío de arrays de strings", () => {
+    expect(Object.keys(SINONIMOS).length).toBeGreaterThan(0);
+    for (const v of Object.values(SINONIMOS)) {
+      expect(Array.isArray(v)).toBe(true);
+      expect(v.every((s) => typeof s === "string")).toBe(true);
+    }
+  });
+});

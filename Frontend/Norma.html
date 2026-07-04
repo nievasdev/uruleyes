@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Uruleyes · Norma</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Sans:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Libre+Baskerville:wght@400;700&family=Source+Sans+3:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="norma-styles.css" />
+<style>
+  /* Tokens base (mismos del buscador) */
+  :root {
+    --navy: #1B2A4A; --navy-700: #243a63; --gold: #C2A24C; --gold-700: #9c8038;
+    --cream: #F4EFE3; --paper: #FCFAF4; --ink: #1F2128; --gray: #6E7079; --hairline: #E2DBCB;
+    --color-bg: var(--cream); --color-surface: var(--paper); --color-brand: var(--navy);
+    --color-accent: var(--gold); --color-accent-ink: var(--gold-700); --color-text: var(--ink);
+    --color-text-muted: var(--gray); --color-border: var(--hairline); --color-focus: var(--navy);
+    --font-serif: 'Spectral', Georgia, serif; --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+    --fs-meta: 13px; --fs-body: 17px; --fs-lead: 19px; --fs-card-title: 23px; --fs-h: clamp(28px, 4.2vw, 46px);
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px; --sp-9: 96px;
+    --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+    --shadow-card: 0 1px 2px rgba(27,42,74,.05), 0 10px 28px -14px rgba(27,42,74,.18);
+    --shadow-bar: 0 1px 2px rgba(27,42,74,.06), 0 18px 44px -22px rgba(27,42,74,.28);
+    --ease: cubic-bezier(.2,.7,.2,1); --dur: .22s; --maxw: 920px;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans); font-size: var(--fs-body); line-height: 1.6; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  ::selection { background: rgba(194,162,76,.28); }
+  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: var(--r-sm); }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
+</style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+  <script type="text/babel" src="tweaks-panel.jsx"></script>
+  <script type="text/babel" src="components.jsx"></script>
+  <script type="text/babel" src="norma-data.jsx"></script>
+  <script type="text/babel" src="norma-components.jsx"></script>
+  <script type="text/babel" src="norma-historial.jsx"></script>
+  <script type="text/babel" src="norma-app.jsx"></script>
+</body>
+</html>
