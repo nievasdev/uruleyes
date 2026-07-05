@@ -309,16 +309,21 @@ Docker. Postgres also stays on the host (pgvector was built from source there) �
 reaches it via `host.docker.internal` (mapped to the host gateway via `extra_hosts`, since that
 hostname isn't automatic on Linux like it is on Docker Desktop).
 
-Three environments, only one of which runs continuously:
-- **testing**: this is just the existing local dev flow (host Postgres `uruleyes` db, `npm run
-  serve` by hand) — not dockerized, unchanged.
-- **prep**: dockerized, but started on demand to validate a build before promoting it
-  (`docker compose --env-file .env.prep up -d --build`, `... down` when done). Own database
-  (`uruleyes_prep`) so breaking something here never touches prod data.
-- **prod**: the only one meant to run 24/7 as the public MVP (`restart: unless-stopped` in
-  `.env.prod`). Own database (`uruleyes_prod`). Hard `mem_limit`/`cpus` caps in
-  `docker-compose.yml` so it can never starve the host machine, which is also used for
-  unrelated dev/coursework — that's the point of the resource limits, not a performance target.
+Three environments were designed (testing/prep/prod, each with its own database), but as of
+2026-07-05 the dedicated server machine runs **prod only**, pointed directly at the `uruleyes`
+database (the one with the real scraped/normalized data — `uruleyes_prep`/`uruleyes_prod` were
+empty placeholder DBs and got dropped once this was noticed). `prep` is not running anywhere
+right now; if an on-demand validation environment is needed again, decide then where it runs
+(this machine or elsewhere) and give it its own database at that point — don't silently reuse
+`uruleyes`.
+- **testing**: local dev flow (`npm run serve` by hand against a Postgres db) — happens on a
+  personal dev machine, not this server.
+- **prep**: dockerized, on-demand (`docker compose --env-file .env.prep up -d --build`,
+  `... down` when done) — currently unused/not running.
+- **prod**: the only one meant to run 24/7 (`restart: unless-stopped` in `.env.prod`).
+  `DATABASE_URL` points at `uruleyes` (the real data — not `uruleyes_prod`, which no longer
+  exists). Hard `mem_limit`/`cpus` caps in `docker-compose.yml` so it can never starve the host
+  machine.
 
 Both `.env.prep`/`.env.prod` set `DATABASE_URL` to their own database and `EMBED_WORKERS` (the
 worker-thread pool for query-time semantic embedding inference, see `src/embeddings.ts`) lower
