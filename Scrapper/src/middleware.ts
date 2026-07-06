@@ -5,9 +5,10 @@
  * datos (no importa ./db), para poder testearlo en unidad sin levantar
  * el pool de Postgres. Lo consume server.ts.
  *
- *  - crearLimitador:  back-pressure por cupo de requests en vuelo.
- *  - cacheBusquedaMw: caché de respuestas de búsqueda + coalescing
- *                     (single-flight) de requests idénticas concurrentes.
+ *  - crearLimitador:      back-pressure por cupo de requests en vuelo.
+ *  - crearRateLimitPorIp: tope de requests por IP en una ventana de tiempo.
+ *  - cacheBusquedaMw:     caché de respuestas de búsqueda + coalescing
+ *                         (single-flight) de requests idénticas concurrentes.
  * ──────────────────────────────────────────────────────────
  */
 
@@ -33,6 +34,42 @@ export function crearLimitador(max: number) {
     const liberar = () => { if (!liberado) { liberado = true; enVuelo--; } };
     res.on("finish", liberar);
     res.on("close", liberar);
+    next();
+  };
+}
+
+/**
+ * Rate limit por IP (ventana fija): tope de requests por origen en el tiempo,
+ * segunda capa además del rate limiting a nivel de Cloudflare — corre incluso
+ * si el túnel/proxy cambia, y da control fino por endpoint dentro del propio
+ * código. Identifica la IP real por `CF-Connecting-IP` (header que Cloudflare
+ * siempre agrega, incluso detrás del Tunnel) con fallback a `req.ip` para
+ * correr local sin pasar por Cloudflare.
+ */
+const LIMPIEZA_CADA = 5000; // IPs distintas antes de barrer entradas vencidas
+
+export function crearRateLimitPorIp(maxPorVentana: number, ventanaMs: number) {
+  const contadores = new Map<string, { cuenta: number; reinicioEn: number }>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = (req.headers["cf-connecting-ip"] as string | undefined) ?? req.ip ?? "desconocida";
+    const ahora = Date.now();
+    let entrada = contadores.get(ip);
+    if (!entrada || ahora >= entrada.reinicioEn) {
+      entrada = { cuenta: 0, reinicioEn: ahora + ventanaMs };
+      contadores.set(ip, entrada);
+      // Barrido perezoso: evita que IPs que no vuelven queden para siempre en memoria.
+      if (contadores.size > LIMPIEZA_CADA) {
+        for (const [k, v] of contadores) {
+          if (ahora >= v.reinicioEn) contadores.delete(k);
+        }
+      }
+    }
+    entrada.cuenta++;
+    if (entrada.cuenta > maxPorVentana) {
+      res.set("Retry-After", String(Math.ceil((entrada.reinicioEn - ahora) / 1000)));
+      res.status(429).json({ error: "Demasiadas solicitudes, reintentá en un momento" });
+      return;
+    }
     next();
   };
 }

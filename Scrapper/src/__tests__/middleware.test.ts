@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import express from "express";
 import request from "supertest";
-import { crearLimitador, cacheBusquedaMw } from "../middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "../middleware";
 
 /** Promesa con resolver expuesto (para abrir/cerrar handlers a voluntad). */
 function diferida<T = void>() {
@@ -48,6 +48,41 @@ describe("crearLimitador (back-pressure)", () => {
     // Con el slot libre, una nueva request vuelve a pasar.
     const r3 = await request(app).get("/lento");
     expect(r3.status).toBe(200);
+  });
+});
+
+describe("crearRateLimitPorIp", () => {
+  it("bloquea con 429 + Retry-After tras superar el tope, y no afecta a otra IP", async () => {
+    const app = express();
+    app.use(crearRateLimitPorIp(2, 60_000));
+    app.get("/x", (_req, res) => res.json({ ok: true }));
+
+    const ipA = "1.2.3.4";
+    const r1 = await request(app).get("/x").set("CF-Connecting-IP", ipA);
+    const r2 = await request(app).get("/x").set("CF-Connecting-IP", ipA);
+    const r3 = await request(app).get("/x").set("CF-Connecting-IP", ipA);
+
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(429);
+    expect(r3.headers["retry-after"]).toBeTruthy();
+
+    // Otra IP tiene su propio cupo, no se ve afectada por la anterior.
+    const otraIp = await request(app).get("/x").set("CF-Connecting-IP", "5.6.7.8");
+    expect(otraIp.status).toBe(200);
+  });
+
+  it("reinicia el cupo pasada la ventana", async () => {
+    const app = express();
+    app.use(crearRateLimitPorIp(1, 50));
+    app.get("/x", (_req, res) => res.json({ ok: true }));
+
+    const ip = "9.9.9.9";
+    expect((await request(app).get("/x").set("CF-Connecting-IP", ip)).status).toBe(200);
+    expect((await request(app).get("/x").set("CF-Connecting-IP", ip)).status).toBe(429);
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect((await request(app).get("/x").set("CF-Connecting-IP", ip)).status).toBe(200);
   });
 });
 

@@ -19,7 +19,7 @@ import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
-import { crearLimitador, cacheBusquedaMw } from "./middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
 
 dotenv.config();
 
@@ -77,10 +77,21 @@ function leyCacheSet(fuenteId: string, valor: unknown): void {
  */
 const MAX_INFLIGHT_BUSQUEDA = parseInt(process.env.MAX_INFLIGHT_BUSQUEDA ?? "150", 10);
 
-// crearLimitador (back-pressure) y cacheBusquedaMw (caché + coalescing) viven
+/**
+ * Rate limit por IP en /api/buscar: además de la limitación a nivel de
+ * Cloudflare (edge), esta es una segunda capa que no depende de un servicio
+ * externo. Una búsqueda real de un usuario no dispara más de un puñado de
+ * requests por minuto (autocompletado + resultado), así que el tope es
+ * generoso para uso legítimo pero corta un cliente scrapeando en loop.
+ */
+const MAX_BUSQUEDAS_POR_MINUTO = parseInt(process.env.MAX_BUSQUEDAS_POR_MINUTO ?? "30", 10);
+
+// crearLimitador (back-pressure), crearRateLimitPorIp y cacheBusquedaMw viven
 // en ./middleware (sin dependencias de DB) para poder testearlos en unidad.
 
-// Orden en /api/buscar: caché+coalescing (sirve hits sin gastar cupo) → back-pressure → handler.
+// Orden en /api/buscar: rate limit por IP (barato, corta abuso antes que nada)
+// → caché+coalescing (sirve hits sin gastar cupo) → back-pressure → handler.
+app.use("/api/buscar", crearRateLimitPorIp(MAX_BUSQUEDAS_POR_MINUTO, 60_000));
 app.use("/api/buscar", cacheBusquedaMw);
 app.use("/api/buscar", crearLimitador(MAX_INFLIGHT_BUSQUEDA));
 
