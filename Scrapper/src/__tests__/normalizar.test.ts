@@ -3,7 +3,7 @@
  * con la estructura conocida de IMPO; es puro (no toca la DB).
  */
 import { describe, it, expect } from "vitest";
-import { parsearHtmlImpo } from "../normalizar";
+import { parsearHtmlImpo } from "../normalizar-core";
 
 const HTML_LEY = `
 <html><body>
