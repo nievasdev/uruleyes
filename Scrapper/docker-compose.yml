@@ -19,8 +19,13 @@ services:
     build: .
     container_name: uruleyes-api-${ENV_NAME}
     restart: ${RESTART_POLICY}
+    # Bindeado a 127.0.0.1: Docker inserta sus propias reglas de iptables al
+    # publicar un puerto, que bypasean ufw por completo — sin esto, cualquiera
+    # que le pegue a la IP de la máquina llega directo al container, sin pasar
+    # por el firewall. El único acceso externo debe ser vía el Cloudflare
+    # Tunnel (que corre en el host y sí puede llegar a 127.0.0.1).
     ports:
-      - "${PORT}:${PORT}"
+      - "127.0.0.1:${PORT}:${PORT}"
     environment:
       PORT: ${PORT}
       DATABASE_URL: ${DATABASE_URL}

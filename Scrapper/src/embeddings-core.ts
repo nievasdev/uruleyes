@@ -12,6 +12,9 @@
  * ──────────────────────────────────────────────────────────
  */
 
+import * as os from "os";
+import * as path from "path";
+
 export const MODELO = "Xenova/multilingual-e5-small";
 export const DIMS = 384;
 /** Recorte del texto a embeber (e5-small admite 512 tokens). */
@@ -27,9 +30,14 @@ let extractorPromise: Promise<Extractor> | null = null;
 /** Carga perezosa del modelo (singleton; ~20s la primera vez por proceso). */
 function obtenerExtractor(): Promise<Extractor> {
   if (!extractorPromise) {
-    extractorPromise = import("@huggingface/transformers").then(
-      ({ pipeline }) => pipeline("feature-extraction", MODELO) as Promise<Extractor>
-    );
+    extractorPromise = import("@huggingface/transformers").then(({ pipeline, env }) => {
+      // Default de la librería: cachear el modelo dentro de su propia carpeta
+      // en node_modules — falla con EACCES corriendo como usuario no-root
+      // (el container de prod). Se cachea en el home del usuario en cambio,
+      // escribible tanto en Docker (useradd --create-home) como en el host.
+      env.cacheDir = process.env.HF_CACHE_DIR ?? path.join(os.homedir(), ".cache", "uruleyes-hf");
+      return pipeline("feature-extraction", MODELO) as Promise<Extractor>;
+    });
   }
   return extractorPromise;
 }
