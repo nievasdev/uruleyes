@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch: # permite disparar el deploy a mano (Actions → Run workflow) para probarlo
 
 jobs:
   test:
@@ -22,3 +23,16 @@ jobs:
 
       - name: typecheck + lint + unit tests
         run: ./test-all.sh
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conectar a la tailnet
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Deploy en el servidor (git pull + build + up + smoke test)
+        run: tailscale ssh usuario@servidor -- /opt/deploy/uruleyes/Scrapper/deploy.sh prod
