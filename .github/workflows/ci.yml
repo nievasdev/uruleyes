@@ -32,7 +32,9 @@ jobs:
       - name: Conectar a la tailnet
         uses: tailscale/github-action@v2
         with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-client-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:ejemplo
 
       - name: Deploy en el servidor (git pull + build + up + smoke test)
         run: tailscale ssh usuario@servidor -- /opt/deploy/uruleyes/Scrapper/deploy.sh prod
