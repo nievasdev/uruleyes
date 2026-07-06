@@ -2,7 +2,7 @@
   "name": "uruleyes-workspace",
   "version": "1.0.0",
   "private": true,
-  "description": "Workspace raíz de Uruleyes. Orquesta la verificación de los proyectos Scrapper/ y app/.",
+  "description": "Backend de Uruleyes (Scrapper/). El frontend vive en su propio repo, uruleyes-frontend, deployado en Vercel.",
   "scripts": {
     "test": "bash test-all.sh",
     "test:quick": "bash test-all.sh --quick",

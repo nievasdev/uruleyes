@@ -2,8 +2,8 @@
  * server.ts
  * ──────────────────────────────────────────────────────────
  * Servidor HTTP (Express) que expone la tabla raw vía API REST
- * paginada, para que proyectos hermanos (ej. ../app) puedan
- * consultarla sin acceso directo a PostgreSQL.
+ * paginada, para que el frontend (uruleyes-frontend, repo aparte)
+ * pueda consultarla sin acceso directo a PostgreSQL.
  *
  * Pensado para correr como servicio independiente: no comparte
  * proceso ni imports con el scraper (backfill/diario), solo la

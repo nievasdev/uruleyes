@@ -16,23 +16,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install deps (Scrapper — npm)
+      - name: Install deps
         working-directory: Scrapper
         run: npm ci
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-
-      - name: Install deps (app — pnpm)
-        working-directory: app
-        run: pnpm install --frozen-lockfile
-
-      - name: typecheck + lint + unit tests (ambos proyectos)
+      - name: typecheck + lint + unit tests
         run: ./test-all.sh

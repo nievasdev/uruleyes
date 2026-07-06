@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# test-all.sh — corre TODA la verificación de Uruleyes con un solo comando.
+# test-all.sh — corre TODA la verificación del backend Uruleyes (Scrapper/) con un solo comando.
 #
-# Por defecto (sin flags) corre, para AMBOS proyectos (Scrapper y app):
+# Por defecto (sin flags) corre:
 #     1. typecheck   (tsc)
 #     2. lint        (eslint)
 #     3. tests unitarios (vitest run)
@@ -19,7 +19,6 @@ set -uo pipefail
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRAPPER="$RAIZ/Scrapper"
-APP="$RAIZ/app"
 
 # ── flags ───────────────────────────────────────────────────────────────────
 CORRER_INT=0
@@ -73,13 +72,6 @@ if [ "$QUICK" -eq 0 ]; then
   corre "Scrapper · lint"      "$SCRAPPER" npm run --silent lint
 fi
 corre "Scrapper · unit"        "$SCRAPPER" npm run --silent test
-
-# ── app (pnpm) ──────────────────────────────────────────────────────────────
-if [ "$QUICK" -eq 0 ]; then
-  corre "app · typecheck" "$APP" pnpm run typecheck
-  corre "app · lint"      "$APP" pnpm run lint
-fi
-corre "app · unit"        "$APP" pnpm run test
 
 # ── integración del API (opcional) ──────────────────────────────────────────
 # Con TEST_DATABASE_URL usa esa base; si no, levanta un Postgres efímero

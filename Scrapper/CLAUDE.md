@@ -5,8 +5,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 Scraper for the "Leyes Promulgadas" (Promulgated Laws) open dataset from the Uruguayan
-Parliament (parlamento.gub.uy), part of the larger Uruleyes project (sibling directories
-`../app` and `../Frontend`). This `Scrapper/` directory has no git repo of its own.
+Parliament (parlamento.gub.uy), part of the larger Uruleyes project. The frontend SPA that
+consumes this API lives in a separate repo (`uruleyes-frontend`, deployed on Vercel) — no
+shared code or process, only the HTTP API. This `Scrapper/` directory is a subdirectory of
+this repo, not its own git repo.
 
 ## Commands
 
@@ -224,9 +226,9 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
 ### API server (`src/server.ts`)
 
 Independent Express service exposing read-only, paginated access to the raw table — designed
-so sibling projects (e.g. `../app`) can consume the data over HTTP instead of connecting to
-PostgreSQL directly. It shares only the DB connection (`db.ts`) with the scraper, no other
-state or process.
+so the frontend (`uruleyes-frontend`, a separate repo) can consume the data over HTTP instead
+of connecting to PostgreSQL directly. It shares only the DB connection (`db.ts`) with the
+scraper, no other state or process.
 
 - `npm run serve` (or `npx tsx src/server.ts`) — listens on `PORT` (default `4000`).
 - `CORS_ORIGIN` env var: comma-separated list of allowed origins; if unset, allows all origins.
