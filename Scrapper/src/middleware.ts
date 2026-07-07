@@ -86,6 +86,15 @@ export function crearRateLimitPorIp(maxPorVentana: number, ventanaMs: number) {
  */
 const CACHE_BUSQUEDA_TTL_MS = parseInt(process.env.CACHE_BUSQUEDA_TTL_MS ?? "60000", 10);
 const CACHE_BUSQUEDA_MAX = 1000;
+
+// Cache-Control para que cachés HTTP externos (Cloudflare edge, navegador)
+// guarden las respuestas de búsqueda además del cache en memoria de acá.
+// max-age = navegador (corto); s-maxage = CDN/Cloudflare (el plan free tiene
+// mínimo 2h de edge TTL, así que 7200 es el piso útil). El corpus cambia a
+// diario, se puede purgar el cache de CF tras la ingesta si hace falta.
+const CACHE_BUSQUEDA_MAXAGE_S = parseInt(process.env.CACHE_BUSQUEDA_MAXAGE_S ?? "60", 10);
+const CACHE_BUSQUEDA_SMAXAGE_S = parseInt(process.env.CACHE_BUSQUEDA_SMAXAGE_S ?? "7200", 10);
+const CACHE_CONTROL_BUSQUEDA = `public, max-age=${CACHE_BUSQUEDA_MAXAGE_S}, s-maxage=${CACHE_BUSQUEDA_SMAXAGE_S}`;
 const cacheBusqueda = new Map<string, { hasta: number; valor: unknown }>();
 const busquedaEnVuelo = new Map<string, Promise<unknown>>();
 
@@ -95,6 +104,7 @@ export function cacheBusquedaMw(req: Request, res: Response, next: NextFunction)
   const e = cacheBusqueda.get(clave);
   if (e && Date.now() < e.hasta) {
     cacheBusqueda.delete(clave); cacheBusqueda.set(clave, e); // MRU
+    res.set("Cache-Control", CACHE_CONTROL_BUSQUEDA);
     res.set("X-Cache", "HIT");
     res.json(e.valor);
     return;
@@ -104,7 +114,7 @@ export function cacheBusquedaMw(req: Request, res: Response, next: NextFunction)
   if (enVuelo) {
     // Otra request idéntica ya está computando: esperamos su resultado.
     enVuelo.then(
-      valor => { res.set("X-Cache", "COALESCED"); res.json(valor); },
+      valor => { res.set("Cache-Control", CACHE_CONTROL_BUSQUEDA); res.set("X-Cache", "COALESCED"); res.json(valor); },
       () => next() // si la original falló, computamos por las nuestras
     );
     return;
@@ -125,8 +135,11 @@ export function cacheBusquedaMw(req: Request, res: Response, next: NextFunction)
         cacheBusqueda.delete(cacheBusqueda.keys().next().value as string);
       }
       resolver(body);
+      res.set("Cache-Control", CACHE_CONTROL_BUSQUEDA);
     } else {
       rechazar(new Error(`status ${res.statusCode}`));
+      // Nunca dejamos que un CDN cachee un error (400/503/…).
+      res.set("Cache-Control", "no-store");
     }
     busquedaEnVuelo.delete(clave);
     res.set("X-Cache", "MISS");
