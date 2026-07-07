@@ -26,7 +26,7 @@ import { diario } from "./diario";
 import { textos } from "./textos";
 import { decretos } from "./decretos";
 import { leyesHistoricas } from "./leyes-historicas";
-import { resumenes, enviarReporteResumenes } from "./resumenes";
+import { resumenes, enviarReporteResumenes, proveedorResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
 import { pool } from "./db";
@@ -64,7 +64,9 @@ async function main() {
     // corridas de debug con --limite no mailean.
     const res = await resumenes({ dryRun, limite });
     const embebidas = await generarEmbeddingsLeyes({ dryRun });
-    if (!dryRun && limite === undefined) {
+    // El reporte por mail es específico de la cadena nocturna de Gemini
+    // (incluye ETA por cuota diaria). En modo ollama (backfill local) no aplica.
+    if (!dryRun && limite === undefined && proveedorResumenes() === "gemini") {
       await enviarReporteResumenes(res, embebidas);
     }
   } else if (modoNormalizar) {
@@ -88,7 +90,10 @@ async function main() {
       console.log("");
       await generarEmbeddings({ dryRun });
       console.log("");
-      await resumenes({ dryRun });
+      // Acotado: la cadena diaria solo resume las normas recién ingresadas
+      // (no el backlog entero). Con ollama, un resumenes() sin tope intentaría
+      // todo el corpus en cada corrida del cron.
+      await resumenes({ dryRun, limite: 30 });
       await generarEmbeddingsLeyes({ dryRun });
     }
   } else {

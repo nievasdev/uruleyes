@@ -55,6 +55,26 @@ const MAX_REINTENTOS = 4;
 const BACKOFF_BASE_MS = 2_000;
 const TIMEOUT_MS = 60_000;
 
+// ── Proveedor de resúmenes ────────────────────────────────────────
+// gemini = nube, free tier (rate-limited). ollama = modelo local en el
+// server (sin cuota; para el backfill masivo del corpus). Se elige con
+// la env RESUMENES_PROVIDER (default gemini para no cambiar nada existente).
+export type ProveedorResumenes = "gemini" | "ollama";
+export function proveedorResumenes(): ProveedorResumenes {
+  return process.env.RESUMENES_PROVIDER === "ollama" ? "ollama" : "gemini";
+}
+
+const OLLAMA_URL = process.env.OLLAMA_URL ?? "http://localhost:11434";
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL ?? "qwen2.5:7b";
+// En CPU el prompt eval domina el tiempo; recortamos el texto más agresivo
+// que con Gemini (el objeto de la norma está al inicio). Configurable.
+const OLLAMA_MAX_CHARS = parseInt(process.env.OLLAMA_MAX_CHARS ?? "4000", 10);
+const OLLAMA_NUM_CTX = parseInt(process.env.OLLAMA_NUM_CTX ?? "4096", 10);
+// El backfill procesa de a tandas (no cargamos las ~42k filas con texto de una).
+const OLLAMA_BATCH = parseInt(process.env.OLLAMA_BATCH ?? "50", 10);
+// La inferencia en CPU puede tardar >2min por norma; timeout holgado.
+const OLLAMA_TIMEOUT_MS = parseInt(process.env.OLLAMA_TIMEOUT_MS ?? "300000", 10);
+
 /** Error con el código HTTP para distinguir cuota agotada (429). */
 class GeminiError extends Error {
   constructor(message: string, public status: number) {
@@ -100,7 +120,7 @@ interface Respuesta {
 function construirPrompt(titulo: string, texto: string): string {
   return [
     "Sos un asistente que resume normativa uruguaya para un buscador legal.",
-    "Resumí la siguiente ley en español rioplatense, en lenguaje claro y NEUTRAL.",
+    "Resumí la siguiente norma (ley o decreto) en español rioplatense, en lenguaje claro y NEUTRAL.",
     "",
     "REGLAS ESTRICTAS:",
     "- Describí QUÉ REGULA la norma, en 2-4 oraciones (máx ~60 palabras).",
@@ -193,13 +213,94 @@ async function pedirResumen(
   throw new GeminiError(`Falló tras ${MAX_REINTENTOS} intentos: ${ultimoError}`, status);
 }
 
+/**
+ * Llama a Ollama (local) con salida JSON estructurada. El schema restringe
+ * `temas` a la lista RAMAS (enum) y a 1-3 items, así el modelo no puede
+ * volcar la lista entera ni inventar keywords. Reintenta con backoff.
+ */
+async function pedirResumenOllama(titulo: string, texto: string): Promise<Respuesta> {
+  const body: Record<string, unknown> = {
+    model: OLLAMA_MODEL,
+    stream: false,
+    messages: [{ role: "user", content: construirPrompt(titulo, texto) }],
+    format: {
+      type: "object",
+      properties: {
+        resumen: { type: "string" },
+        temas: {
+          type: "array",
+          items: { type: "string", enum: [...RAMAS] },
+          minItems: 1,
+          maxItems: 3,
+        },
+      },
+      required: ["resumen", "temas"],
+    },
+    options: { temperature: 0.2, num_ctx: OLLAMA_NUM_CTX },
+    keep_alive: "30m",
+  };
+  // "Thinking models" (qwen3, etc.): el razonamiento es lento en CPU y no
+  // aporta a un resumen — lo desactivamos.
+  if (OLLAMA_MODEL.startsWith("qwen3")) body.think = false;
+
+  let ultimoError: unknown = null;
+  for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), OLLAMA_TIMEOUT_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${OLLAMA_URL}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(t);
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      }
+      const json = (await res.json()) as { message?: { content?: string } };
+      const raw = json.message?.content;
+      if (!raw) throw new Error("Respuesta de Ollama sin contenido");
+      const parsed = JSON.parse(raw) as Respuesta;
+      const resumen = (parsed.resumen ?? "").trim();
+      if (!resumen) throw new Error("Resumen vacío");
+      // Defensa extra por si el modelo se sale del enum pese al schema.
+      const temas = [...new Set((parsed.temas ?? []).map(t => t.toLowerCase().trim()))]
+        .filter(t => RAMAS_SET.has(t))
+        .slice(0, 3);
+      return { resumen, temas };
+    } catch (err) {
+      ultimoError = err;
+      if (intento < MAX_REINTENTOS) {
+        await dormir(BACKOFF_BASE_MS * Math.pow(2, intento - 1));
+      }
+    }
+  }
+  throw new Error(`Ollama falló tras ${MAX_REINTENTOS} intentos: ${ultimoError}`);
+}
+
 interface LeyPendiente {
   fuente_id: string;
   titulo: string;
   texto_completo: string;
 }
 
-async function buscarPendientes(limite?: number): Promise<LeyPendiente[]> {
+async function buscarPendientes(limite?: number, excluir: string[] = []): Promise<LeyPendiente[]> {
+  const params: unknown[] = [];
+  let filtroExcluir = "";
+  if (excluir.length) {
+    params.push(excluir);
+    filtroExcluir = `AND fuente_id <> ALL($${params.length})`;
+  }
+  let limitClause = "";
+  if (limite) {
+    params.push(limite);
+    limitClause = `LIMIT $${params.length}`;
+  }
   const res = await pool.query<LeyPendiente>(
     `
     SELECT fuente_id, coalesce(titulo, '') AS titulo, texto_completo
@@ -207,10 +308,11 @@ async function buscarPendientes(limite?: number): Promise<LeyPendiente[]> {
     WHERE resumen IS NULL
       AND acceso = 'completo'
       AND coalesce(texto_completo, '') <> ''
+      ${filtroExcluir}
     ORDER BY numero_ley DESC
-    ${limite ? "LIMIT $1" : ""}
+    ${limitClause}
     `,
-    limite ? [limite] : []
+    params
   );
   return res.rows;
 }
@@ -253,7 +355,78 @@ interface ResumenesOpts {
   limite?: number;
 }
 
+/** Punto de entrada: despacha al proveedor configurado (env RESUMENES_PROVIDER). */
 export async function resumenes(opts: ResumenesOpts): Promise<ResultadoResumenes> {
+  return proveedorResumenes() === "ollama"
+    ? resumenesOllama(opts)
+    : resumenesGemini(opts);
+}
+
+/**
+ * Backfill con Ollama (local): procesa de a tandas hasta agotar los
+ * pendientes (o el `limite`), sin cuota diaria ni pausas. Escribe cada
+ * resumen apenas lo obtiene (durable/reanudable). Las normas que fallan
+ * se excluyen para no trabar el avance (se reintentan en la próxima corrida).
+ */
+async function resumenesOllama(opts: ResumenesOpts): Promise<ResultadoResumenes> {
+  const { dryRun, limite } = opts;
+
+  console.log("━".repeat(64));
+  console.log("  Resúmenes con Ollama (local) - normas");
+  console.log("━".repeat(64));
+  console.log(`  Modo:   ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}`);
+  console.log(`  Modelo: ${OLLAMA_MODEL} @ ${OLLAMA_URL}`);
+  console.log(`  Recorte: ${OLLAMA_MAX_CHARS} chars · num_ctx ${OLLAMA_NUM_CTX} · tanda ${OLLAMA_BATCH}`);
+  console.log(`  Tope:   ${limite ?? "sin tope (todo el corpus)"}`);
+
+  const e0 = await estadisticas();
+  console.log(`  Pendientes: ${e0.pendientes} de ${e0.total}`);
+  console.log("━".repeat(64));
+
+  if (e0.pendientes === 0) {
+    console.log("\n  ✓ Todas las normas con texto ya tienen resumen. Nada que hacer.");
+    return { resumidas: 0, errores: 0, cuotaAgotada: false };
+  }
+
+  const t0 = Date.now();
+  let ok = 0;
+  let errores = 0;
+  const cap = limite ?? Infinity;
+  const errados: string[] = []; // fuente_ids que fallaron: se saltean para avanzar
+
+  while (ok + errores < cap) {
+    const pedir = cap === Infinity ? OLLAMA_BATCH : Math.min(OLLAMA_BATCH, cap - (ok + errores));
+    const batch = await buscarPendientes(pedir, errados);
+    if (batch.length === 0) break;
+
+    for (const { fuente_id, titulo, texto_completo } of batch) {
+      try {
+        const { resumen, temas } = await pedirResumenOllama(
+          titulo,
+          texto_completo.slice(0, OLLAMA_MAX_CHARS)
+        );
+        if (!dryRun) await guardar(fuente_id, resumen, temas);
+        ok++;
+        console.log(`  ✓ ${fuente_id} [${temas.join(", ") || "—"}] ${resumen.slice(0, 70)}…`);
+      } catch (err) {
+        errores++;
+        errados.push(fuente_id);
+        console.log(`  ✗ ${fuente_id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // En dry-run no escribimos → los pendientes no bajan → cortamos tras una tanda.
+    if (dryRun) break;
+  }
+
+  const min = ((Date.now() - t0) / 60000).toFixed(1);
+  console.log(`\n  Resumidas: ${ok}  ·  Errores: ${errores}  ·  ${min} min`);
+  if (dryRun) console.log(`\n  ℹ DRY RUN: no se escribió nada en la base.`);
+
+  return { resumidas: ok, errores, cuotaAgotada: false };
+}
+
+async function resumenesGemini(opts: ResumenesOpts): Promise<ResultadoResumenes> {
   const { dryRun, limite } = opts;
   const apiKey = process.env.GEMINI_API_KEY;
 
