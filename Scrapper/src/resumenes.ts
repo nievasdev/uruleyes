@@ -353,6 +353,8 @@ export interface ResultadoResumenes {
 interface ResumenesOpts {
   dryRun: boolean;
   limite?: number;
+  /** Modo ollama: corta la corrida a lo sumo tras N minutos (ventana nocturna). */
+  maxMinutos?: number;
 }
 
 /** Punto de entrada: despacha al proveedor configurado (env RESUMENES_PROVIDER). */
@@ -369,7 +371,7 @@ export async function resumenes(opts: ResumenesOpts): Promise<ResultadoResumenes
  * se excluyen para no trabar el avance (se reintentan en la próxima corrida).
  */
 async function resumenesOllama(opts: ResumenesOpts): Promise<ResultadoResumenes> {
-  const { dryRun, limite } = opts;
+  const { dryRun, limite, maxMinutos } = opts;
 
   console.log("━".repeat(64));
   console.log("  Resúmenes con Ollama (local) - normas");
@@ -377,7 +379,7 @@ async function resumenesOllama(opts: ResumenesOpts): Promise<ResultadoResumenes>
   console.log(`  Modo:   ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}`);
   console.log(`  Modelo: ${OLLAMA_MODEL} @ ${OLLAMA_URL}`);
   console.log(`  Recorte: ${OLLAMA_MAX_CHARS} chars · num_ctx ${OLLAMA_NUM_CTX} · tanda ${OLLAMA_BATCH}`);
-  console.log(`  Tope:   ${limite ?? "sin tope (todo el corpus)"}`);
+  console.log(`  Tope:   ${limite ?? "sin tope (todo el corpus)"}${maxMinutos ? ` · ventana ${maxMinutos} min` : ""}`);
 
   const e0 = await estadisticas();
   console.log(`  Pendientes: ${e0.pendientes} de ${e0.total}`);
@@ -393,13 +395,18 @@ async function resumenesOllama(opts: ResumenesOpts): Promise<ResultadoResumenes>
   let errores = 0;
   const cap = limite ?? Infinity;
   const errados: string[] = []; // fuente_ids que fallaron: se saltean para avanzar
+  const vencida = () => maxMinutos !== undefined && (Date.now() - t0) / 60000 >= maxMinutos;
 
-  while (ok + errores < cap) {
+  while (ok + errores < cap && !vencida()) {
     const pedir = cap === Infinity ? OLLAMA_BATCH : Math.min(OLLAMA_BATCH, cap - (ok + errores));
     const batch = await buscarPendientes(pedir, errados);
     if (batch.length === 0) break;
 
     for (const { fuente_id, titulo, texto_completo } of batch) {
+      if (vencida()) {
+        console.log(`\n  ⏰ Fin de la ventana (${maxMinutos} min). Se frena; continúa la próxima corrida.`);
+        break;
+      }
       try {
         const { resumen, temas } = await pedirResumenOllama(
           titulo,
@@ -504,18 +511,25 @@ export async function enviarReporteResumenes(
 ): Promise<void> {
   const e = await estadisticas();
   const pct = e.total > 0 ? ((e.conResumen / e.total) * 100).toFixed(1) : "0";
-  const diasRestantes = Math.ceil(e.pendientes / CUOTA_DIARIA);
-  const asunto = `Uruleyes · Resúmenes de leyes — ${res.resumidas} hoy (${pct}% del total)`;
+  const prov = proveedorResumenes();
+  const etiqueta = prov === "ollama" ? `IA local (${OLLAMA_MODEL})` : `Gemini (${MODELO})`;
+  // ETA a partir del ritmo REAL de esta corrida (resúmenes por noche/corrida),
+  // válido para cualquier proveedor.
+  const porCorrida = Math.max(1, res.resumidas);
+  const corridasRestantes = Math.ceil(e.pendientes / porCorrida);
+  const asunto = `Uruleyes · Resúmenes — ${res.resumidas} anoche (${pct}% del total)`;
   const cuerpo = [
-    `Corrida nocturna de resúmenes + embeddings con Gemini (${MODELO}).`,
+    `Corrida nocturna de resúmenes + embeddings con ${etiqueta}.`,
     "",
-    `Leyes resumidas en esta corrida: ${res.resumidas}${res.errores ? ` (errores: ${res.errores})` : ""}.`,
+    `Normas resumidas en esta corrida: ${res.resumidas}${res.errores ? ` (errores: ${res.errores})` : ""}.`,
     `Resúmenes vectorizados (embebidos): ${embebidas}.`,
     res.cuotaAgotada ? "Se alcanzó el límite diario de la API; el resto sigue mañana." : "",
     "",
     `Total con resumen: ${e.conResumen} de ${e.total} (${pct}%).`,
     `Pendientes por resumir: ${e.pendientes}.`,
-    e.pendientes > 0 ? `A ~${CUOTA_DIARIA}/día, faltan ~${diasRestantes} día(s).` : "Corpus completo. 🎉",
+    e.pendientes > 0
+      ? `Al ritmo de esta corrida (~${porCorrida}/noche), faltan ~${corridasRestantes} noche(s).`
+      : "Corpus completo. 🎉",
   ]
     .filter(Boolean)
     .join("\n");

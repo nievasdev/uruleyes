@@ -26,7 +26,7 @@ import { diario } from "./diario";
 import { textos } from "./textos";
 import { decretos } from "./decretos";
 import { leyesHistoricas } from "./leyes-historicas";
-import { resumenes, enviarReporteResumenes, proveedorResumenes } from "./resumenes";
+import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
 import { pool } from "./db";
@@ -48,6 +48,10 @@ async function main() {
   const soloAño = argSoloAño ? parseInt(argSoloAño.split("=")[1], 10) : undefined;
   const argLimite = args.find(a => a.startsWith("--limite="));
   const limite = argLimite ? parseInt(argLimite.split("=")[1], 10) : undefined;
+  // --minutos=N: ventana de tiempo para --resumenes (modo ollama). El cron
+  // nocturno lo usa para correr solo 00:00-07:00 y frenar solo.
+  const argMinutos = args.find(a => a.startsWith("--minutos="));
+  const maxMinutos = argMinutos ? parseInt(argMinutos.split("=")[1], 10) : undefined;
 
   await ejecutarMigraciones();
 
@@ -62,11 +66,12 @@ async function main() {
     // resúmenes nuevos → avisar por mail. El mail va solo en corrida
     // completa (sin --limite), que es como lo invoca el cron; las
     // corridas de debug con --limite no mailean.
-    const res = await resumenes({ dryRun, limite });
+    const res = await resumenes({ dryRun, limite, maxMinutos });
     const embebidas = await generarEmbeddingsLeyes({ dryRun });
-    // El reporte por mail es específico de la cadena nocturna de Gemini
-    // (incluye ETA por cuota diaria). En modo ollama (backfill local) no aplica.
-    if (!dryRun && limite === undefined && proveedorResumenes() === "gemini") {
+    // Reporte por mail al terminar la corrida nocturna completa (con o sin
+    // ventana), tanto para Gemini como para la IA local. Las corridas de
+    // debug con --limite no mailean.
+    if (!dryRun && limite === undefined) {
       await enviarReporteResumenes(res, embebidas);
     }
   } else if (modoNormalizar) {
