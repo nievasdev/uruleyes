@@ -80,13 +80,14 @@ async function main() {
     await textos({ dryRun, limite });
   } else if (modoDiario) {
     await diario({ dryRun, soloNovedades });
-    // Cadena: después de actualizar el listado, bajamos los textos
-    // que falten (los recién insertados, más cualquier hueco previo),
-    // normalizamos lo nuevo a las tablas del buscador y embebemos sus
-    // artículos. Para las leyes nuevas también pedimos resumen a Gemini
-    // y embebemos ese resumen (sin mail acá: el reporte lo manda el cron
-    // nocturno de --resumenes). El tope diario + la parada por 429 de
-    // resumenes() evitan reventar la cuota durante el día.
+    // Cadena: después de actualizar el listado, bajamos los textos que falten
+    // (los recién insertados, más cualquier hueco previo), normalizamos lo
+    // nuevo a las tablas del buscador y embebemos sus artículos (e5 local,
+    // liviano). NO se resumen acá: con el proveedor ollama, correr resúmenes
+    // en cada corrida del cron (cada 2h) mantiene la CPU ocupada durante el
+    // día. Los resúmenes (y sus embeddings de ley) los hace SOLO la corrida
+    // nocturna --resumenes --minutos=420 (ventana 00:00-07:00), que procesa
+    // todo lo pendiente incluidas las leyes nuevas del día.
     if (!dryRun) {
       console.log("");
       await textos({ dryRun });
@@ -94,12 +95,6 @@ async function main() {
       await normalizar({ dryRun });
       console.log("");
       await generarEmbeddings({ dryRun });
-      console.log("");
-      // Acotado: la cadena diaria solo resume las normas recién ingresadas
-      // (no el backlog entero). Con ollama, un resumenes() sin tope intentaría
-      // todo el corpus en cada corrida del cron.
-      await resumenes({ dryRun, limite: 30 });
-      await generarEmbeddingsLeyes({ dryRun });
     }
   } else {
     await backfill({ dryRun, soloAño });
