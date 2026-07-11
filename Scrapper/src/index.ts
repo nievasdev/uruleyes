@@ -6,9 +6,10 @@
  *
  * Modos:
  *   --backfill (default)  itera año por año desde 1985
- *   --diario               ventana deslizante de 14 días; al
- *                          terminar encadena --textos para bajar
- *                          los textos que falten
+ *   --diario               ventana deslizante de 14 días; en la corrida
+ *                          completa (sin --solo-novedades) además re-escanea
+ *                          los decretos del año en curso, y al terminar
+ *                          encadena --textos para bajar los textos que falten
  *   --textos               baja de IMPO el texto de las leyes que
  *                          aún no lo tienen (standalone)
  *   --leyes-historicas     barrido número→año en IMPO para leyes pre-1985
@@ -89,6 +90,17 @@ async function main() {
     // nocturna --resumenes --minutos=420 (ventana 00:00-07:00), que procesa
     // todo lo pendiente incluidas las leyes nuevas del día.
     if (!dryRun) {
+      // Decretos del año en curso: SOLO en la corrida completa (7am), no en
+      // los chequeos intradía (--solo-novedades cada 2h) — a diferencia de
+      // las leyes, los decretos no necesitan detección casi-en-tiempo-real,
+      // y repetir el escaneo 7 veces/día contra IMPO no aporta nada. decretos()
+      // re-escanea el año en curso siempre (ver debeSaltearAño en decretos.ts),
+      // así que esto basta para que los decretos nuevos entren solos al
+      // corpus sin correr --decretos a mano.
+      if (!soloNovedades) {
+        console.log("");
+        await decretos({ dryRun, soloAño: new Date().getFullYear() });
+      }
       console.log("");
       await textos({ dryRun });
       console.log("");
