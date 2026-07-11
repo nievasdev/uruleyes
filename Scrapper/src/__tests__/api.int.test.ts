@@ -79,6 +79,18 @@ async function sembrar(pool: Pool): Promise<void> {
     [TEXTO_CONCURSO],
   );
 
+  // Decreto del Poder Ejecutivo (mismo tema "despido" que la ley 20000, para
+  // poder distinguir por tipo_norma en los tests del filtro `tipo`).
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, anio_norma, titulo, fecha_promulgacion, resumen, temas, temas_texto, texto_completo, acceso)
+     VALUES ($1, $2, 'decreto', $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      "impo-decreto-86-2025", 86, 2025, "Decreto reglamentario de despido",
+      "2025-06-01", "Reglamenta el procedimiento de despido.", ["laboral"], "laboral",
+      "El empleador debe notificar el despido por escrito.", "completo",
+    ],
+  );
+
   // Artículos (la unidad de búsqueda). Ley 20000 con dos que mencionan "despido".
   const arts: Array<[string, number, string, string]> = [
     ["parlamento-ley-20000", 1, "1", "El trabajador despedido tiene derecho a indemnización por despido."],
@@ -86,6 +98,7 @@ async function sembrar(pool: Pool): Promise<void> {
     ["parlamento-ley-19999", 1, "1", "El arrendatario debe pagar el arrendamiento en plazo."],
     ["parlamento-ley-20002", 1, "1", TEXTO_CONCURSO],
     ["parlamento-ley-20003", 1, "1", TEXTO_CONCURSO],
+    ["impo-decreto-86-2025", 1, "1", "El empleador debe notificar el despido por escrito."],
   ];
   for (const [fid, ord, numero, texto] of arts) {
     await pool.query(
@@ -137,7 +150,7 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
-    expect(r.body.total).toBe(4);
+    expect(r.body.total).toBe(5);
     expect(r.body.data[0].numero_ley).toBe(20003); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
@@ -199,8 +212,8 @@ suite("API de integración (/api/*)", () => {
   });
 
   it("GET /api/buscar/articulos → paginación real (toda página alcanzable)", async () => {
-    const p1 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=1");
-    const p2 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=2");
+    const p1 = await request(app).get("/api/buscar/articulos?q=despido&tipo=ley&pageSize=1&page=1");
+    const p2 = await request(app).get("/api/buscar/articulos?q=despido&tipo=ley&pageSize=1&page=2");
     expect(p1.body.total).toBe(2);
     expect(p1.body.totalPages).toBe(2);
     expect(p1.body.data).toHaveLength(1);
@@ -246,5 +259,45 @@ suite("API de integración (/api/*)", () => {
     expect(miss.headers["x-cache"]).toBe("MISS");
     const hit = await request(app).get(url);
     expect(hit.headers["x-cache"]).toBe("HIT");
+  });
+
+  it("GET /api/buscar/leyes?q=despido sin tipo → trae leyes y decretos mezclados", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido");
+    expect(r.status).toBe(200);
+    const tipos = new Set(r.body.data.map((l: { tipo_norma: string }) => l.tipo_norma));
+    expect(tipos.has("ley")).toBe(true);
+    expect(tipos.has("decreto")).toBe(true);
+    expect(r.body.filtros.tipo).toBeNull();
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=decreto → solo decretos", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=decreto");
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.tipo).toBe("decreto");
+    expect(r.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "decreto")).toBe(true);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=ley → solo leyes (excluye el decreto)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=ley");
+    expect(r.status).toBe(200);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "ley")).toBe(true);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=municipal");
+    expect(r.status).toBe(400);
+  });
+
+  it("GET /api/buscar/articulos?q=despido&tipo=decreto → solo artículos de decretos", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=despido&tipo=decreto");
+    expect(r.status).toBe(200);
+    expect(r.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(r.body.data.every((a: { tipo_norma: string }) => a.tipo_norma === "decreto")).toBe(true);
+  });
+
+  it("GET /api/buscar/articulos?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=despido&tipo=municipal");
+    expect(r.status).toBe(400);
   });
 });

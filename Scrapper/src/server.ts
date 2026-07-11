@@ -286,6 +286,25 @@ function parseQ(req: express.Request, res: express.Response): string | null {
   return q;
 }
 
+type TipoNorma = "ley" | "decreto";
+const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto"];
+
+/**
+ * Valida el parámetro opcional `tipo` (filtro Todos/Leyes/Decretos en el
+ * frontend). Sin `tipo` -> undefined (sin filtrar, comportamiento previo).
+ * Devuelve `false` (y ya respondió 400) si viene un valor no reconocido.
+ */
+function parseTipo(req: express.Request, res: express.Response): TipoNorma | undefined | false {
+  const raw = req.query.tipo;
+  if (raw === undefined) return undefined;
+  const tipo = String(raw).trim().toLowerCase();
+  if (!TIPOS_NORMA_VALIDOS.includes(tipo as TipoNorma)) {
+    res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_NORMA_VALIDOS.join("|")})` });
+    return false;
+  }
+  return tipo as TipoNorma;
+}
+
 /**
  * Reescribe q uniendo sus términos con OR, para el fallback cuando
  * la búsqueda AND (websearch_to_tsquery exige todos los términos)
@@ -420,7 +439,12 @@ function planificarTsquery(interp: QueryInterpretada): {
 }
 
 /** Campos de transparencia que acompañan toda respuesta de búsqueda. */
-function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" | "filtros") {
+function metaBusqueda(
+  q: string,
+  interp: QueryInterpretada,
+  modo: "and" | "or" | "filtros",
+  tipo?: TipoNorma
+) {
   return {
     q,
     modo,
@@ -428,6 +452,7 @@ function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" |
       numero_ley: interp.numeroLey,
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
+      tipo: tipo ?? null,
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
@@ -446,6 +471,8 @@ function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" |
 app.get("/api/buscar/leyes", async (req, res) => {
   const q = parseQ(req, res);
   if (q === null) return;
+  const tipo = parseTipo(req, res);
+  if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
   const interp = await interpretarQuery(q, corregirTypos);
@@ -460,6 +487,10 @@ app.get("/api/buscar/leyes", async (req, res) => {
       params.push(texto);
       expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
       where.push(`l.tsv @@ ${expr}`);
+    }
+    if (tipo) {
+      params.push(tipo);
+      where.push(`l.tipo_norma = $${params.length}`);
     }
     if (interp.numeroLey !== null) {
       params.push(interp.numeroLey);
@@ -528,7 +559,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
   }
 
   res.json({
-    ...metaBusqueda(q, interp, modo),
+    ...metaBusqueda(q, interp, modo, tipo),
     data: resultado.filas,
     page,
     pageSize,
@@ -553,6 +584,8 @@ app.get("/api/buscar/leyes", async (req, res) => {
 app.get("/api/buscar/articulos", async (req, res) => {
   const q = parseQ(req, res);
   if (q === null) return;
+  const tipo = parseTipo(req, res);
+  if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
 
@@ -562,6 +595,10 @@ app.get("/api/buscar/articulos", async (req, res) => {
   // Filtros estructurados compartidos por todas las ramas.
   function filtros(params: unknown[]): string[] {
     const where: string[] = [];
+    if (tipo) {
+      params.push(tipo);
+      where.push(`l.tipo_norma = $${params.length}`);
+    }
     if (interp.numeroLey !== null) {
       params.push(interp.numeroLey);
       // numero_ley no es global para decretos (la numeración reinicia cada
@@ -636,7 +673,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     ]);
     const total = totalRes.rows[0].total as number;
     res.json({
-      ...metaBusqueda(q, interp, "filtros"),
+      ...metaBusqueda(q, interp, "filtros", tipo),
       semantica: false,
       data: filasRes.rows,
       page,
@@ -761,7 +798,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
   }));
 
   res.json({
-    ...metaBusqueda(q, interp, modo),
+    ...metaBusqueda(q, interp, modo, tipo),
     semantica: usarSemantica,
     data: filas,
     page,
