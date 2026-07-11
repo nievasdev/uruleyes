@@ -478,8 +478,13 @@ app.get("/api/buscar/leyes", async (req, res) => {
   const interp = await interpretarQuery(q, corregirTypos);
   const plan = planificarTsquery(interp);
 
-  async function ejecutar(texto: string | null) {
-    const params: unknown[] = [];
+  /**
+   * Arma el WHERE compartido (texto + numero_ley + fechas). `incluirTipo`
+   * se apaga para el conteo por tipo_norma (`contarPorTipo`), que necesita
+   * el mismo filtro de texto/fecha pero SIN restringir por tipo — si no,
+   * la pestaña inactiva siempre contaría 0.
+   */
+  function construirWhereBase(texto: string | null, params: unknown[], incluirTipo: boolean) {
     const where: string[] = [];
     let expr: string | null = null;
 
@@ -488,7 +493,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
       expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
       where.push(`l.tsv @@ ${expr}`);
     }
-    if (tipo) {
+    if (incluirTipo && tipo) {
       params.push(tipo);
       where.push(`l.tipo_norma = $${params.length}`);
     }
@@ -507,6 +512,30 @@ app.get("/api/buscar/leyes", async (req, res) => {
       params.push(interp.fechaHasta);
       where.push(`l.fecha_promulgacion <= $${params.length}`);
     }
+    return { where, expr };
+  }
+
+  /**
+   * Conteo de resultados por tipo_norma (para los contadores de las
+   * pestañas Todos/Leyes/Decretos del frontend, sin que el usuario tenga
+   * que visitar cada una). Un solo GROUP BY, no tres queries separadas.
+   */
+  async function contarPorTipo(texto: string | null): Promise<{ ley: number; decreto: number }> {
+    const params: unknown[] = [];
+    const { where } = construirWhereBase(texto, params, false);
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const r = await pool.query<{ tipo_norma: TipoNorma; total: number }>(
+      `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
+      params
+    );
+    const conteos = { ley: 0, decreto: 0 };
+    for (const fila of r.rows) conteos[fila.tipo_norma] = fila.total;
+    return conteos;
+  }
+
+  async function ejecutar(texto: string | null) {
+    const params: unknown[] = [];
+    const { where, expr } = construirWhereBase(texto, params, true);
     if (where.length === 0) return null;
 
     const whereSql = where.join(" AND ");
@@ -545,6 +574,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
   }
 
   let modo: "and" | "or" | "filtros" = plan.texto ? "and" : "filtros";
+  let textoUsado = plan.texto;
   let resultado = await ejecutar(plan.texto);
   if (resultado === null) {
     res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
@@ -554,12 +584,16 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const conOr = await ejecutar(plan.textoOr);
     if (conOr && conOr.total > 0) {
       modo = "or";
+      textoUsado = plan.textoOr;
       resultado = conOr;
     }
   }
 
+  const conteos = await contarPorTipo(textoUsado);
+
   res.json({
     ...metaBusqueda(q, interp, modo, tipo),
+    conteos,
     data: resultado.filas,
     page,
     pageSize,

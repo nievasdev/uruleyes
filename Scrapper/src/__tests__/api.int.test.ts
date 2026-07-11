@@ -270,18 +270,37 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.filtros.tipo).toBeNull();
   });
 
-  it("GET /api/buscar/leyes?q=despido&tipo=decreto → solo decretos", async () => {
+  it("GET /api/buscar/leyes?q=despido → conteos.ley + conteos.decreto == total sin filtrar", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido");
+    expect(r.status).toBe(200);
+    expect(r.body.conteos.ley).toBeGreaterThanOrEqual(1);
+    expect(r.body.conteos.decreto).toBeGreaterThanOrEqual(1);
+    expect(r.body.conteos.ley + r.body.conteos.decreto).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=decreto → solo decretos, pero conteos trae ambos tipos", async () => {
     const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=decreto");
     expect(r.status).toBe(200);
     expect(r.body.filtros.tipo).toBe("decreto");
     expect(r.body.data.length).toBeGreaterThanOrEqual(1);
     expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "decreto")).toBe(true);
+    // conteos NO se filtra por tipo (es para pintar las 4 pestañas de una): trae los dos tipos.
+    expect(r.body.conteos.decreto).toBe(r.body.total);
+    expect(r.body.conteos.ley).toBeGreaterThanOrEqual(1);
   });
 
   it("GET /api/buscar/leyes?q=despido&tipo=ley → solo leyes (excluye el decreto)", async () => {
     const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=ley");
     expect(r.status).toBe(200);
     expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "ley")).toBe(true);
+    expect(r.body.conteos.ley).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20000 → filtro por numero_ley fuerza tipo=ley, conteos.decreto=0", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("ley 20000"));
+    expect(r.status).toBe(200);
+    expect(r.body.conteos.decreto).toBe(0);
+    expect(r.body.conteos.ley).toBe(r.body.total);
   });
 
   it("GET /api/buscar/leyes?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
