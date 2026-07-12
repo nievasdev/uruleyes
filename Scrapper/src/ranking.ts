@@ -22,6 +22,14 @@ export interface OpcionesRRF {
   k: number;
   /** Peso de la rama semántica (la FTS pesa 1). <1 = complementa, no compite. */
   pesoSemantica: number;
+  /**
+   * Ids cuyo score fusionado se multiplica por factorPenalizacion (artículos
+   * de normas derogadas): los hunde respecto de los no penalizados sin
+   * sacarlos de la lista. Si falta (o el factor), no se penaliza nada.
+   */
+  penalizados?: Set<number>;
+  /** Factor <1 aplicado al score de los ids penalizados (default 1 = no-op). */
+  factorPenalizacion?: number;
 }
 
 /**
@@ -51,6 +59,13 @@ export function fusionarRRF(
     score.set(id, (score.get(id) ?? 0) + opts.pesoSemantica / (opts.k + i + 1));
     origen.set(id, origen.has(id) ? "ambos" : "semantica");
   });
+
+  if (opts.penalizados?.size && (opts.factorPenalizacion ?? 1) !== 1) {
+    for (const id of opts.penalizados) {
+      const s = score.get(id);
+      if (s !== undefined) score.set(id, s * (opts.factorPenalizacion ?? 1));
+    }
+  }
 
   const ordenados = [...score.entries()]
     .sort((a, b) => b[1] - a[1])

@@ -66,11 +66,26 @@ async function sembrar(pool: Pool): Promise<void> {
     );
   }
 
+  // Par vigente/derogada con título y texto IDÉNTICOS (mismo ts_rank) para
+  // probar la penalización por derogación: sin penalización, el desempate
+  // numero_ley DESC pondría primero a la derogada (20003 > 20002); con
+  // penalización debe caer debajo de la vigente. Término propio ("concurso")
+  // para no alterar los conteos de los tests de "despido".
+  const TEXTO_CONCURSO = "El concurso de acreedores se decreta judicialmente.";
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia, derogada_por)
+     VALUES ('parlamento-ley-20002', 20002, 'Ley de concurso de acreedores', '2022-01-01', $1, 'completo', 'vigente', NULL),
+            ('parlamento-ley-20003', 20003, 'Ley de concurso de acreedores', '2010-01-01', $1, 'completo', 'derogada', 'Ley Nº 20.002 de 01/01/2022 artículo 10')`,
+    [TEXTO_CONCURSO],
+  );
+
   // Artículos (la unidad de búsqueda). Ley 20000 con dos que mencionan "despido".
   const arts: Array<[string, number, string, string]> = [
     ["parlamento-ley-20000", 1, "1", "El trabajador despedido tiene derecho a indemnización por despido."],
     ["parlamento-ley-20000", 2, "2", "El empleador debe preavisar el despido con antelación."],
     ["parlamento-ley-19999", 1, "1", "El arrendatario debe pagar el arrendamiento en plazo."],
+    ["parlamento-ley-20002", 1, "1", TEXTO_CONCURSO],
+    ["parlamento-ley-20003", 1, "1", TEXTO_CONCURSO],
   ];
   for (const [fid, ord, numero, texto] of arts) {
     await pool.query(
@@ -122,8 +137,8 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
-    expect(r.body.total).toBe(2);
-    expect(r.body.data[0].numero_ley).toBe(20000); // DESC
+    expect(r.body.total).toBe(4);
+    expect(r.body.data[0].numero_ley).toBe(20003); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
   });
@@ -192,6 +207,36 @@ suite("API de integración (/api/*)", () => {
     expect(p2.body.data).toHaveLength(1);
     // La página 2 trae un artículo distinto al de la 1 (no se repite ni queda vacía).
     expect(p2.body.data[0].id).not.toBe(p1.body.data[0].id);
+  });
+
+  it("GET /api/buscar/leyes?q=concurso → la derogada queda debajo de la vigente equivalente", async () => {
+    // Título y texto idénticos → mismo ts_rank; sin penalización ganaría la
+    // derogada por numero_ley DESC (20003 > 20002). La penalización la hunde.
+    const r = await request(app).get("/api/buscar/leyes?q=concurso");
+    expect(r.status).toBe(200);
+    const nums = r.body.data.map((l: { numero_ley: number }) => l.numero_ley);
+    expect(nums.indexOf(20002)).toBeLessThan(nums.indexOf(20003));
+    const derogada = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20003);
+    expect(derogada.vigencia).toBe("derogada");
+    expect(derogada.derogada_por).toContain("20.002");
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20003 → por número la derogada se devuelve sin penalizar", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("ley 20003"));
+    expect(r.status).toBe(200);
+    expect(r.body.modo).toBe("filtros");
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].numero_ley).toBe(20003);
+    expect(r.body.data[0].vigencia).toBe("derogada");
+  });
+
+  it("GET /api/buscar/articulos?q=concurso → el artículo de la derogada cae al fondo", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=concurso");
+    expect(r.status).toBe(200);
+    const nums = r.body.data.map((a: { numero_ley: number }) => a.numero_ley);
+    expect(nums.indexOf(20002)).toBeLessThan(nums.indexOf(20003));
+    const derogado = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20003);
+    expect(derogado.vigencia).toBe("derogada");
   });
 
   it("GET /api/buscar/articulos repetido → caché de búsqueda (MISS → HIT)", async () => {

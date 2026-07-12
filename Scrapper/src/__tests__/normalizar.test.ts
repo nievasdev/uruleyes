@@ -62,6 +62,46 @@ describe("parsearHtmlImpo", () => {
     expect(r.articulos).toHaveLength(0);
   });
 
+  it("una ley sin aviso de derogación queda vigente", () => {
+    const r = parsearHtmlImpo(HTML_LEY);
+    expect(r.vigencia).toBe("vigente");
+    expect(r.derogadaPor).toBeNull();
+  });
+
+  it("detecta el aviso 'Derogada/o por' del encabezado (estructura real de ley 9091)", () => {
+    const html = `
+    <html><body>
+      <h2>BIENES INMUEBLES. CERCOS Y ALAMBRADOS</h2>
+      <h5>Promulgación: 09/09/1933</h5>
+      <pre class="italica"><b><font color="#FF0000">Derogada/o por:</font></b> Decreto Ley Nº 10.174 de 23/06/1942 artículo <a class="linkFicha" href="/bases/decretos-ley/10174-1942/6">6</a>.
+</pre><pre></pre>
+      <a name="1"></a>
+      <h4><a>Artículo 1</a></h4>
+      <pre>   (*)</pre>
+      <pre class="italica">(*)Notas: TEXTO ORIGINAL: Ley Nº 9.091 de 09/09/1933 artículo 1.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.vigencia).toBe("derogada");
+    expect(r.derogadaPor).toBe("Decreto Ley Nº 10.174 de 23/06/1942 artículo 6");
+  });
+
+  it("no confunde una nota de derogación de un artículo con la de la norma", () => {
+    const html = `
+    <html><body>
+      <h2>Ley parcialmente modificada</h2>
+      <a name="1"></a>
+      <h4><a>Artículo 1</a></h4>
+      <pre>Texto vigente del artículo.</pre>
+      <a name="2"></a>
+      <h4><a>Artículo 2</a></h4>
+      <pre>   (*)</pre>
+      <pre class="italica">Derogado por: Ley Nº 19.999 de 01/01/2020 artículo 3.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.vigencia).toBe("vigente");
+    expect(r.derogadaPor).toBeNull();
+  });
+
   it("no rompe ante HTML sin artículos", () => {
     const r = parsearHtmlImpo("<html><body><h2>Solo título</h2></body></html>");
     expect(r.titulo).toBe("Solo título");

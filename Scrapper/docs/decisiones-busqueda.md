@@ -116,6 +116,18 @@ Implementado en `src/server.ts` sobre `leyes` / `leyes_articulos`
   "buscando también: …" y el "¿quisiste decir…?" estilo Google.
   Verificado: "inquilino que no paga el alquiler" → arts. de la 19.889 sobre
   arrendatarios; "normas sobre el campo después de 2015" → leyes rurales 2016+.
+- **Penalización por derogación (no exclusión)**: las normas con
+  `leyes.vigencia = 'derogada'` (extraída del aviso "Derogada/o por:" de la
+  ficha de IMPO en la normalización) multiplican su score por
+  `PENALIZACION_DEROGADA = 0.5` en las búsquedas conceptuales: en
+  `/api/buscar/leyes` directo sobre el `ts_rank`, y en `/api/buscar/articulos`
+  sobre el score RRF fusionado (`fusionarRRF` acepta `penalizados` +
+  `factorPenalizacion`). Se eligió penalizar y no un `ORDER BY vigencia` duro:
+  una derogada muy relevante debe seguir apareciendo (casos históricos), solo
+  que debajo de las vigentes comparables — el chip "Derogada" de la UI avisa.
+  El modo `filtros` (número de norma o solo fechas) NO penaliza: quien pide
+  una norma concreta la quiere aunque esté derogada (principio 3: números
+  exactos, nunca degradados).
 
 ## Búsqueda semántica (implementada)
 

@@ -26,6 +26,8 @@ export interface LeyParseada {
   articulos: ArticuloParseado[];
   textoCompleto: string | null;
   sinAcceso: boolean;
+  vigencia: "vigente" | "derogada";
+  derogadaPor: string | null; // "Decreto Ley Nº 10.174 de 23/06/1942 artículo 6"
 }
 
 function fechaDdMmAaaa(texto: string, etiqueta: string): string | null {
@@ -47,6 +49,7 @@ export function parsearHtmlImpo(html: string): LeyParseada {
   const vacio: LeyParseada = {
     titulo: null, fechaPromulgacion: null, fechaPublicacion: null,
     firmantes: null, articulos: [], textoCompleto: null, sinAcceso: false,
+    vigencia: "vigente", derogadaPor: null,
   };
 
   if (/Acceso no v[áa]lido/i.test(html)) {
@@ -59,6 +62,20 @@ export function parsearHtmlImpo(html: string): LeyParseada {
   const titulo = limpiarTexto($("h2").first().text()) || null;
   const fechaPromulgacion = fechaDdMmAaaa(textoPlano, "Promulgaci[óo]n");
   const fechaPublicacion = fechaDdMmAaaa(textoPlano, "Publicaci[óo]n");
+
+  // Aviso de derogación a nivel de norma: IMPO lo pone en un
+  // <pre class="italica"> del encabezado de la ficha, ANTES del primer
+  // <h4> de artículo ("Derogada/o por: Ley Nº ... artículo N."). Los
+  // avisos por artículo van después de su <h4>, así que se excluyen
+  // exigiendo que no haya ningún <h4> entre los hermanos anteriores.
+  let derogadaPor: string | null = null;
+  $("pre.italica").each((_i, el) => {
+    if (derogadaPor) return;
+    const nodo = $(el);
+    if (nodo.prevAll("h4").length > 0) return; // pertenece a un artículo
+    const m = /^Derogad[oa](?:\/o)?\s+por:\s*([\s\S]+)/i.exec(limpiarTexto(nodo.text()));
+    if (m) derogadaPor = m[1].replace(/\s+/g, " ").replace(/\.\s*$/, "").trim();
+  });
 
   const articulos: ArticuloParseado[] = [];
   $("h4").each((_i, h4) => {
@@ -97,7 +114,12 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     ? articulos.map(a => `Artículo ${a.numero}\n${a.texto}`).join("\n\n")
     : null;
 
-  return { titulo, fechaPromulgacion, fechaPublicacion, firmantes, articulos, textoCompleto, sinAcceso: false };
+  return {
+    titulo, fechaPromulgacion, fechaPublicacion, firmantes, articulos, textoCompleto,
+    sinAcceso: false,
+    vigencia: derogadaPor ? "derogada" : "vigente",
+    derogadaPor,
+  };
 }
 
 /** Convierte la Fecha del payload del Parlamento (ISO o DD-MM-YYYY HH:MM) a ISO. */

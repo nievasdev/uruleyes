@@ -154,8 +154,8 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
         `
         INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion,
                            fecha_publicacion, firmantes, texto_completo, acceso,
-                           tipo_norma, anio_norma)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                           tipo_norma, anio_norma, vigencia, derogada_por)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         ON CONFLICT (fuente_id) DO UPDATE SET
           numero_ley = EXCLUDED.numero_ley,
           titulo = EXCLUDED.titulo,
@@ -166,6 +166,8 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
           acceso = EXCLUDED.acceso,
           tipo_norma = EXCLUDED.tipo_norma,
           anio_norma = EXCLUDED.anio_norma,
+          vigencia = EXCLUDED.vigencia,
+          derogada_por = EXCLUDED.derogada_por,
           fecha_normalizacion = NOW()
         `,
         [
@@ -179,6 +181,8 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
           acceso,
           tipoNorma,
           anioNorma,
+          parsed?.vigencia ?? "vigente",
+          parsed?.derogadaPor ?? null,
         ]
       );
 

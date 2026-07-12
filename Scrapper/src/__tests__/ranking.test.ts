@@ -45,6 +45,44 @@ describe("fusionarRRF", () => {
     expect(fusionarRRF([], [], OPTS).ordenados).toEqual([]);
     expect(fusionarRRF([], [5, 6], OPTS).ordenados).toEqual([5, 6]);
   });
+
+  it("un id penalizado (norma derogada) cae por debajo de los no penalizados comparables", () => {
+    // 1 encabeza la rama FTS pero está derogado: con factor 0.5 su score
+    // 1/61 pasa a 0.5/61 < 1/62 (el de la posición 2) → cae al fondo.
+    const { ordenados } = fusionarRRF([1, 2, 3], [], {
+      ...OPTS,
+      penalizados: new Set([1]),
+      factorPenalizacion: 0.5,
+    });
+    expect(ordenados).toEqual([2, 3, 1]);
+  });
+
+  it("la penalización hunde pero no elimina", () => {
+    const { ordenados } = fusionarRRF([1, 2], [3], {
+      ...OPTS,
+      penalizados: new Set([1, 3]),
+      factorPenalizacion: 0.5,
+    });
+    expect(new Set(ordenados)).toEqual(new Set([1, 2, 3]));
+  });
+
+  it("sin set de penalizados (o factor 1) el orden queda intacto", () => {
+    expect(fusionarRRF([1, 2, 3], [], OPTS).ordenados).toEqual([1, 2, 3]);
+    expect(
+      fusionarRRF([1, 2, 3], [], { ...OPTS, penalizados: new Set([1]), factorPenalizacion: 1 }).ordenados
+    ).toEqual([1, 2, 3]);
+  });
+
+  it("penaliza también la contribución sumada de un id en ambas ramas", () => {
+    // 9 está al tope de ambas ramas (score 1.5/61); penalizado 0.5 queda
+    // 0.75/61 < 1/62 del FTS puro en posición 2 → pierde el primer puesto.
+    const { ordenados } = fusionarRRF([9, 1], [9], {
+      ...OPTS,
+      penalizados: new Set([9]),
+      factorPenalizacion: 0.5,
+    });
+    expect(ordenados[0]).toBe(1);
+  });
 });
 
 describe("totalCoincidencias", () => {

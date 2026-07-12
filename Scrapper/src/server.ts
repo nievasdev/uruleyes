@@ -221,7 +221,8 @@ app.get("/api/leyes", async (req, res) => {
   const [filasRes, totalRes] = await Promise.all([
     pool.query(
       `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, fecha_normalizacion,
+              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
+              derogada_por, fecha_normalizacion,
               length(texto_completo) AS texto_length
        FROM leyes
        ORDER BY numero_ley DESC NULLS LAST
@@ -251,8 +252,8 @@ app.get("/api/leyes/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) 
   const [leyRes, artsRes] = await Promise.all([
     pool.query(
       `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, texto_completo,
-              fecha_normalizacion
+              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
+              derogada_por, texto_completo, fecha_normalizacion
        FROM leyes WHERE fuente_id = $1`,
       [fuenteId]
     ),
@@ -330,6 +331,15 @@ const UMBRAL_SIM_SEMANTICA = 0.85;
  * (presupuestos, rendiciones de cuentas con vocabulario laboral).
  */
 const PESO_RAMA_SEMANTICA = 0.5;
+/**
+ * Factor que multiplica el score de una norma derogada en las búsquedas
+ * CONCEPTUALES (leyes y artículos): las hunde por debajo de las vigentes
+ * comparables sin excluirlas ni mandarlas ciegamente al fondo — una
+ * derogada muy relevante sigue apareciendo (el chip "Derogada" de la UI
+ * avisa). No aplica al modo 'filtros' (búsqueda por número o solo fechas):
+ * quien pide una norma concreta la quiere aunque esté derogada.
+ */
+const PENALIZACION_DEROGADA = 0.5;
 
 /**
  * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
@@ -476,8 +486,11 @@ app.get("/api/buscar/leyes", async (req, res) => {
     // sigue siendo útil para casi todas las leyes (las grandes pierden el
     // resaltado solo si el término aparece muy profundo; el título pesa A).
     const HEADLINE_MAX_CHARS = 8000;
+    // El rank publicado ya incluye la penalización por derogación, así el
+    // orden que ve el cliente es exactamente el rank que se le informa.
     const columnas = expr
-      ? `ts_rank(l.tsv, ${expr}) AS rank,
+      ? `ts_rank(l.tsv, ${expr})
+           * CASE WHEN l.vigencia = 'derogada' THEN ${PENALIZACION_DEROGADA} ELSE 1 END AS rank,
          ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
                      'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`
       : `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
@@ -486,7 +499,8 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const [filasRes, totalRes] = await Promise.all([
       pool.query(
         `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
-                l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, ${columnas}
+                l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
+                l.derogada_por, ${columnas}
          FROM leyes l
          WHERE ${whereSql}
          ORDER BY ${orden}
@@ -580,7 +594,8 @@ app.get("/api/buscar/articulos", async (req, res) => {
     }
     const filasRes = await pool.query(
       `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
-              l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion, ${columnas}
+              l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
+              l.vigencia, l.derogada_por, ${columnas}
        FROM leyes_articulos a
        JOIN leyes l ON l.fuente_id = a.fuente_id
        WHERE a.id = ANY($1::int[])
@@ -603,6 +618,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
       pool.query(
         `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
                 l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
+                l.vigencia, l.derogada_por,
                 NULL::float AS rank, left(a.texto, 300) AS fragmento
          FROM leyes_articulos a
          JOIN leyes l ON l.fuente_id = a.fuente_id
@@ -699,10 +715,30 @@ app.get("/api/buscar/articulos", async (req, res) => {
 
   const semIds = usarSemantica ? await idsSemantica() : [];
 
+  /**
+   * Ids de candidatos que pertenecen a una norma derogada, para penalizar
+   * su score en la fusión (una sola query sobre la unión de ambas ramas,
+   * ≤ CANDIDATOS_FTS + CANDIDATOS_SEMANTICA ids).
+   */
+  async function idsDerogados(ids: number[]): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const r = await pool.query<{ id: number }>(
+      `SELECT a.id FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE a.id = ANY($1::int[]) AND l.vigencia = 'derogada'`,
+      [ids]
+    );
+    return new Set(r.rows.map(f => f.id));
+  }
+
+  const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
+
   // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
   const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
     k: RRF_K,
     pesoSemantica: PESO_RAMA_SEMANTICA,
+    penalizados,
+    factorPenalizacion: PENALIZACION_DEROGADA,
   });
 
   // `total` = tamaño de la lista fusionada: es navegable de punta a punta

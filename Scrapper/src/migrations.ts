@@ -149,6 +149,13 @@ const SQL_TABLAS = `
 
   CREATE INDEX IF NOT EXISTS idx_leyes_tipo_norma ON leyes(tipo_norma);
 
+  -- Vigencia a nivel de norma, extraída en la normalización del aviso
+  -- "Derogada/o por:" que IMPO pone en el encabezado de la ficha.
+  -- vigencia: 'vigente' | 'derogada'. derogada_por guarda la referencia
+  -- textual ("Decreto Ley Nº 10.174 de 23/06/1942 artículo 6").
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS vigencia TEXT NOT NULL DEFAULT 'vigente';
+  ALTER TABLE leyes ADD COLUMN IF NOT EXISTS derogada_por TEXT;
+
   -- tsv: título (A) + resumen en lenguaje claro y temas (B, alto
   -- valor para queries coloquiales y "about-ness") + texto (C).
   ALTER TABLE leyes ADD COLUMN IF NOT EXISTS tsv tsvector GENERATED ALWAYS AS (
