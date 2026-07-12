@@ -286,8 +286,8 @@ function parseQ(req: express.Request, res: express.Response): string | null {
   return q;
 }
 
-type TipoNorma = "ley" | "decreto";
-const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto"];
+type TipoNorma = "ley" | "decreto" | "constitucion";
+const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto", "constitucion"];
 
 /**
  * Valida el parámetro opcional `tipo` (filtro Todos/Leyes/Decretos en el
@@ -534,7 +534,9 @@ app.get("/api/buscar/leyes", async (req, res) => {
    * pestañas Todos/Leyes/Decretos del frontend, sin que el usuario tenga
    * que visitar cada una). Un solo GROUP BY, no tres queries separadas.
    */
-  async function contarPorTipo(texto: string | null): Promise<{ ley: number; decreto: number }> {
+  async function contarPorTipo(
+    texto: string | null
+  ): Promise<{ ley: number; decreto: number; constitucion: number }> {
     const params: unknown[] = [];
     const { where } = construirWhereBase(texto, params, false);
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -542,7 +544,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
       `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
       params
     );
-    const conteos = { ley: 0, decreto: 0 };
+    const conteos = { ley: 0, decreto: 0, constitucion: 0 };
     for (const fila of r.rows) conteos[fila.tipo_norma] = fila.total;
     return conteos;
   }
