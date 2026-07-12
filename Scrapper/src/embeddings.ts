@@ -196,7 +196,9 @@ export async function generarEmbeddingsLeyes(opts: EmbeddingsOpts): Promise<numb
   const pendientesRes = await pool.query<{ fuente_id: string; texto_embeber: string }>(
     `
     SELECT fuente_id,
-           'Ley ' || numero_ley || ': ' || coalesce(titulo, '') ||
+           -- La Constitución tiene numero_ley NULL: sin el coalesce, el NULL
+           -- anula toda la concatenación y el texto a embeber queda NULL.
+           coalesce('Ley ' || numero_ley || ': ', '') || coalesce(titulo, '') ||
            E'\n' || resumen AS texto_embeber
     FROM leyes
     WHERE resumen IS NOT NULL AND embedding IS NULL
@@ -261,7 +263,9 @@ export async function generarEmbeddings(opts: EmbeddingsOpts): Promise<void> {
   const pendientesRes = await pool.query<{ id: number; texto_embeber: string }>(
     `
     SELECT a.id,
-           'Ley ' || l.numero_ley || ': ' || coalesce(l.titulo, '') ||
+           -- La Constitución tiene numero_ley NULL: sin el coalesce, el NULL
+           -- anula toda la concatenación y el texto a embeber queda NULL.
+           coalesce('Ley ' || l.numero_ley || ': ', '') || coalesce(l.titulo, '') ||
            E'\nArtículo ' || a.numero || ': ' || a.texto AS texto_embeber
     FROM leyes_articulos a
     JOIN leyes l ON l.fuente_id = a.fuente_id
