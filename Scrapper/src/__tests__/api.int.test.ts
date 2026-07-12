@@ -106,6 +106,34 @@ async function sembrar(pool: Pool): Promise<void> {
       [fid, ord, numero, texto],
     );
   }
+
+  // Constitución mínima (tipo_norma='constitucion', numero_ley NULL): para
+  // probar el filtro "artículo N de la constitución" sin depender de scrapear
+  // el documento real de IMPO. Un artículo con el mismo número (26) que un
+  // artículo de una ley, para verificar que sin soloConstitucion ambos
+  // aparecen y con soloConstitucion solo el de la Constitución.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+     VALUES ('impo-constitucion-1967', NULL, 'constitucion', 'Constitución de la República Oriental del Uruguay',
+             '1967-02-02', 'A nadie se le aplicará la pena de muerte.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, $2, $3, $4)`,
+    ["impo-constitucion-1967", 1, "26", "A nadie se le aplicará la pena de muerte."],
+  );
+
+  // Ley aparte (no una de las ya sembradas) con un artículo 26, para probar
+  // que "artículo 26" sin filtro de Constitución trae ambos y con el filtro
+  // solo el de la Constitución.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+     VALUES ('parlamento-ley-20001', 20001, 'Ley cualquiera con artículo 26', '2021-01-01',
+             'Artículo 26 de una ley común, no de la Constitución.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, $2, $3, $4)`,
+    ["parlamento-ley-20001", 1, "26", "Artículo 26 de una ley común, no de la Constitución."],
+  );
 }
 
 suite("API de integración (/api/*)", () => {
@@ -150,7 +178,9 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
-    expect(r.body.total).toBe(5);
+    // 4 leyes base (20000,19999,20002,20003) + 1 decreto (86-2025) +
+    // 1 Constitución (NULL) + 1 ley 20001 (artículo 26 de prueba).
+    expect(r.body.total).toBe(7);
     expect(r.body.data[0].numero_ley).toBe(20003); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
@@ -318,5 +348,47 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/buscar/articulos?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=despido&tipo=municipal");
     expect(r.status).toBe(400);
+  });
+
+  it("GET /api/buscar/articulos?q=articulo 26 → filtra por número, ambos (ley y Constitución)", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 26"));
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.solo_constitucion).toBe(false);
+    const fuentes = r.body.data.map((a: { fuente_id: string }) => a.fuente_id);
+    expect(fuentes).toContain("impo-constitucion-1967");
+    expect(fuentes).toContain("parlamento-ley-20001");
+    expect(r.body.data.every((a: { numero: string }) => a.numero === "26")).toBe(true);
+  });
+
+  it("GET /api/buscar/articulos?q=articulo 26 de la constitucion → solo la Constitución", async () => {
+    const r = await request(app).get(
+      "/api/buscar/articulos?q=" + encodeURIComponent("articulo 26 de la constitucion"),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.solo_constitucion).toBe(true);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("impo-constitucion-1967");
+    expect(r.body.data[0].tipo_norma).toBe("constitucion");
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20000 articulo 1 → combina numero_ley + numero_articulo", async () => {
+    const r = await request(app).get(
+      "/api/buscar/leyes?q=" + encodeURIComponent("ley 20000 articulo 1"),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_ley).toBe(20000);
+    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("parlamento-ley-20000");
+  });
+
+  it("GET /api/buscar/leyes?q=constitucion → filtra tipo_norma='constitucion'", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=constitucion");
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.solo_constitucion).toBe(true);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "constitucion")).toBe(true);
+    expect(r.body.data.some((l: { fuente_id: string }) => l.fuente_id === "impo-constitucion-1967")).toBe(true);
   });
 });
