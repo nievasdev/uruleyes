@@ -152,6 +152,27 @@ async function añosCompletados(): Promise<Set<number>> {
 }
 
 /**
+ * Un año 'completado' normalmente se saltea en corridas futuras — pero el
+ * año EN CURSO sigue produciendo decretos nuevos todo el año, así que jamás
+ * se saltea (se re-escanea siempre; barato: numerosCompletados() saltea sin
+ * red los números ya guardados, solo se prueban los nuevos + el cierre de
+ * MAX_HUECOS). En enero también se re-escanea el año anterior, por si IMPO
+ * publicó con retraso decretos de diciembre.
+ */
+export function debeSaltearAño(
+  anio: number,
+  añoActual: number,
+  mesActual: number,
+  completados: Set<number>
+): boolean {
+  if (!completados.has(anio)) return false;
+  if (anio === añoActual) return false;
+  const ENERO = 0;
+  if (anio === añoActual - 1 && mesActual === ENERO) return false;
+  return true;
+}
+
+/**
  * Procesa un año completo: enumera decretos 1,2,3… en tandas
  * concurrentes hasta acumular MAX_HUECOS faltantes consecutivos.
  * Devuelve cuántos decretos se guardaron.
@@ -210,9 +231,11 @@ interface DecretosOpts {
   soloAño?: number;
 }
 
-export async function decretos(opts: DecretosOpts): Promise<void> {
+export async function decretos(opts: DecretosOpts): Promise<number> {
   const { dryRun, soloAño } = opts;
-  const añoActual = new Date().getFullYear();
+  const ahora = new Date();
+  const añoActual = ahora.getFullYear();
+  const mesActual = ahora.getMonth();
 
   console.log("━".repeat(64));
   console.log("  Scraper IMPO - Decretos del Poder Ejecutivo");
@@ -232,7 +255,7 @@ export async function decretos(opts: DecretosOpts): Promise<void> {
   let totalGuardados = 0;
 
   for (const anio of años) {
-    if (completados.has(anio)) {
+    if (debeSaltearAño(anio, añoActual, mesActual, completados)) {
       console.log(`  ⊘ ${anio} ya completado, se salta.`);
       continue;
     }
@@ -254,4 +277,6 @@ export async function decretos(opts: DecretosOpts): Promise<void> {
   if (dryRun) {
     console.log(`\n  ℹ Esto fue un DRY RUN. No se escribió nada en la base.`);
   }
+
+  return totalGuardados;
 }
