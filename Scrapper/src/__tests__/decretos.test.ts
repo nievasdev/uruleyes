@@ -3,7 +3,12 @@
  * año 'completado' se saltea o se re-escanea. El año en curso (y el anterior
  * durante enero) nunca se saltea, porque sigue produciendo decretos nuevos.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+// decretos.ts importa el pool de db.ts, que exige DATABASE_URL al cargar el
+// módulo; acá solo se testea lógica pura, sin DB.
+vi.mock("../db", () => ({ pool: {} }));
+
 import { debeSaltearAño } from "../decretos";
 
 const ENERO = 0;
