@@ -450,6 +450,8 @@ function metaBusqueda(
     modo,
     filtros: {
       numero_ley: interp.numeroLey,
+      numero_articulo: interp.numeroArticulo,
+      solo_constitucion: interp.soloConstitucion,
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
       tipo: tipo ?? null,
@@ -503,6 +505,18 @@ app.get("/api/buscar/leyes", async (req, res) => {
       // año), así que una búsqueda por número de ley nunca debe matchear
       // decretos con ese mismo número.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.numeroArticulo !== null) {
+      // "ley N artículo M" combina ambos filtros: la ley debe tener ese
+      // artículo. Identificador exacto (leyes_articulos.numero es TEXT),
+      // nunca fuzzy.
+      params.push(String(interp.numeroArticulo));
+      where.push(
+        `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
+      );
+    }
+    if (interp.soloConstitucion) {
+      where.push(`l.tipo_norma = 'constitucion'`);
     }
     if (interp.fechaDesde) {
       params.push(interp.fechaDesde);
@@ -639,6 +653,16 @@ app.get("/api/buscar/articulos", async (req, res) => {
       // año), así que una búsqueda por número de ley nunca debe matchear
       // decretos con ese mismo número.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.numeroArticulo !== null) {
+      // Identificador exacto sobre leyes_articulos.numero (TEXT: "1", "26",
+      // "2 bis"...), nunca fuzzy. Combina con numero_ley si ambos están
+      // presentes ("ley 19889 articulo 5").
+      params.push(String(interp.numeroArticulo));
+      where.push(`a.numero = $${params.length}`);
+    }
+    if (interp.soloConstitucion) {
+      where.push(`l.tipo_norma = 'constitucion'`);
     }
     if (interp.fechaDesde) {
       params.push(interp.fechaDesde);

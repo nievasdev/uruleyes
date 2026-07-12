@@ -68,6 +68,10 @@ export interface QueryInterpretada {
   usarWebsearch: boolean;
   /** Filtro exacto por número de ley ("ley 19.889" o q numérico puro). */
   numeroLey: number | null;
+  /** Filtro exacto por número de artículo ("artículo 26", "art. 26"). Identificador exacto, nunca fuzzy. */
+  numeroArticulo: number | null;
+  /** true si la query menciona la Constitución ("artículo 26 de la constitución") → filtra tipo_norma='constitucion'. */
+  soloConstitucion: boolean;
   /** Rango sobre fecha_promulgacion (ISO, inclusive). */
   fechaDesde: string | null;
   fechaHasta: string | null;
@@ -96,6 +100,26 @@ function extraerNumeroLey(q: string): { resto: string; numero: number | null } {
     resto: q.replace(re, " "),
     numero: parseInt(m[1].replace(".", ""), 10),
   };
+}
+
+/**
+ * Extrae "artículo 26" / "articulo 26" / "art. 26" / "art 26" (identificador
+ * exacto, nunca fuzzy — misma regla que extraerNumeroLey). No confunde con
+ * palabras que empiezan con "art" ("artesanal…"): tras el prefijo exige un
+ * dígito inmediato (salvo espacios), así que "artesano 5" no matchea.
+ */
+function extraerNumeroArticulo(q: string): { resto: string; numero: number | null } {
+  const re = /\bart(?:[íi]culos?|\.)?\s*(?:n\s*[°º.]?\s*)?(\d{1,4})\b/i;
+  const m = re.exec(q);
+  if (!m) return { resto: q, numero: null };
+  return { resto: q.replace(re, " "), numero: parseInt(m[1], 10) };
+}
+
+/** Extrae la mención de "constitución/constitucion" (sin/con tilde) del texto. */
+function extraerConstitucion(q: string): { resto: string; soloConstitucion: boolean } {
+  const re = /\bconstituci[óo]n\b/i;
+  if (!re.test(q)) return { resto: q, soloConstitucion: false };
+  return { resto: q.replace(re, " "), soloConstitucion: true };
 }
 
 /** Extrae expresiones de fecha relativas y devuelve el rango y el texto restante. */
@@ -245,7 +269,9 @@ function comillasTsquery(termino: string): string {
  */
 export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
   const conNumero = extraerNumeroLey(q);
-  const conFechas = extraerFechas(conNumero.resto);
+  const conArticulo = extraerNumeroArticulo(conNumero.resto);
+  const conConstitucion = extraerConstitucion(conArticulo.resto);
+  const conFechas = extraerFechas(conConstitucion.resto);
   const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
 
   // Sintaxis explícita de buscador: respetar tal cual, sin sinónimos.
@@ -296,6 +322,8 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     tsqueryOr,
     usarWebsearch: usarWebsearch && textoConceptual.length > 0,
     numeroLey: conNumero.numero,
+    numeroArticulo: conArticulo.numero,
+    soloConstitucion: conConstitucion.soloConstitucion,
     fechaDesde: conFechas.desde,
     fechaHasta: conFechas.hasta,
     sinonimosAplicados,

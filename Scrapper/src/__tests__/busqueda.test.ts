@@ -29,6 +29,76 @@ describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   });
 });
 
+describe("interpretarQuery — número de artículo y Constitución (exacto, nunca fuzzy)", () => {
+  it("extrae 'articulo 26' como numeroArticulo, sin numeroLey ni constitución", async () => {
+    const r = await interpretarQuery("articulo 26");
+    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroLey).toBeNull();
+    expect(r.soloConstitucion).toBe(false);
+    expect(r.textoConceptual).toBe("");
+  });
+
+  it("acepta 'artículo 26' (con tilde)", async () => {
+    const r = await interpretarQuery("artículo 26");
+    expect(r.numeroArticulo).toBe(26);
+  });
+
+  it("acepta 'art. 26'", async () => {
+    const r = await interpretarQuery("art. 26");
+    expect(r.numeroArticulo).toBe(26);
+  });
+
+  it("acepta 'art 26' (sin punto)", async () => {
+    const r = await interpretarQuery("art 26");
+    expect(r.numeroArticulo).toBe(26);
+  });
+
+  it("acepta mayúsculas ('ARTICULO 26', 'Art. 26')", async () => {
+    expect((await interpretarQuery("ARTICULO 26")).numeroArticulo).toBe(26);
+    expect((await interpretarQuery("Art. 26")).numeroArticulo).toBe(26);
+  });
+
+  it("no confunde una palabra que empieza con 'art' con el prefijo ('artesanal 5')", async () => {
+    const r = await interpretarQuery("artesanal 5");
+    expect(r.numeroArticulo).toBeNull();
+  });
+
+  it("'articulo 26 de la constitucion' filtra numeroArticulo + soloConstitucion y deja texto vacío", async () => {
+    const r = await interpretarQuery("articulo 26 de la constitucion");
+    expect(r.numeroArticulo).toBe(26);
+    expect(r.soloConstitucion).toBe(true);
+    expect(r.numeroLey).toBeNull();
+    // "de la" queda en el texto crudo (son stopwords, se filtran al
+    // tokenizar) — lo que importa es que no arman tsquery.
+    expect(r.tsquery).toBeNull();
+  });
+
+  it("acepta 'constitución' con tilde", async () => {
+    const r = await interpretarQuery("artículo 26 de la constitución");
+    expect(r.numeroArticulo).toBe(26);
+    expect(r.soloConstitucion).toBe(true);
+  });
+
+  it("'ley 19889 articulo 5' combina numeroLey + numeroArticulo", async () => {
+    const r = await interpretarQuery("ley 19889 articulo 5");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroArticulo).toBe(5);
+    expect(r.soloConstitucion).toBe(false);
+  });
+
+  it("'la constitucion' sola activa soloConstitucion sin numeroArticulo", async () => {
+    const r = await interpretarQuery("la constitucion");
+    expect(r.soloConstitucion).toBe(true);
+    expect(r.numeroArticulo).toBeNull();
+  });
+
+  it("no inventa numeroArticulo ni soloConstitucion en una query sin ninguno de los dos", async () => {
+    const r = await interpretarQuery("despido injustificado");
+    expect(r.numeroArticulo).toBeNull();
+    expect(r.soloConstitucion).toBe(false);
+  });
+});
+
 describe("interpretarQuery — rangos de fecha relativos", () => {
   it("'después de 2020' → desde el año siguiente", async () => {
     const r = await interpretarQuery("teletrabajo después de 2020");
