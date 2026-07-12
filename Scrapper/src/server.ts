@@ -451,6 +451,8 @@ function metaBusqueda(
     filtros: {
       numero_ley: interp.numeroLey,
       numero_articulo: interp.numeroArticulo,
+      numero_decreto: interp.numeroDecreto,
+      anio_decreto: interp.anioDecreto,
       solo_constitucion: interp.soloConstitucion,
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
@@ -495,7 +497,13 @@ app.get("/api/buscar/leyes", async (req, res) => {
       expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
       where.push(`l.tsv @@ ${expr}`);
     }
-    if (incluirTipo && tipo) {
+    // Si la query trae un identificador que ya impone el tipo (numero_ley,
+    // numero_decreto, constitución), ese identificador gana: un ?tipo=
+    // contradictorio del cliente se ignora en vez de generar un WHERE
+    // imposible (l.tipo_norma = 'ley' AND l.tipo_norma = 'decreto').
+    const tipoImpuestoPorIdentificador =
+      interp.numeroLey !== null || interp.numeroDecreto !== null || interp.soloConstitucion;
+    if (incluirTipo && tipo && !tipoImpuestoPorIdentificador) {
       params.push(tipo);
       where.push(`l.tipo_norma = $${params.length}`);
     }
@@ -514,6 +522,18 @@ app.get("/api/buscar/leyes", async (req, res) => {
       where.push(
         `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
       );
+    }
+    if (interp.numeroDecreto !== null) {
+      params.push(interp.numeroDecreto);
+      // Igual que numero_ley: el identificador de decreto ya impone el
+      // tipo, incondicionalmente (no se apaga con incluirTipo, mismo
+      // criterio que solo_constitucion) — el filtro de decreto gana aunque
+      // el cliente haya mandado ?tipo= contradictorio.
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'decreto'`);
+      if (interp.anioDecreto !== null) {
+        params.push(interp.anioDecreto);
+        where.push(`l.anio_norma = $${params.length}`);
+      }
     }
     if (interp.soloConstitucion) {
       where.push(`l.tipo_norma = 'constitucion'`);
@@ -645,7 +665,12 @@ app.get("/api/buscar/articulos", async (req, res) => {
   // Filtros estructurados compartidos por todas las ramas.
   function filtros(params: unknown[]): string[] {
     const where: string[] = [];
-    if (tipo) {
+    // El identificador de la query (numero_ley/numero_decreto/constitución)
+    // ya impone el tipo: un ?tipo= contradictorio se ignora en vez de armar
+    // un WHERE imposible (mismo criterio que en /api/buscar/leyes).
+    const tipoImpuestoPorIdentificador =
+      interp.numeroLey !== null || interp.numeroDecreto !== null || interp.soloConstitucion;
+    if (tipo && !tipoImpuestoPorIdentificador) {
       params.push(tipo);
       where.push(`l.tipo_norma = $${params.length}`);
     }
@@ -662,6 +687,16 @@ app.get("/api/buscar/articulos", async (req, res) => {
       // presentes ("ley 19889 articulo 5").
       params.push(String(interp.numeroArticulo));
       where.push(`a.numero = $${params.length}`);
+    }
+    if (interp.numeroDecreto !== null) {
+      params.push(interp.numeroDecreto);
+      // Igual criterio que numero_ley/solo_constitucion: el identificador
+      // de decreto impone el tipo incondicionalmente.
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'decreto'`);
+      if (interp.anioDecreto !== null) {
+        params.push(interp.anioDecreto);
+        where.push(`l.anio_norma = $${params.length}`);
+      }
     }
     if (interp.soloConstitucion) {
       where.push(`l.tipo_norma = 'constitucion'`);

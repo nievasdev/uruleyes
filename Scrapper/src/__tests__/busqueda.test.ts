@@ -99,6 +99,92 @@ describe("interpretarQuery — número de artículo y Constitución (exacto, nun
   });
 });
 
+describe("interpretarQuery — número de decreto (exacto, nunca fuzzy)", () => {
+  it("extrae 'decreto 242/2019' como numeroDecreto + anioDecreto", async () => {
+    const r = await interpretarQuery("decreto 242/2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+    expect(r.textoConceptual).toBe("");
+  });
+
+  it("acepta 'decreto 242-2019' (guión)", async () => {
+    const r = await interpretarQuery("decreto 242-2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("acepta 'decreto 242 de 2019'", async () => {
+    const r = await interpretarQuery("decreto 242 de 2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("acepta 'decreto 242 del 2019'", async () => {
+    const r = await interpretarQuery("decreto 242 del 2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("acepta 'decreto 242 del año 2019'", async () => {
+    const r = await interpretarQuery("decreto 242 del año 2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("acepta 'decreto nº 242/2019'", async () => {
+    const r = await interpretarQuery("decreto nº 242/2019");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("acepta 'decreto n° 242' sin año", async () => {
+    const r = await interpretarQuery("decreto n° 242");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBeNull();
+  });
+
+  it("acepta 'decreto n. 242'", async () => {
+    const r = await interpretarQuery("decreto n. 242");
+    expect(r.numeroDecreto).toBe(242);
+  });
+
+  it("'decreto 242' sin año deja anioDecreto en null (la numeración reinicia por año)", async () => {
+    const r = await interpretarQuery("decreto 242");
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBeNull();
+  });
+
+  it("acepta el plural 'decretos 242'", async () => {
+    const r = await interpretarQuery("decretos 242");
+    expect(r.numeroDecreto).toBe(242);
+  });
+
+  it("'decreto' solo (sin número) no activa el filtro", async () => {
+    const r = await interpretarQuery("decreto reglamentario");
+    expect(r.numeroDecreto).toBeNull();
+    expect(r.anioDecreto).toBeNull();
+  });
+
+  it("'decreto 242 de 2019' no genera filtro de fechas (se extrae antes que extraerFechas)", async () => {
+    const r = await interpretarQuery("decreto 242 de 2019");
+    expect(r.fechaDesde).toBeNull();
+    expect(r.fechaHasta).toBeNull();
+  });
+
+  it("'artículo 3 del decreto 242/2019' combina numeroArticulo + numeroDecreto + anioDecreto", async () => {
+    const r = await interpretarQuery("artículo 3 del decreto 242/2019");
+    expect(r.numeroArticulo).toBe(3);
+    expect(r.numeroDecreto).toBe(242);
+    expect(r.anioDecreto).toBe(2019);
+  });
+
+  it("no rompe la extracción de numeroLey cuando no hay decreto en la query", async () => {
+    const r = await interpretarQuery("ley 19.889");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroDecreto).toBeNull();
+  });
+});
+
 describe("interpretarQuery — rangos de fecha relativos", () => {
   it("'después de 2020' → desde el año siguiente", async () => {
     const r = await interpretarQuery("teletrabajo después de 2020");

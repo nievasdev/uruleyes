@@ -391,4 +391,47 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "constitucion")).toBe(true);
     expect(r.body.data.some((l: { fuente_id: string }) => l.fuente_id === "impo-constitucion-1967")).toBe(true);
   });
+
+  it("GET /api/buscar/leyes?q=decreto 86/2025 → filtro exacto por numero_decreto + anio_decreto", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("decreto 86/2025"));
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_decreto).toBe(86);
+    expect(r.body.filtros.anio_decreto).toBe(2025);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
+    expect(r.body.data[0].tipo_norma).toBe("decreto");
+    // Igual criterio que numero_ley: el identificador impone el tipo, y las
+    // otras pestañas quedan en 0 en los conteos.
+    expect(r.body.conteos.ley).toBe(0);
+    expect(r.body.conteos.decreto).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=decreto 86 → sin año, matchea igual (numeración reinicia por año)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("decreto 86"));
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_decreto).toBe(86);
+    expect(r.body.filtros.anio_decreto).toBeNull();
+    expect(r.body.data.some((l: { fuente_id: string }) => l.fuente_id === "impo-decreto-86-2025")).toBe(true);
+  });
+
+  it("GET /api/buscar/leyes?q=decreto 86/2025&tipo=ley → el identificador de decreto gana sobre ?tipo= contradictorio", async () => {
+    const r = await request(app).get(
+      "/api/buscar/leyes?q=" + encodeURIComponent("decreto 86/2025") + "&tipo=ley",
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
+  });
+
+  it("GET /api/buscar/articulos?q=articulo 1 del decreto 86/2025 → combina numero_articulo + numero_decreto", async () => {
+    const r = await request(app).get(
+      "/api/buscar/articulos?q=" + encodeURIComponent("articulo 1 del decreto 86/2025"),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.filtros.numero_decreto).toBe(86);
+    expect(r.body.filtros.anio_decreto).toBe(2025);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
+  });
 });

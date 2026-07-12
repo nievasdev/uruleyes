@@ -70,6 +70,15 @@ export interface QueryInterpretada {
   numeroLey: number | null;
   /** Filtro exacto por número de artículo ("artículo 26", "art. 26"). Identificador exacto, nunca fuzzy. */
   numeroArticulo: number | null;
+  /**
+   * Filtro exacto por número de decreto ("decreto 242/2019", "decreto nº 242").
+   * Identificador exacto, nunca fuzzy (misma regla que numeroLey/numeroArticulo).
+   * La numeración de decretos REINICIA cada año, por eso puede venir sin año
+   * (matchea todos los decretos con ese número, uno por año) o con año exacto.
+   */
+  numeroDecreto: number | null;
+  /** Año del decreto, si la query lo especifica ("decreto 242/2019" → 2019). */
+  anioDecreto: number | null;
   /** true si la query menciona la Constitución ("artículo 26 de la constitución") → filtra tipo_norma='constitucion'. */
   soloConstitucion: boolean;
   /** Rango sobre fecha_promulgacion (ISO, inclusive). */
@@ -113,6 +122,26 @@ function extraerNumeroArticulo(q: string): { resto: string; numero: number | nul
   const m = re.exec(q);
   if (!m) return { resto: q, numero: null };
   return { resto: q.replace(re, " "), numero: parseInt(m[1], 10) };
+}
+
+/**
+ * Extrae "decreto 242/2019" / "decreto 242-2019" / "decreto 242 de 2019" /
+ * "decreto 242 del 2019" / "decreto 242 del año 2019" / "decreto nº 242" /
+ * "decretos 242" (identificador exacto, nunca fuzzy — misma regla que
+ * extraerNumeroLey/extraerNumeroArticulo). El año es opcional: la numeración
+ * de decretos reinicia cada año, así que "decreto 242" sin año matchea todos
+ * los decretos con ese número (uno por año), lo cual es correcto y deseado.
+ * "decreto" sin número no matchea (queda como texto conceptual).
+ */
+function extraerNumeroDecreto(q: string): { resto: string; numero: number | null; anio: number | null } {
+  const re = /\bdecretos?\s*(?:n\s*[°º.]?\s*)?(\d{1,4})(?:(?:\s*[/-]\s*|\s+del?\s+(?:año\s+)?)(\d{4}))?\b/i;
+  const m = re.exec(q);
+  if (!m) return { resto: q, numero: null, anio: null };
+  return {
+    resto: q.replace(re, " "),
+    numero: parseInt(m[1], 10),
+    anio: m[2] ? parseInt(m[2], 10) : null,
+  };
 }
 
 /** Extrae la mención de "constitución/constitucion" (sin/con tilde) del texto. */
@@ -270,7 +299,8 @@ function comillasTsquery(termino: string): string {
 export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
   const conNumero = extraerNumeroLey(q);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
-  const conConstitucion = extraerConstitucion(conArticulo.resto);
+  const conDecreto = extraerNumeroDecreto(conArticulo.resto);
+  const conConstitucion = extraerConstitucion(conDecreto.resto);
   const conFechas = extraerFechas(conConstitucion.resto);
   const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
 
@@ -323,6 +353,8 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     usarWebsearch: usarWebsearch && textoConceptual.length > 0,
     numeroLey: conNumero.numero,
     numeroArticulo: conArticulo.numero,
+    numeroDecreto: conDecreto.numero,
+    anioDecreto: conDecreto.anio,
     soloConstitucion: conConstitucion.soloConstitucion,
     fechaDesde: conFechas.desde,
     fechaHasta: conFechas.hasta,
