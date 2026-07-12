@@ -16,6 +16,9 @@
  *                          ("(*)" en el texto actualizado); standalone
  *   --leyes-historicas     barrido número→año en IMPO para leyes pre-1985
  *                          (no están en el dataset del Parlamento); resumible
+ *   --constitucion          baja la Constitución (documento único de IMPO,
+ *                          no hay nada que enumerar); standalone, no se
+ *                          encadena a --diario
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
@@ -32,6 +35,7 @@ import { diario } from "./diario";
 import { textos } from "./textos";
 import { textosOriginales } from "./textos-originales";
 import { decretos } from "./decretos";
+import { constitucion } from "./constitucion";
 import { leyesHistoricas } from "./leyes-historicas";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
@@ -45,6 +49,7 @@ async function main() {
   const modoTextos = args.includes("--textos");
   const modoTextosOriginales = args.includes("--textos-originales");
   const modoDecretos = args.includes("--decretos");
+  const modoConstitucion = args.includes("--constitucion");
   const modoLeyesHistoricas = args.includes("--leyes-historicas");
   const modoResumenes = args.includes("--resumenes");
   const modoNormalizar = args.includes("--normalizar");
@@ -68,6 +73,8 @@ async function main() {
     await generarEmbeddings({ dryRun, limite });
   } else if (modoDecretos) {
     await decretos({ dryRun, soloAño });
+  } else if (modoConstitucion) {
+    await constitucion({ dryRun });
   } else if (modoLeyesHistoricas) {
     await leyesHistoricas({ dryRun, limite });
   } else if (modoResumenes) {

@@ -78,6 +78,20 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_raw_impo_estado
       ON raw_impo_textos_leyes(estado);
 
+  -- Constitución (1967, texto vigente con actualizaciones): documento único
+  -- de IMPO, sin listado ni numeración que enumerar (a diferencia de leyes/
+  -- decretos). fuente_id fijo 'impo-constitucion-1967'. Misma filosofía que
+  -- las demás raw: HTML crudo (ISO-8859-1 -> UTF-8), upsert idempotente.
+  CREATE TABLE IF NOT EXISTS raw_impo_constitucion (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      url             TEXT NOT NULL,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
   CREATE TABLE IF NOT EXISTS raw_impo_decretos (
       id              SERIAL PRIMARY KEY,
       fuente_id       TEXT UNIQUE NOT NULL,

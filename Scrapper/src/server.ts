@@ -286,6 +286,25 @@ function parseQ(req: express.Request, res: express.Response): string | null {
   return q;
 }
 
+type TipoNorma = "ley" | "decreto" | "constitucion";
+const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto", "constitucion"];
+
+/**
+ * Valida el parámetro opcional `tipo` (filtro Todos/Leyes/Decretos en el
+ * frontend). Sin `tipo` -> undefined (sin filtrar, comportamiento previo).
+ * Devuelve `false` (y ya respondió 400) si viene un valor no reconocido.
+ */
+function parseTipo(req: express.Request, res: express.Response): TipoNorma | undefined | false {
+  const raw = req.query.tipo;
+  if (raw === undefined) return undefined;
+  const tipo = String(raw).trim().toLowerCase();
+  if (!TIPOS_NORMA_VALIDOS.includes(tipo as TipoNorma)) {
+    res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_NORMA_VALIDOS.join("|")})` });
+    return false;
+  }
+  return tipo as TipoNorma;
+}
+
 /**
  * Reescribe q uniendo sus términos con OR, para el fallback cuando
  * la búsqueda AND (websearch_to_tsquery exige todos los términos)
@@ -420,14 +439,22 @@ function planificarTsquery(interp: QueryInterpretada): {
 }
 
 /** Campos de transparencia que acompañan toda respuesta de búsqueda. */
-function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" | "filtros") {
+function metaBusqueda(
+  q: string,
+  interp: QueryInterpretada,
+  modo: "and" | "or" | "filtros",
+  tipo?: TipoNorma
+) {
   return {
     q,
     modo,
     filtros: {
       numero_ley: interp.numeroLey,
+      numero_articulo: interp.numeroArticulo,
+      solo_constitucion: interp.soloConstitucion,
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
+      tipo: tipo ?? null,
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
@@ -446,13 +473,20 @@ function metaBusqueda(q: string, interp: QueryInterpretada, modo: "and" | "or" |
 app.get("/api/buscar/leyes", async (req, res) => {
   const q = parseQ(req, res);
   if (q === null) return;
+  const tipo = parseTipo(req, res);
+  if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
   const interp = await interpretarQuery(q, corregirTypos);
   const plan = planificarTsquery(interp);
 
-  async function ejecutar(texto: string | null) {
-    const params: unknown[] = [];
+  /**
+   * Arma el WHERE compartido (texto + numero_ley + fechas). `incluirTipo`
+   * se apaga para el conteo por tipo_norma (`contarPorTipo`), que necesita
+   * el mismo filtro de texto/fecha pero SIN restringir por tipo — si no,
+   * la pestaña inactiva siempre contaría 0.
+   */
+  function construirWhereBase(texto: string | null, params: unknown[], incluirTipo: boolean) {
     const where: string[] = [];
     let expr: string | null = null;
 
@@ -461,12 +495,28 @@ app.get("/api/buscar/leyes", async (req, res) => {
       expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
       where.push(`l.tsv @@ ${expr}`);
     }
+    if (incluirTipo && tipo) {
+      params.push(tipo);
+      where.push(`l.tipo_norma = $${params.length}`);
+    }
     if (interp.numeroLey !== null) {
       params.push(interp.numeroLey);
       // numero_ley no es global para decretos (la numeración reinicia cada
       // año), así que una búsqueda por número de ley nunca debe matchear
       // decretos con ese mismo número.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.numeroArticulo !== null) {
+      // "ley N artículo M" combina ambos filtros: la ley debe tener ese
+      // artículo. Identificador exacto (leyes_articulos.numero es TEXT),
+      // nunca fuzzy.
+      params.push(String(interp.numeroArticulo));
+      where.push(
+        `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
+      );
+    }
+    if (interp.soloConstitucion) {
+      where.push(`l.tipo_norma = 'constitucion'`);
     }
     if (interp.fechaDesde) {
       params.push(interp.fechaDesde);
@@ -476,6 +526,32 @@ app.get("/api/buscar/leyes", async (req, res) => {
       params.push(interp.fechaHasta);
       where.push(`l.fecha_promulgacion <= $${params.length}`);
     }
+    return { where, expr };
+  }
+
+  /**
+   * Conteo de resultados por tipo_norma (para los contadores de las
+   * pestañas Todos/Leyes/Decretos del frontend, sin que el usuario tenga
+   * que visitar cada una). Un solo GROUP BY, no tres queries separadas.
+   */
+  async function contarPorTipo(
+    texto: string | null
+  ): Promise<{ ley: number; decreto: number; constitucion: number }> {
+    const params: unknown[] = [];
+    const { where } = construirWhereBase(texto, params, false);
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const r = await pool.query<{ tipo_norma: TipoNorma; total: number }>(
+      `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
+      params
+    );
+    const conteos = { ley: 0, decreto: 0, constitucion: 0 };
+    for (const fila of r.rows) conteos[fila.tipo_norma] = fila.total;
+    return conteos;
+  }
+
+  async function ejecutar(texto: string | null) {
+    const params: unknown[] = [];
+    const { where, expr } = construirWhereBase(texto, params, true);
     if (where.length === 0) return null;
 
     const whereSql = where.join(" AND ");
@@ -514,6 +590,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
   }
 
   let modo: "and" | "or" | "filtros" = plan.texto ? "and" : "filtros";
+  let textoUsado = plan.texto;
   let resultado = await ejecutar(plan.texto);
   if (resultado === null) {
     res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
@@ -523,12 +600,16 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const conOr = await ejecutar(plan.textoOr);
     if (conOr && conOr.total > 0) {
       modo = "or";
+      textoUsado = plan.textoOr;
       resultado = conOr;
     }
   }
 
+  const conteos = await contarPorTipo(textoUsado);
+
   res.json({
-    ...metaBusqueda(q, interp, modo),
+    ...metaBusqueda(q, interp, modo, tipo),
+    conteos,
     data: resultado.filas,
     page,
     pageSize,
@@ -553,6 +634,8 @@ app.get("/api/buscar/leyes", async (req, res) => {
 app.get("/api/buscar/articulos", async (req, res) => {
   const q = parseQ(req, res);
   if (q === null) return;
+  const tipo = parseTipo(req, res);
+  if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
 
@@ -562,12 +645,26 @@ app.get("/api/buscar/articulos", async (req, res) => {
   // Filtros estructurados compartidos por todas las ramas.
   function filtros(params: unknown[]): string[] {
     const where: string[] = [];
+    if (tipo) {
+      params.push(tipo);
+      where.push(`l.tipo_norma = $${params.length}`);
+    }
     if (interp.numeroLey !== null) {
       params.push(interp.numeroLey);
       // numero_ley no es global para decretos (la numeración reinicia cada
       // año), así que una búsqueda por número de ley nunca debe matchear
       // decretos con ese mismo número.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interp.numeroArticulo !== null) {
+      // Identificador exacto sobre leyes_articulos.numero (TEXT: "1", "26",
+      // "2 bis"...), nunca fuzzy. Combina con numero_ley si ambos están
+      // presentes ("ley 19889 articulo 5").
+      params.push(String(interp.numeroArticulo));
+      where.push(`a.numero = $${params.length}`);
+    }
+    if (interp.soloConstitucion) {
+      where.push(`l.tipo_norma = 'constitucion'`);
     }
     if (interp.fechaDesde) {
       params.push(interp.fechaDesde);
@@ -636,7 +733,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     ]);
     const total = totalRes.rows[0].total as number;
     res.json({
-      ...metaBusqueda(q, interp, "filtros"),
+      ...metaBusqueda(q, interp, "filtros", tipo),
       semantica: false,
       data: filasRes.rows,
       page,
@@ -761,7 +858,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
   }));
 
   res.json({
-    ...metaBusqueda(q, interp, modo),
+    ...metaBusqueda(q, interp, modo, tipo),
     semantica: usarSemantica,
     data: filas,
     page,

@@ -35,7 +35,13 @@ import { parsearHtmlImpo, extraerArticuloOriginal, fechaPayload, type LeyParsead
 
 interface FilaPendiente {
   fuente_id: string;
-  payload: { Titulo?: string; Fecha?: string; Numero_de_Ley?: string; _fuente?: string; anio_decreto?: number };
+  payload: {
+    Titulo?: string;
+    Fecha?: string;
+    Numero_de_Ley?: string;
+    _fuente?: "impo-decreto" | "impo-constitucion";
+    anio_decreto?: number;
+  };
   html: string | null;
 }
 
@@ -147,12 +153,70 @@ async function puentearDecretosPendientes(dryRun: boolean): Promise<number> {
   return pendientes.rows.length;
 }
 
+/**
+ * Puentea la Constitución ya scrapeada (raw_impo_constitucion, estado=
+ * 'completado') a raw_parlamento_leyes_promulgadas + raw_impo_textos_leyes,
+ * mismo mecanismo que puentearDecretosPendientes: es un único documento,
+ * pero su HTML tiene la misma estructura plana que una ficha de ley
+ * (<a name="N"><h4>Artículo N</h4><pre>texto</pre>), así que parsearHtmlImpo
+ * lo procesa sin cambios. El payload marca _fuente: 'impo-constitucion' para
+ * que normalizar() la clasifique como tipo_norma='constitucion'. No tiene
+ * <h2> de título ni "Promulgación" (usa <h1> y "Fecha de Publicación"), así
+ * que Titulo/Fecha se completan acá como fallback de lo que el parser no
+ * encuentra (ver uso de fila.payload.Titulo/Fecha en normalizar()).
+ */
+async function puentearConstitucionPendiente(dryRun: boolean): Promise<number> {
+  const pendientes = await pool.query<{ fuente_id: string; url: string; html: string }>(
+    `
+    SELECT c.fuente_id, c.url, c.html
+    FROM raw_impo_constitucion c
+    LEFT JOIN raw_parlamento_leyes_promulgadas p ON p.fuente_id = c.fuente_id
+    WHERE c.estado = 'completado' AND c.html IS NOT NULL AND p.fuente_id IS NULL
+    `
+  );
+
+  if (dryRun || pendientes.rows.length === 0) return pendientes.rows.length;
+
+  for (const c of pendientes.rows) {
+    await pool.query(
+      `
+      INSERT INTO raw_parlamento_leyes_promulgadas (fuente_id, año_consultado, payload)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (fuente_id) DO NOTHING
+      `,
+      [
+        c.fuente_id,
+        1967,
+        JSON.stringify({
+          Titulo: "Constitución de la República Oriental del Uruguay",
+          Fecha: "1967-02-02",
+          _fuente: "impo-constitucion",
+        }),
+      ]
+    );
+    await pool.query(
+      `
+      INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html, error_msg)
+      VALUES ($1, $2, 'completado', $3, NULL)
+      ON CONFLICT (fuente_id) DO NOTHING
+      `,
+      [c.fuente_id, c.url, c.html]
+    );
+  }
+
+  return pendientes.rows.length;
+}
+
 export async function normalizar(opts: NormalizarOpts): Promise<void> {
   const { dryRun, limite, full, soloVacios } = opts;
 
   const puenteados = await puentearDecretosPendientes(dryRun);
   if (puenteados > 0) {
     console.log(`  Decretos puenteados al pipeline: ${puenteados}${dryRun ? " (dry-run, no se escribió)" : ""}`);
+  }
+  const constPuenteada = await puentearConstitucionPendiente(dryRun);
+  if (constPuenteada > 0) {
+    console.log(`  Constitución puenteada al pipeline: ${constPuenteada}${dryRun ? " (dry-run, no se escribió)" : ""}`);
   }
 
   console.log("━".repeat(64));
@@ -206,7 +270,13 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   for (const fila of res.rows) {
     const numeroLey = parseInt(String(fila.payload.Numero_de_Ley), 10);
     const esDecreto = fila.payload._fuente === "impo-decreto";
-    const tipoNorma = esDecreto ? "decreto" : "ley";
+    const esConstitucion = fila.payload._fuente === "impo-constitucion";
+    // numero_ley queda NULL para la Constitución (no es un identificador
+    // "ley N"): el payload puenteado no trae Numero_de_Ley, así que
+    // Number.isFinite(numeroLey) ya da false más abajo — se deja explícito
+    // acá para que el pre-parser de "ley N" y los listados nunca la
+    // devuelvan como "ley 0".
+    const tipoNorma = esConstitucion ? "constitucion" : esDecreto ? "decreto" : "ley";
     const anioNorma = esDecreto ? fila.payload.anio_decreto ?? null : null;
 
     let parsed: LeyParseada | null = null;

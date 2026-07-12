@@ -79,6 +79,18 @@ async function sembrar(pool: Pool): Promise<void> {
     [TEXTO_CONCURSO],
   );
 
+  // Decreto del Poder Ejecutivo (mismo tema "despido" que la ley 20000, para
+  // poder distinguir por tipo_norma en los tests del filtro `tipo`).
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, anio_norma, titulo, fecha_promulgacion, resumen, temas, temas_texto, texto_completo, acceso)
+     VALUES ($1, $2, 'decreto', $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      "impo-decreto-86-2025", 86, 2025, "Decreto reglamentario de despido",
+      "2025-06-01", "Reglamenta el procedimiento de despido.", ["laboral"], "laboral",
+      "El empleador debe notificar el despido por escrito.", "completo",
+    ],
+  );
+
   // Artículos (la unidad de búsqueda). Ley 20000 con dos que mencionan "despido".
   const arts: Array<[string, number, string, string]> = [
     ["parlamento-ley-20000", 1, "1", "El trabajador despedido tiene derecho a indemnización por despido."],
@@ -86,6 +98,7 @@ async function sembrar(pool: Pool): Promise<void> {
     ["parlamento-ley-19999", 1, "1", "El arrendatario debe pagar el arrendamiento en plazo."],
     ["parlamento-ley-20002", 1, "1", TEXTO_CONCURSO],
     ["parlamento-ley-20003", 1, "1", TEXTO_CONCURSO],
+    ["impo-decreto-86-2025", 1, "1", "El empleador debe notificar el despido por escrito."],
   ];
   for (const [fid, ord, numero, texto] of arts) {
     await pool.query(
@@ -93,6 +106,34 @@ async function sembrar(pool: Pool): Promise<void> {
       [fid, ord, numero, texto],
     );
   }
+
+  // Constitución mínima (tipo_norma='constitucion', numero_ley NULL): para
+  // probar el filtro "artículo N de la constitución" sin depender de scrapear
+  // el documento real de IMPO. Un artículo con el mismo número (26) que un
+  // artículo de una ley, para verificar que sin soloConstitucion ambos
+  // aparecen y con soloConstitucion solo el de la Constitución.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+     VALUES ('impo-constitucion-1967', NULL, 'constitucion', 'Constitución de la República Oriental del Uruguay',
+             '1967-02-02', 'A nadie se le aplicará la pena de muerte.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, $2, $3, $4)`,
+    ["impo-constitucion-1967", 1, "26", "A nadie se le aplicará la pena de muerte."],
+  );
+
+  // Ley aparte (no una de las ya sembradas) con un artículo 26, para probar
+  // que "artículo 26" sin filtro de Constitución trae ambos y con el filtro
+  // solo el de la Constitución.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+     VALUES ('parlamento-ley-20001', 20001, 'Ley cualquiera con artículo 26', '2021-01-01',
+             'Artículo 26 de una ley común, no de la Constitución.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, $2, $3, $4)`,
+    ["parlamento-ley-20001", 1, "26", "Artículo 26 de una ley común, no de la Constitución."],
+  );
 }
 
 suite("API de integración (/api/*)", () => {
@@ -137,7 +178,9 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
-    expect(r.body.total).toBe(4);
+    // 4 leyes base (20000,19999,20002,20003) + 1 decreto (86-2025) +
+    // 1 Constitución (NULL) + 1 ley 20001 (artículo 26 de prueba).
+    expect(r.body.total).toBe(7);
     expect(r.body.data[0].numero_ley).toBe(20003); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
@@ -199,8 +242,8 @@ suite("API de integración (/api/*)", () => {
   });
 
   it("GET /api/buscar/articulos → paginación real (toda página alcanzable)", async () => {
-    const p1 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=1");
-    const p2 = await request(app).get("/api/buscar/articulos?q=despido&pageSize=1&page=2");
+    const p1 = await request(app).get("/api/buscar/articulos?q=despido&tipo=ley&pageSize=1&page=1");
+    const p2 = await request(app).get("/api/buscar/articulos?q=despido&tipo=ley&pageSize=1&page=2");
     expect(p1.body.total).toBe(2);
     expect(p1.body.totalPages).toBe(2);
     expect(p1.body.data).toHaveLength(1);
@@ -246,5 +289,106 @@ suite("API de integración (/api/*)", () => {
     expect(miss.headers["x-cache"]).toBe("MISS");
     const hit = await request(app).get(url);
     expect(hit.headers["x-cache"]).toBe("HIT");
+  });
+
+  it("GET /api/buscar/leyes?q=despido sin tipo → trae leyes y decretos mezclados", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido");
+    expect(r.status).toBe(200);
+    const tipos = new Set(r.body.data.map((l: { tipo_norma: string }) => l.tipo_norma));
+    expect(tipos.has("ley")).toBe(true);
+    expect(tipos.has("decreto")).toBe(true);
+    expect(r.body.filtros.tipo).toBeNull();
+  });
+
+  it("GET /api/buscar/leyes?q=despido → conteos.ley + conteos.decreto == total sin filtrar", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido");
+    expect(r.status).toBe(200);
+    expect(r.body.conteos.ley).toBeGreaterThanOrEqual(1);
+    expect(r.body.conteos.decreto).toBeGreaterThanOrEqual(1);
+    expect(r.body.conteos.ley + r.body.conteos.decreto).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=decreto → solo decretos, pero conteos trae ambos tipos", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=decreto");
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.tipo).toBe("decreto");
+    expect(r.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "decreto")).toBe(true);
+    // conteos NO se filtra por tipo (es para pintar las 4 pestañas de una): trae los dos tipos.
+    expect(r.body.conteos.decreto).toBe(r.body.total);
+    expect(r.body.conteos.ley).toBeGreaterThanOrEqual(1);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=ley → solo leyes (excluye el decreto)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=ley");
+    expect(r.status).toBe(200);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "ley")).toBe(true);
+    expect(r.body.conteos.ley).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20000 → filtro por numero_ley fuerza tipo=ley, conteos.decreto=0", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("ley 20000"));
+    expect(r.status).toBe(200);
+    expect(r.body.conteos.decreto).toBe(0);
+    expect(r.body.conteos.ley).toBe(r.body.total);
+  });
+
+  it("GET /api/buscar/leyes?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=despido&tipo=municipal");
+    expect(r.status).toBe(400);
+  });
+
+  it("GET /api/buscar/articulos?q=despido&tipo=decreto → solo artículos de decretos", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=despido&tipo=decreto");
+    expect(r.status).toBe(200);
+    expect(r.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(r.body.data.every((a: { tipo_norma: string }) => a.tipo_norma === "decreto")).toBe(true);
+  });
+
+  it("GET /api/buscar/articulos?q=despido&tipo=municipal → 400 (tipo inválido)", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=despido&tipo=municipal");
+    expect(r.status).toBe(400);
+  });
+
+  it("GET /api/buscar/articulos?q=articulo 26 → filtra por número, ambos (ley y Constitución)", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 26"));
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.solo_constitucion).toBe(false);
+    const fuentes = r.body.data.map((a: { fuente_id: string }) => a.fuente_id);
+    expect(fuentes).toContain("impo-constitucion-1967");
+    expect(fuentes).toContain("parlamento-ley-20001");
+    expect(r.body.data.every((a: { numero: string }) => a.numero === "26")).toBe(true);
+  });
+
+  it("GET /api/buscar/articulos?q=articulo 26 de la constitucion → solo la Constitución", async () => {
+    const r = await request(app).get(
+      "/api/buscar/articulos?q=" + encodeURIComponent("articulo 26 de la constitucion"),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.solo_constitucion).toBe(true);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("impo-constitucion-1967");
+    expect(r.body.data[0].tipo_norma).toBe("constitucion");
+  });
+
+  it("GET /api/buscar/leyes?q=ley 20000 articulo 1 → combina numero_ley + numero_articulo", async () => {
+    const r = await request(app).get(
+      "/api/buscar/leyes?q=" + encodeURIComponent("ley 20000 articulo 1"),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.numero_ley).toBe(20000);
+    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].fuente_id).toBe("parlamento-ley-20000");
+  });
+
+  it("GET /api/buscar/leyes?q=constitucion → filtra tipo_norma='constitucion'", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=constitucion");
+    expect(r.status).toBe(200);
+    expect(r.body.filtros.solo_constitucion).toBe(true);
+    expect(r.body.data.every((l: { tipo_norma: string }) => l.tipo_norma === "constitucion")).toBe(true);
+    expect(r.body.data.some((l: { fuente_id: string }) => l.fuente_id === "impo-constitucion-1967")).toBe(true);
   });
 });
