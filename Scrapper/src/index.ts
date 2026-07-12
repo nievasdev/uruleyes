@@ -11,12 +11,18 @@
  *                          los textos que falten
  *   --textos               baja de IMPO el texto de las leyes que
  *                          aún no lo tienen (standalone)
+ *   --textos-originales    baja de IMPO los documentos originales que
+ *                          rellenan artículos derogados/sustituidos
+ *                          ("(*)" en el texto actualizado); standalone
  *   --leyes-historicas     barrido número→año en IMPO para leyes pre-1985
  *                          (no están en el dataset del Parlamento); resumible
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
- *   --limite=N             (con --textos/--leyes-historicas) procesa a lo sumo N
+ *   --solo-vacios          (con --normalizar) solo normas con algún artículo
+ *                          "(*)" pendiente de rellenar con su texto original
+ *   --limite=N             (con --textos/--textos-originales/--leyes-historicas)
+ *                          procesa a lo sumo N
  * ──────────────────────────────────────────────────────────
  */
 
@@ -24,6 +30,7 @@ import { ejecutarMigraciones } from "./migrations";
 import { backfill } from "./backfill";
 import { diario } from "./diario";
 import { textos } from "./textos";
+import { textosOriginales } from "./textos-originales";
 import { decretos } from "./decretos";
 import { leyesHistoricas } from "./leyes-historicas";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
@@ -36,12 +43,14 @@ async function main() {
 
   const modoDiario = args.includes("--diario");
   const modoTextos = args.includes("--textos");
+  const modoTextosOriginales = args.includes("--textos-originales");
   const modoDecretos = args.includes("--decretos");
   const modoLeyesHistoricas = args.includes("--leyes-historicas");
   const modoResumenes = args.includes("--resumenes");
   const modoNormalizar = args.includes("--normalizar");
   const modoEmbeddings = args.includes("--embeddings");
   const full = args.includes("--full");
+  const soloVacios = args.includes("--solo-vacios");
   const dryRun = args.includes("--dry-run");
   const soloNovedades = args.includes("--solo-novedades");
   const argSoloAño = args.find(a => a.startsWith("--solo-año="));
@@ -75,7 +84,9 @@ async function main() {
       await enviarReporteResumenes(res, embebidas);
     }
   } else if (modoNormalizar) {
-    await normalizar({ dryRun, limite, full });
+    await normalizar({ dryRun, limite, full, soloVacios });
+  } else if (modoTextosOriginales) {
+    await textosOriginales({ dryRun, limite });
   } else if (modoTextos) {
     await textos({ dryRun, limite });
   } else if (modoDiario) {

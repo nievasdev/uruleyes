@@ -30,6 +30,45 @@ export async function fetchConTimeout(url: string, timeoutMs = 30_000, accept = 
   }
 }
 
+export const MAX_REINTENTOS = 3;
+export const BACKOFF_BASE_MS = 1000;
+
+/**
+ * Baja el HTML de una página de IMPO respetando el charset que declara
+ * el servidor (ISO-8859-1) y decodificando a UTF-8, con reintentos y
+ * backoff exponencial. Compartido por textos.ts y textos-originales.ts.
+ */
+export async function descargarHtml(url: string): Promise<string> {
+  let ultimoError: unknown = null;
+
+  for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
+    try {
+      const res = await fetchConTimeout(url, 30_000, "text/html");
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+
+      const buf = await res.arrayBuffer();
+      const contentType = res.headers.get("content-type") ?? "";
+      const charset = /charset=([^;]+)/i.exec(contentType)?.[1].trim() ?? "utf-8";
+
+      try {
+        return new TextDecoder(charset).decode(buf);
+      } catch {
+        return new TextDecoder("utf-8").decode(buf);
+      }
+    } catch (err) {
+      ultimoError = err;
+      if (intento < MAX_REINTENTOS) {
+        const backoff = BACKOFF_BASE_MS * Math.pow(2, intento - 1);
+        await dormir(backoff);
+      }
+    }
+  }
+
+  throw new Error(`Falló después de ${MAX_REINTENTOS} intentos: ${ultimoError}`);
+}
+
 /**
  * Construye el fuente_id canónico a partir del payload crudo.
  * Es la única transformación que hacemos sobre los datos antes

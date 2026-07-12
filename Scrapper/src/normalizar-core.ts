@@ -10,12 +10,14 @@
  */
 
 import * as cheerio from "cheerio";
+import type { AnyNode } from "domhandler";
 
 export interface ArticuloParseado {
   ordinal: number;
   numero: string;   // "1", "Unico", "2 bis", ...
   texto: string;
   notas: string | null;
+  linkOriginal: string | null; // href de la nota "TEXTO ORIGINAL", ej. "/bases/leyes-originales/8569-1929/1"
 }
 
 export interface LeyParseada {
@@ -37,6 +39,57 @@ function fechaDdMmAaaa(texto: string, etiqueta: string): string | null {
 
 function limpiarTexto(s: string): string {
   return s.replace(/ /g, " ").replace(/[ \t]+\n/g, "\n").trim();
+}
+
+/**
+ * Recolecta el cuerpo de un artículo: junta los <pre> hermanos siguientes
+ * a `h4` hasta el próximo <h4> o <br class="limpiar"> (estructura plana de
+ * IMPO, usada tanto en la ficha "actualizada" como en el documento
+ * "original"). Separa el texto normal de las notas (pre.italica).
+ */
+function recolectarCuerpoArticulo(
+  $: cheerio.CheerioAPI,
+  h4: AnyNode
+): { texto: string; notasNodos: cheerio.Cheerio<AnyNode>[] } {
+  const partesTexto: string[] = [];
+  const notasNodos: cheerio.Cheerio<AnyNode>[] = [];
+  let nodo = $(h4).next();
+  while (nodo.length && !nodo.is("h4")) {
+    if (nodo.is("pre")) {
+      const t = limpiarTexto(nodo.text());
+      if (nodo.hasClass("italica")) {
+        if (t) notasNodos.push(nodo);
+      } else if (t) {
+        partesTexto.push(t);
+      }
+    }
+    // El <pre> de firmantes viene después de <br class="limpiar">:
+    // no pertenece al último artículo.
+    if (nodo.is("br.limpiar")) break;
+    nodo = nodo.next();
+  }
+  return { texto: partesTexto.join("\n\n"), notasNodos };
+}
+
+/**
+ * Busca, dentro de los nodos de nota (pre.italica) de un artículo, el
+ * primer link "TEXTO ORIGINAL" hacia un documento original. Cuando un
+ * artículo tuvo varias redacciones, la nota lista versiones de la más
+ * nueva a la más vieja: el PRIMER link con "originales" en el href es
+ * el que corresponde (verificado contra IMPO). Los links de "Derogada/o
+ * por" apuntan a /bases/leyes/... (sin "originales"), así que no se
+ * confunden con este.
+ */
+function extraerLinkOriginal($: cheerio.CheerioAPI, notasNodos: cheerio.Cheerio<AnyNode>[]): string | null {
+  for (const nodo of notasNodos) {
+    const href = nodo
+      .find("a.linkFicha")
+      .toArray()
+      .map(a => $(a).attr("href"))
+      .find(h => h && h.includes("originales"));
+    if (href) return href;
+  }
+  return null;
 }
 
 /**
@@ -83,28 +136,15 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     const m = /Art[íi]culo\s+(.+)/i.exec(encabezado);
     if (!m) return;
 
-    const partesTexto: string[] = [];
-    const partesNotas: string[] = [];
-    // Hermanos siguientes hasta el próximo <h4> (estructura plana de IMPO).
-    let nodo = $(h4).next();
-    while (nodo.length && !nodo.is("h4")) {
-      if (nodo.is("pre")) {
-        const t = limpiarTexto(nodo.text());
-        if (t) (nodo.hasClass("italica") ? partesNotas : partesTexto).push(t);
-      }
-      // El <pre> de firmantes viene después de <br class="limpiar">:
-      // no pertenece al último artículo.
-      if (nodo.is("br.limpiar")) break;
-      nodo = nodo.next();
-    }
-
-    const texto = partesTexto.join("\n\n");
+    const { texto, notasNodos } = recolectarCuerpoArticulo($, h4);
     if (!texto) return;
+    const notas = notasNodos.map(n => limpiarTexto(n.text()));
     articulos.push({
       ordinal: articulos.length + 1,
       numero: m[1].trim(),
       texto,
-      notas: partesNotas.length ? partesNotas.join("\n\n") : null,
+      notas: notas.length ? notas.join("\n\n") : null,
+      linkOriginal: extraerLinkOriginal($, notasNodos),
     });
   });
 
@@ -120,6 +160,27 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     vigencia: derogadaPor ? "derogada" : "vigente",
     derogadaPor,
   };
+}
+
+/**
+ * Extrae el texto de un artículo puntual desde el HTML de un documento
+ * "original" de IMPO (misma estructura plana que la ficha "actualizada":
+ * <a name="N"></a><h4>...</h4><pre>texto</pre>...). Busca el ancla `a[name=ancla]`,
+ * avanza al <h4> siguiente y junta los <pre> hermanos hasta el próximo
+ * <h4> o <br class="limpiar">. Devuelve null si no encuentra el ancla o
+ * el artículo queda sin texto.
+ */
+export function extraerArticuloOriginal(html: string, ancla: string): string | null {
+  const $ = cheerio.load(html);
+  const nombre = $(`a[name="${ancla}"]`).first();
+  if (nombre.length === 0) return null;
+
+  let h4 = nombre.next();
+  while (h4.length && !h4.is("h4")) h4 = h4.next();
+  if (h4.length === 0) return null;
+
+  const { texto } = recolectarCuerpoArticulo($, h4.get(0)!);
+  return texto || null;
 }
 
 /** Convierte la Fecha del payload del Parlamento (ISO o DD-MM-YYYY HH:MM) a ISO. */

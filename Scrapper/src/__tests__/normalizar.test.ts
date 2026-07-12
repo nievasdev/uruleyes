@@ -3,7 +3,7 @@
  * con la estructura conocida de IMPO; es puro (no toca la DB).
  */
 import { describe, it, expect } from "vitest";
-import { parsearHtmlImpo } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal } from "../normalizar-core";
 
 const HTML_LEY = `
 <html><body>
@@ -107,5 +107,92 @@ describe("parsearHtmlImpo", () => {
     expect(r.titulo).toBe("Solo título");
     expect(r.articulos).toHaveLength(0);
     expect(r.textoCompleto).toBeNull();
+  });
+
+  it("extrae linkOriginal del primer link 'originales' en la nota TEXTO ORIGINAL (artículo '(*)')", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con artículo derogado</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/15739-1985/1"> Artículo 1</a></h4>
+      <pre> (*)</pre>
+      <pre class="italica"><b><font color="#FF0000">Derogado/s por:</font></b> Ley Nº 18.437 de 12/12/2008 artículo <a class="linkFicha" href="/bases/leyes/18437-2008/120">120</a>.
+<br><b><font color="#008200">TEXTO ORIGINAL:</font></b> Ley Nº 15.739 de 28/03/1985 artículo <a class="linkFicha" href="/bases/leyes-originales/15739-1985/1">1</a>.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos).toHaveLength(1);
+    expect(r.articulos[0].texto).toMatch(/^\(\*\)$/);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/leyes-originales/15739-1985/1");
+  });
+
+  it("con varias redacciones, toma el PRIMER link 'originales' de la nota (más nuevo a más viejo)", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con artículo re-redactado varias veces</h2>
+      <a name="8" id="8"></a>
+      <h4><a href="/bases/leyes/15739-1985/8"> Artículo 8</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica"><b><font color="#FF0000">Derogado/s por:</font></b> Ley Nº 18.437 de 12/12/2008 artículo <a class="linkFicha" href="/bases/leyes/18437-2008/120">120</a>.
+<b><font color="#0000FF">Redacción dada anteriormente por:</font></b> Ley Nº 16.115 de 03/07/1990 artículo <a class="linkFicha" href="/bases/leyes/16115-1990/1">1</a>.
+<br><b><font color="#008200">TEXTO ORIGINAL:</font></b>
+      Ley Nº 16.115 de 03/07/1990 artículo <a class="linkFicha" href="/bases/leyes-originales/16115-1990/1">1</a>,
+      Ley Nº 15.739 de 28/03/1985 artículo <a class="linkFicha" href="/bases/leyes-originales/15739-1985/8">8</a>.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/leyes-originales/16115-1990/1");
+  });
+
+  it("artículo '(*)' sin ningún link 'originales' en su nota queda con linkOriginal null", () => {
+    const html = `
+    <html><body>
+      <h2>Ley sin nota de texto original</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/1-2000/1"> Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica"><b><font color="#FF0000">Derogado/s por:</font></b> Ley Nº 2 de 01/01/2001 artículo <a class="linkFicha" href="/bases/leyes/2-2001/1">1</a>.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].texto).toMatch(/^\(\*\)$/);
+    expect(r.articulos[0].linkOriginal).toBeNull();
+  });
+
+  it("un artículo con texto normal (sustituido, no derogado) conserva su texto actualizado aunque tenga nota TEXTO ORIGINAL", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con artículo sustituido</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/1-2000/1"> Artículo 1</a></h4>
+      <pre>Texto vigente y actual del artículo, ya sustituido.</pre>
+      <pre class="italica"><b><font color="#008200">TEXTO ORIGINAL:</font></b> Ley Nº 1 de 01/01/2000 artículo <a class="linkFicha" href="/bases/leyes-originales/1-2000/1">1</a>.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].texto).toBe("Texto vigente y actual del artículo, ya sustituido.");
+    expect(r.articulos[0].linkOriginal).toBe("/bases/leyes-originales/1-2000/1");
+  });
+});
+
+describe("extraerArticuloOriginal", () => {
+  const HTML_ORIGINAL = `
+  <html><body>
+    <h4><pre>MINISTERIO DE EJEMPLO</pre></h4><pre>Ley 1-2000</pre>
+    <a name="1" id="1"></a><h4><a href="/bases/leyes-originales/1-2000/1"> Artículo 1</a></h4>
+    <pre>Texto original del artículo primero, tal como fue promulgado.</pre>
+    <a name="2" id="2"></a><h4><a href="/bases/leyes-originales/1-2000/2"> Artículo 2</a></h4>
+    <pre>Texto original del artículo segundo.</pre>
+    <br class="limpiar">
+    <pre>FIRMANTE</pre>
+  </body></html>`;
+
+  it("devuelve el texto del artículo por ancla", () => {
+    expect(extraerArticuloOriginal(HTML_ORIGINAL, "1")).toBe(
+      "Texto original del artículo primero, tal como fue promulgado."
+    );
+    expect(extraerArticuloOriginal(HTML_ORIGINAL, "2")).toBe(
+      "Texto original del artículo segundo."
+    );
+  });
+
+  it("devuelve null si el ancla no existe en el documento", () => {
+    expect(extraerArticuloOriginal(HTML_ORIGINAL, "99")).toBeNull();
   });
 });

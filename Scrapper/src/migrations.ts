@@ -185,6 +185,32 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_leyes_articulos_tsv ON leyes_articulos USING GIN (tsv);
   CREATE INDEX IF NOT EXISTS idx_leyes_articulos_fuente ON leyes_articulos(fuente_id);
 
+  -- Textos originales de IMPO (leyes-originales, decretos-originales, etc.):
+  -- documentos completos bajados aparte para rellenar artículos derogados/
+  -- sustituidos, que en el texto "actualizado" solo traen "(*)" como
+  -- cuerpo. Clave: path del documento (sin el /N final de artículo), tal
+  -- cual viene en el href de la nota "TEXTO ORIGINAL" — nunca se
+  -- reconstruye desde el número. Mismo patrón que raw_impo_textos_leyes.
+  CREATE TABLE IF NOT EXISTS raw_impo_textos_originales (
+      id              SERIAL PRIMARY KEY,
+      path            TEXT UNIQUE NOT NULL,
+      url             TEXT NOT NULL,
+      estado          TEXT NOT NULL CHECK (estado IN ('completado', 'error')),
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_impo_originales_estado
+      ON raw_impo_textos_originales(estado);
+
+  -- Marca si el texto de un artículo vino del HTML "actualizado" (default)
+  -- o fue rellenado desde el documento original (artículo derogado/
+  -- sustituido que en el actualizado solo trae "(*)"). Ver normalizar.ts.
+  ALTER TABLE leyes_articulos ADD COLUMN IF NOT EXISTS origen_texto TEXT
+      NOT NULL DEFAULT 'actualizado'
+      CHECK (origen_texto IN ('actualizado', 'original'));
+
   CREATE TABLE IF NOT EXISTS busqueda_vocabulario (
       palabra TEXT PRIMARY KEY
   );

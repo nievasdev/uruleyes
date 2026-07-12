@@ -258,7 +258,7 @@ app.get("/api/leyes/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) 
       [fuenteId]
     ),
     pool.query(
-      `SELECT ordinal, numero, texto, notas
+      `SELECT ordinal, numero, texto, notas, origen_texto
        FROM leyes_articulos WHERE fuente_id = $1 ORDER BY ordinal`,
       [fuenteId]
     ),
@@ -593,7 +593,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
                               'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
     }
     const filasRes = await pool.query(
-      `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
+      `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto,
               l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
               l.vigencia, l.derogada_por, ${columnas}
        FROM leyes_articulos a
@@ -616,7 +616,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     const whereSql = where.join(" AND ");
     const [filasRes, totalRes] = await Promise.all([
       pool.query(
-        `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas,
+        `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto,
                 l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
                 l.vigencia, l.derogada_por,
                 NULL::float AS rank, left(a.texto, 300) AS fragmento

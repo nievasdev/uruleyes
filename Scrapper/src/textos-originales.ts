@@ -1,0 +1,165 @@
+/**
+ * textos-originales.ts
+ * ──────────────────────────────────────────────────────────
+ * Scraper de los documentos "originales" de IMPO (leyes-originales,
+ * decretos-originales, etc.), calcado del patrón de textos.ts.
+ *
+ * Los artículos derogados/sustituidos aparecen en el HTML "actualizado"
+ * (raw_impo_textos_leyes) como un <pre> que solo contiene "(*)": el
+ * texto real quedó en el documento original, referenciado por la nota
+ * "TEXTO ORIGINAL" con un link relativo (ej.
+ * /bases/leyes-originales/8569-1929/1). Ese link SIEMPRE se usa tal
+ * cual viene en el HTML crudo — nunca se reconstruye desde el número,
+ * porque hay 7 "bases" de originales distintas (leyes-originales,
+ * decretos-originales, decretos-leyes-originales, sentencias-tca-
+ * originales, leyes-especiales-originales, otras-normas-originales,
+ * resoluciones-originales).
+ *
+ * Pendientes: se extraen con una regexp sobre el HTML crudo ya
+ * guardado en raw_impo_textos_leyes (no hace falta re-parsear con
+ * cheerio acá), limitado a normas que tengan al menos un artículo
+ * "(*)" en leyes_articulos. Dedupe a nivel de documento (path sin el
+ * /N final de artículo) — muchos artículos de la misma norma apuntan
+ * al mismo documento original.
+ *
+ * Solo INSERTa en esta tabla nueva: cero impacto en las búsquedas de
+ * clientes hasta que --normalizar --solo-vacios rellene los artículos.
+ * ──────────────────────────────────────────────────────────
+ */
+
+import { pool } from "./db";
+import { dormir, descargarHtml } from "./utils";
+
+export const CONCURRENCIA = 3;
+export const PAUSA_ENTRE_REQUESTS_MS = 500;
+
+const BASE_IMPO = "https://www.impo.com.uy";
+
+interface DocumentoPendiente {
+  path: string;
+  url: string;
+}
+
+/**
+ * Extrae de raw_impo_textos_leyes los paths de documentos originales
+ * referenciados desde normas con al menos un artículo "(*)", que
+ * todavía no están 'completado' en raw_impo_textos_originales.
+ */
+async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> {
+  const res = await pool.query<{ path: string }>(
+    `
+    WITH normas_afectadas AS (
+      -- EXISTS en vez de JOIN+DISTINCT: agrupar por (fuente_id, html) con
+      -- DISTINCT obliga a hashear/comparar el html completo de cada fila
+      -- (columna TEXT grande) y es ~35x más lento que este semi-join.
+      SELECT t.fuente_id, t.html
+      FROM raw_impo_textos_leyes t
+      WHERE EXISTS (
+        SELECT 1 FROM leyes_articulos a
+        WHERE a.fuente_id = t.fuente_id AND a.texto ~ '^\\s*\\(\\*\\)\\s*$'
+      )
+    ),
+    paths AS (
+      SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[a-z-]*originales[a-z-]*/[^/"]+)', 'g'))[1] AS path
+      FROM normas_afectadas
+    )
+    SELECT p.path
+    FROM paths p
+    LEFT JOIN raw_impo_textos_originales o
+      ON o.path = p.path AND o.estado = 'completado'
+    WHERE o.path IS NULL
+    ORDER BY p.path
+    ${limite ? "LIMIT $1" : ""}
+    `,
+    limite ? [limite] : []
+  );
+  return res.rows.map(r => ({ path: r.path, url: `${BASE_IMPO}${r.path}` }));
+}
+
+async function guardarTexto(
+  path: string,
+  url: string,
+  estado: "completado" | "error",
+  html: string | null,
+  errorMsg: string | null
+): Promise<void> {
+  await pool.query(
+    `
+    INSERT INTO raw_impo_textos_originales (path, url, estado, html, error_msg)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (path) DO UPDATE SET
+      url = EXCLUDED.url,
+      estado = EXCLUDED.estado,
+      html = EXCLUDED.html,
+      error_msg = EXCLUDED.error_msg,
+      fecha_scraping = NOW()
+    `,
+    [path, url, estado, html, errorMsg]
+  );
+}
+
+interface TextosOriginalesOpts {
+  dryRun: boolean;
+  limite?: number;
+}
+
+export async function textosOriginales(opts: TextosOriginalesOpts): Promise<void> {
+  const { dryRun, limite } = opts;
+
+  console.log("━".repeat(64));
+  console.log("  Scraper IMPO - Textos Originales");
+  console.log("━".repeat(64));
+  console.log(`  Modo:         ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}`);
+  console.log(`  Concurrencia: ${CONCURRENCIA} workers`);
+
+  const pendientes = await buscarPendientes(limite);
+  console.log(`  Pendientes:   ${pendientes.length}${limite ? ` (limitado a ${limite})` : ""}`);
+  console.log("━".repeat(64));
+
+  if (pendientes.length === 0) {
+    console.log("\n  ✓ No hay documentos originales pendientes. Nada que hacer.");
+    return;
+  }
+
+  const t0 = Date.now();
+  let completados = 0;
+  let errores = 0;
+  let indice = 0;
+
+  async function worker(): Promise<void> {
+    while (true) {
+      const i = indice++;
+      if (i >= pendientes.length) return;
+      const { path, url } = pendientes[i];
+
+      try {
+        const html = await descargarHtml(url);
+        if (!dryRun) {
+          await guardarTexto(path, url, "completado", html, null);
+        }
+        completados++;
+        console.log(`  ✓ ${path} (${(html.length / 1024).toFixed(1)} KB) [${completados + errores}/${pendientes.length}]`);
+      } catch (err) {
+        errores++;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!dryRun) {
+          await guardarTexto(path, url, "error", null, msg);
+        }
+        console.log(`  ✗ ${path}: ${msg}`);
+      }
+
+      await dormir(PAUSA_ENTRE_REQUESTS_MS);
+    }
+  }
+
+  await Promise.all(Array.from({ length: CONCURRENCIA }, () => worker()));
+
+  const segundos = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(`\n  Completados: ${completados}`);
+  console.log(`  Errores:     ${errores}`);
+  console.log(`  Tiempo:      ${segundos}s`);
+
+  if (dryRun) {
+    console.log(`\n  ℹ Esto fue un DRY RUN. No se escribió nada en la base.`);
+  }
+}

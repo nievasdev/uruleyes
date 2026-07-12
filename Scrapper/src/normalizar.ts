@@ -18,12 +18,20 @@
  * Idempotente: upsert por fuente_id; los artículos se borran y
  * reinsertan dentro de una transacción por ley. Por defecto solo
  * procesa leyes nuevas o cuyo HTML es más nuevo que la última
- * normalización; --full fuerza reprocesar todo.
+ * normalización; --full fuerza reprocesar todo; --solo-vacios acota a
+ * las normas con algún artículo "(*)" pendiente.
+ *
+ * Artículos "(*)" (derogados/sustituidos en el texto actualizado): si
+ * el parser encontró un link a documento original (`linkOriginal`) y
+ * ese documento ya está bajado en raw_impo_textos_originales
+ * (--textos-originales), se reemplaza el "(*)" por el texto real y se
+ * marca `leyes_articulos.origen_texto = 'original'`; si no, se deja el
+ * "(*)" tal cual (self-healing: la próxima corrida lo rellena).
  * ──────────────────────────────────────────────────────────
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, fechaPayload, type LeyParseada } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, fechaPayload, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -35,6 +43,66 @@ interface NormalizarOpts {
   dryRun: boolean;
   limite?: number;
   full?: boolean;
+  soloVacios?: boolean;
+}
+
+const RE_SOLO_ASTERISCO = /^\s*\(\*\)\s*$/;
+
+/**
+ * Separa un href de nota TEXTO ORIGINAL (ej. "/bases/leyes-originales/8569-1929/1")
+ * en el path del documento ("/bases/leyes-originales/8569-1929") y el ancla del
+ * artículo dentro de ese documento ("1").
+ */
+function separarPathYAncla(href: string): { path: string; ancla: string } | null {
+  const i = href.lastIndexOf("/");
+  if (i <= 0) return null;
+  return { path: href.slice(0, i), ancla: href.slice(i + 1) };
+}
+
+/**
+ * Para los artículos "(*)" con linkOriginal, busca el HTML del documento
+ * original (cacheado en `cacheHtml` por corrida, una query por path) y
+ * reemplaza el texto por el que corresponde a ese artículo. Self-healing:
+ * si el documento todavía no se bajó o la extracción falla, deja el "(*)"
+ * tal cual — la próxima corrida de --textos-originales + --normalizar lo
+ * rellena.
+ */
+async function rellenarTextosOriginales(
+  articulos: ArticuloParseado[],
+  cacheHtml: Map<string, string | null>
+): Promise<Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }>> {
+  const resultado: Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }> = [];
+
+  for (const art of articulos) {
+    if (!RE_SOLO_ASTERISCO.test(art.texto) || !art.linkOriginal) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    const partes = separarPathYAncla(art.linkOriginal);
+    if (!partes) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    if (!cacheHtml.has(partes.path)) {
+      const r = await pool.query<{ html: string }>(
+        `SELECT html FROM raw_impo_textos_originales WHERE path = $1 AND estado = 'completado'`,
+        [partes.path]
+      );
+      cacheHtml.set(partes.path, r.rows[0]?.html ?? null);
+    }
+    const html = cacheHtml.get(partes.path) ?? null;
+
+    const textoOriginal = html ? extraerArticuloOriginal(html, partes.ancla) : null;
+    if (textoOriginal) {
+      resultado.push({ ...art, texto: textoOriginal, origenTexto: "original" });
+    } else {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+    }
+  }
+
+  return resultado;
 }
 
 /**
@@ -80,7 +148,7 @@ async function puentearDecretosPendientes(dryRun: boolean): Promise<number> {
 }
 
 export async function normalizar(opts: NormalizarOpts): Promise<void> {
-  const { dryRun, limite, full } = opts;
+  const { dryRun, limite, full, soloVacios } = opts;
 
   const puenteados = await puentearDecretosPendientes(dryRun);
   if (puenteados > 0) {
@@ -90,9 +158,18 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   console.log("━".repeat(64));
   console.log("  Normalización - tabla leyes + leyes_articulos");
   console.log("━".repeat(64));
-  console.log(`  Modo: ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}${full ? " (FULL: reprocesa todo)" : ""}`);
+  console.log(
+    `  Modo: ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}` +
+    `${full ? " (FULL: reprocesa todo)" : ""}${soloVacios ? " (SOLO-VACIOS: solo normas con artículos '(*)')" : ""}`
+  );
 
   // Pendientes: leyes nuevas o cuyo raw cambió después de la última normalización.
+  // --solo-vacios selecciona las normas con al menos un artículo "(*)" pendiente de
+  // rellenar con su texto original, SIN la condición incremental por fechas (esas
+  // normas ya fueron normalizadas, así que su fecha_normalizacion es más nueva que
+  // el raw y el filtro incremental las dejaría afuera). Acota el reproceso a las
+  // afectadas para no re-normalizar todo el corpus en prod (el DELETE+INSERT de
+  // artículos anula sus embeddings).
   const res = await pool.query<FilaPendiente>(
     `
     SELECT p.fuente_id, p.payload, t.html
@@ -100,10 +177,17 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
     LEFT JOIN raw_impo_textos_leyes t
       ON t.fuente_id = p.fuente_id AND t.estado = 'completado'
     LEFT JOIN leyes l ON l.fuente_id = p.fuente_id
+    ${soloVacios ? `
+    WHERE EXISTS (
+      SELECT 1 FROM leyes_articulos a
+      WHERE a.fuente_id = p.fuente_id AND a.texto ~ '^\\s*\\(\\*\\)\\s*$'
+    )
+    ` : `
     WHERE ${full ? "TRUE" : `
       l.fuente_id IS NULL
       OR l.fecha_normalizacion < GREATEST(p.fecha_scraping, COALESCE(t.fecha_scraping, p.fecha_scraping))
       OR (l.acceso <> 'completo' AND t.html IS NOT NULL)
+    `}
     `}
     ORDER BY p.fuente_id
     ${limite ? `LIMIT ${Math.floor(limite)}` : ""}
@@ -114,6 +198,10 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   console.log("━".repeat(64));
 
   let completas = 0, sinAcceso = 0, sinTexto = 0, errores = 0;
+  // Cache de HTML de documentos originales por corrida (path -> html | null),
+  // para no repetir la query cuando varios artículos/normas apuntan al mismo
+  // documento.
+  const cacheHtmlOriginales = new Map<string, string | null>();
 
   for (const fila of res.rows) {
     const numeroLey = parseInt(String(fila.payload.Numero_de_Ley), 10);
@@ -147,6 +235,15 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
       continue;
     }
 
+    // Rellena los artículos "(*)" con su texto original cuando el documento
+    // ya está bajado en raw_impo_textos_originales; self-healing si no.
+    const articulosFinales = await rellenarTextosOriginales(parsed?.articulos ?? [], cacheHtmlOriginales);
+    // texto_completo se rearma desde los artículos ya rellenados (parsearHtmlImpo
+    // lo arma antes de este reemplazo, así que hay que reconstruirlo acá).
+    const textoCompletoFinal = articulosFinales.length
+      ? articulosFinales.map(a => `Artículo ${a.numero}\n${a.texto}`).join("\n\n")
+      : (parsed?.textoCompleto ?? null);
+
     const cliente = await pool.connect();
     try {
       await cliente.query("BEGIN");
@@ -177,7 +274,7 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
           fechaProm,
           parsed?.fechaPublicacion ?? null,
           parsed?.firmantes ?? null,
-          parsed?.textoCompleto ?? null,
+          textoCompletoFinal,
           acceso,
           tipoNorma,
           anioNorma,
@@ -187,11 +284,11 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
       );
 
       await cliente.query("DELETE FROM leyes_articulos WHERE fuente_id = $1", [fila.fuente_id]);
-      for (const art of parsed?.articulos ?? []) {
+      for (const art of articulosFinales) {
         await cliente.query(
-          `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, notas)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [fila.fuente_id, art.ordinal, art.numero, art.texto, art.notas]
+          `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, notas, origen_texto)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [fila.fuente_id, art.ordinal, art.numero, art.texto, art.notas, art.origenTexto]
         );
       }
       await cliente.query("COMMIT");

@@ -145,6 +145,23 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     `raw_impo_decretos` into `decretos`/`decretos_articulos` (reuse the cheerio parser),
     add embeddings + a search endpoint.
 
+9c. **Textos originales from IMPO** (`textos-originales.ts`, `--textos-originales`):
+    articles that were repealed/superseded show up in the "actualizado" HTML (the one
+    `textos.ts` scrapes) as a `<pre>` containing only `(*)` — the real text lives in a
+    separate "original" document, referenced by a `TEXTO ORIGINAL:` note with a link
+    (`a.linkFicha`, e.g. `/bases/leyes-originales/8569-1929/1`). That link is **always**
+    used as-is from the raw HTML — never reconstructed from the number — because there
+    are 7 distinct "originales" bases (`leyes-originales`, `decretos-originales`,
+    `decretos-leyes-originales`, `sentencias-tca-originales`, `leyes-especiales-originales`,
+    `otras-normas-originales`, `resoluciones-originales`). Pending documents are found
+    with a regexp over the already-stored `raw_impo_textos_leyes.html`, scoped to laws
+    with at least one `(*)` article in `leyes_articulos`, deduplicated at the document
+    level (path without the trailing `/N` article segment — many articles of the same
+    law point at the same document). Same pattern as `textos.ts`: `CONCURRENCIA = 3`,
+    per-row `estado` (`completado|error`, self-healing retries), stored raw in
+    `raw_impo_textos_originales` (key: `path`). This stage only **inserts** into that
+    new table — zero impact on client-facing search until normalization consumes it.
+
 10. **Normalization to `leyes` / `leyes_articulos`** (`normalizar.ts`): parses the raw IMPO
     HTML with cheerio into search-ready tables. `leyes` holds one row per law (`numero_ley`,
     `titulo`, `fecha_promulgacion`/`fecha_publicacion`, `firmantes`, `texto_completo`,
@@ -162,6 +179,16 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     can use `websearch_to_tsquery('spanish', ...)` + `ts_rank` + `ts_headline` over
     `leyes_articulos.tsv` (verified working). Semantic/embedding search can be layered
     on later (e.g. pgvector over articles) without schema changes to raw tables.
+    **`(*)` articles** (repealed/superseded, see 9c): if the parser found a `linkOriginal`
+    and its document is already `completado` in `raw_impo_textos_originales`, the `(*)`
+    is replaced by the real text (`extraerArticuloOriginal`) and `leyes_articulos.
+    origen_texto` is set to `'original'` (default `'actualizado'`); `texto_completo` is
+    rebuilt from the filled-in articles. If the document isn't downloaded yet, the `(*)`
+    is left as-is — self-healing, the next `--textos-originales` + `--normalizar` run
+    fills it in. `--solo-vacios` scopes `--normalizar` to laws with at least one `(*)`
+    article still pending, so a production backfill doesn't have to re-normalize (and
+    lose the embeddings of) the full ~42k-law corpus for a ~6k-law fix. See
+    `docs/runbook-textos-originales.md` for the production rollout procedure.
 
 11. **Plain-language summaries + topic tags with Gemini** (`resumenes.ts`, `--resumenes`):
     the raw law text has no human-readable summary for result cards, so we precompute one

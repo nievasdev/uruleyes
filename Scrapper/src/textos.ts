@@ -21,12 +21,10 @@
  */
 
 import { pool } from "./db";
-import { dormir, fetchConTimeout } from "./utils";
+import { dormir, descargarHtml } from "./utils";
 
 export const CONCURRENCIA = 3;
 export const PAUSA_ENTRE_REQUESTS_MS = 500;
-export const MAX_REINTENTOS = 3;
-export const BACKOFF_BASE_MS = 1000;
 
 interface LeyPendiente {
   fuente_id: string;
@@ -53,41 +51,6 @@ async function buscarPendientes(limite?: number): Promise<LeyPendiente[]> {
     limite ? [limite] : []
   );
   return res.rows;
-}
-
-/**
- * Baja el HTML de una página de IMPO respetando el charset que
- * declara el servidor (ISO-8859-1) y decodificando a UTF-8.
- */
-async function descargarHtml(url: string): Promise<string> {
-  let ultimoError: unknown = null;
-
-  for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
-    try {
-      const res = await fetchConTimeout(url, 30_000, "text/html");
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText}`);
-      }
-
-      const buf = await res.arrayBuffer();
-      const contentType = res.headers.get("content-type") ?? "";
-      const charset = /charset=([^;]+)/i.exec(contentType)?.[1].trim() ?? "utf-8";
-
-      try {
-        return new TextDecoder(charset).decode(buf);
-      } catch {
-        return new TextDecoder("utf-8").decode(buf);
-      }
-    } catch (err) {
-      ultimoError = err;
-      if (intento < MAX_REINTENTOS) {
-        const backoff = BACKOFF_BASE_MS * Math.pow(2, intento - 1);
-        await dormir(backoff);
-      }
-    }
-  }
-
-  throw new Error(`Falló después de ${MAX_REINTENTOS} intentos: ${ultimoError}`);
 }
 
 async function guardarTexto(
