@@ -320,6 +320,37 @@ scraper, no other state or process.
   extension is missing), and `--embeddings` backfills vectors.
 - Search endpoints return `400` if `q` is missing/empty; response envelope adds `q` to the
   standard pagination fields.
+- **Search log + relevance feedback + ranking boost**: every `/api/buscar/*` request logs a
+  row to `busquedas_log` (`ip_hash`, `q`, `q_normalizada`, `endpoint`, `modo`, `total`) via a
+  fire-and-forget `INSERT` **after** `res.json()` (never awaited, errors only `console.warn`)
+  — so a slow/failed log write can never affect the response. `ip_hash` is
+  `sha256(ip + FEEDBACK_SALT)`; the raw IP (`req.ip`, or `CF-Connecting-IP` behind the
+  Cloudflare Tunnel — `trust proxy` is set to `1`) is never stored. `q_normalizada` comes
+  from `normalizarParaFeedback()` in `src/busqueda.ts`: the same conceptual tokens the
+  pre-parser feeds to `to_tsquery`, unaccented, deduped, sorted alphabetically and
+  space-joined — order-insensitive ("despido indirecto" == "indirecto despido"), empty
+  for identifier-only queries ("ley 19.889", pure filters).
+  `POST /api/feedback { q, articuloId }` lets a client mark an article as the right answer
+  for a query: validates `q` (non-empty, <=500 chars) and `articuloId` (positive integer
+  that exists in `leyes_articulos`), rejects identifier-only `q` (`normalizarParaFeedback`
+  returns `""` — a 400, feedback doesn't apply to exact-number lookups), rate-limits to one
+  vote per `ip_hash` every 90s (`src/rate-limit.ts`, `crearLimitadorCooldown` — pure,
+  clock-injectable, same pattern as `middleware.ts`'s `crearRateLimitPorIp` but a
+  single-event cooldown instead of a fixed-window counter) → `429` + `Retry-After`.
+  A duplicate `(ip_hash, q_normalizada, articulo_id)` in `feedback_votos`
+  (`ON CONFLICT DO NOTHING`) returns `200 { ok: true, yaVotado: true, votos }` without
+  incrementing; a new vote upserts `feedback_relevancia` (`votos = votos + 1`), embeds
+  `q_normalizada` server-side (never trusts a client-supplied embedding) into
+  `q_embedding` when pgvector is available, and returns `201 { ok: true, votos }`.
+  `/api/buscar/articulos` (never `/api/buscar/leyes`, and never in `modo: 'filtros'`)
+  looks up applicable feedback — exact `q_normalizada` match first, else (if semantic
+  search is operative) cosine similarity of `q_embedding` >= `UMBRAL_SIM_FEEDBACK` (0.92,
+  stricter than `UMBRAL_SIM_SEMANTICA` since there's no exact-match fallback once you're
+  in the semantic branch) — and passes a `promovidos: Map<articuloId, factor>` to
+  `fusionarRRF()` (`src/ranking.ts`), a boost mirror of `penalizados`/`factorPenalizacion`:
+  `factor = 1 + min(0.5, log(1 + votos) * 0.15)`, a logarithmic ceiling so heavily-voted
+  articles can't dominate the ranking outright. If the feedback lookup query fails for any
+  reason, it's caught and warned — the search still returns, just without the boost.
 
 ### Search architecture decisions
 

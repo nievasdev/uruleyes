@@ -164,6 +164,34 @@ CPU, sin LLM generativo ni API externa):
   compila desde el fuente (no está en los repos de Arch):
   `git clone https://github.com/pgvector/pgvector && make && sudo make install`.
 
+## Log de búsquedas + feedback de relevancia (boost)
+
+Espejo, en la dirección contraria, de la penalización por derogación
+(`PENALIZACION_DEROGADA`, `promovidos` en `ranking.ts` es simétrico a
+`penalizados`): en vez de hundir artículos de normas derogadas, sube
+artículos que usuarios reales marcaron como la respuesta correcta para una
+query (`POST /api/feedback`).
+
+- Cada `/api/buscar/*` loguea (fire-and-forget, después de `res.json()`) en
+  `busquedas_log`: nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)`.
+- El feedback se agrega por `(q_normalizada, articulo_id)`, no por usuario
+  (no hay cuentas en este producto) — `normalizarParaFeedback()` en
+  `busqueda.ts` reusa el mismo pre-parser que alimenta el `tsquery`, así que
+  la clave es estable frente a orden de palabras y tildes, y vacía para
+  queries de solo-identificador (no tiene sentido "votar" un lookup exacto
+  por número de ley).
+- Match exacto de `q_normalizada` primero; solo si no hay ninguno y hay
+  pgvector operativo, cae a similitud coseno del embedding de la query
+  (`UMBRAL_SIM_FEEDBACK = 0.92`, más exigente que `UMBRAL_SIM_SEMANTICA`
+  porque acá no hay una rama FTS de respaldo si el embedding se equivoca).
+- Techo logarítmico (`1 + min(0.5, log(1+votos)*0.15)`): un artículo no
+  puede volverse indestructible a fuerza de votos, solo subir hasta 1.5x.
+- Nunca aplica en modo `'filtros'` ni en `/api/buscar/leyes` (por ahora):
+  el boost es sobre la unidad de resultado del buscador de artículos.
+- Rate limit de un voto por IP cada 90s (`rate-limit.ts`, cooldown puro con
+  reloj inyectable) — más simple que el rate limit por ventana fija de
+  `middleware.ts`, porque acá alcanza con "no votes de nuevo tan rápido".
+
 ## Hoja de ruta
 
 1. Seguir engordando `SINONIMOS` con búsquedas reales fallidas.
