@@ -3,7 +3,7 @@
  * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
  */
 import { describe, it, expect, vi } from "vitest";
-import { interpretarQuery, SINONIMOS, type CorrectorTypos } from "../busqueda";
+import { interpretarQuery, normalizarParaFeedback, SINONIMOS, type CorrectorTypos } from "../busqueda";
 
 describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   it("extrae 'ley 19.889' como numeroLey y deja el texto vacío", async () => {
@@ -257,6 +257,33 @@ describe("interpretarQuery — corrección de typos (corrector inyectado)", () =
     await interpretarQuery("casa", corrector); // 'casa' tiene sinónimo → no es candidato
     const candidatos = (corrector as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] ?? [];
     expect(candidatos).not.toContain("casa");
+  });
+});
+
+describe("normalizarParaFeedback", () => {
+  it("mismos conceptos en distinto orden mapean a la misma clave", () => {
+    expect(normalizarParaFeedback("despido indirecto")).toBe(normalizarParaFeedback("indirecto despido"));
+  });
+
+  it("quita tildes", () => {
+    expect(normalizarParaFeedback("jubilación")).toBe(normalizarParaFeedback("jubilacion"));
+  });
+
+  it("deduplica tokens repetidos", () => {
+    expect(normalizarParaFeedback("despido despido")).toBe(normalizarParaFeedback("despido"));
+  });
+
+  it("ignora filtros de identificador y fecha: query solo numérica → clave vacía", () => {
+    expect(normalizarParaFeedback("ley 19.889")).toBe("");
+    expect(normalizarParaFeedback("19889")).toBe("");
+  });
+
+  it("una query con filtro + texto conceptual conserva solo el texto conceptual", () => {
+    expect(normalizarParaFeedback("ley 19.889 despido")).toBe(normalizarParaFeedback("despido"));
+  });
+
+  it("stopwords no dejan clave (queda vacía)", () => {
+    expect(normalizarParaFeedback("de la el")).toBe("");
   });
 });
 

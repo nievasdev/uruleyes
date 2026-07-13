@@ -16,6 +16,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
+import * as crypto from "node:crypto";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { crearApp } from "../server";
@@ -434,4 +435,174 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
   });
+
+  describe("POST /api/feedback + boost de ranking + log de búsquedas", () => {
+  // Dentro de la misma suite/pool que arriba (el afterAll de la suite
+  // exterior cierra el pool): usa la `app` ya montada, no re-siembra.
+  let idArrendatario: number;
+  let idDespido1: number;
+
+  beforeAll(async () => {
+    const r1 = await pool.query<{ id: number }>(
+      `SELECT id FROM leyes_articulos WHERE fuente_id = 'parlamento-ley-19999' AND numero = '1'`,
+    );
+    idArrendatario = r1.rows[0].id;
+    const r2 = await pool.query<{ id: number }>(
+      `SELECT id FROM leyes_articulos WHERE fuente_id = 'parlamento-ley-20000' AND numero = '2'`,
+    );
+    idDespido1 = r2.rows[0].id;
+  });
+
+  it("voto feliz: 201 + votos=1, y otra IP suma a votos=2", async () => {
+    const r1 = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.1.1")
+      .send({ q: "arrendatario", articuloId: idArrendatario });
+    expect(r1.status).toBe(201);
+    expect(r1.body).toEqual({ ok: true, votos: 1 });
+
+    const r2 = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.1.2")
+      .send({ q: "arrendatario", articuloId: idArrendatario });
+    expect(r2.status).toBe(201);
+    expect(r2.body).toEqual({ ok: true, votos: 2 });
+  });
+
+  it("voto duplicado (misma IP + misma query + mismo artículo, ya registrado antes) → 200 yaVotado, no suma", async () => {
+    // El cooldown de 90s por IP hace imposible probar esto con dos requests
+    // HTTP reales en el mismo test (la segunda caería en 429, no en el
+    // camino yaVotado). En cambio, sembramos DIRECTO en feedback_votos el
+    // voto "previo" (misma clave que calcula el servidor: sha256(ip+salt))
+    // y hacemos UN solo request — ejercita el camino ON CONFLICT DO NOTHING
+    // + yaVotado sin pelear con el rate limit.
+    const ip = "10.0.2.1";
+    const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
+    const qNormalizada = "arrendatario";
+
+    await pool.query(
+      `INSERT INTO feedback_relevancia (q_normalizada, articulo_id, votos)
+       VALUES ($1, $2, 3)
+       ON CONFLICT (q_normalizada, articulo_id) DO UPDATE SET votos = 3`,
+      [qNormalizada, idArrendatario],
+    );
+    await pool.query(
+      `INSERT INTO feedback_votos (ip_hash, q_normalizada, articulo_id) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [ipHash, qNormalizada, idArrendatario],
+    );
+
+    const r = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", ip)
+      .send({ q: "arrendatario", articuloId: idArrendatario });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 3 });
+  });
+
+  it("rate limit: segundo voto inmediato de la misma IP (aunque sea otra query) → 429", async () => {
+    const ip = "10.0.3.1";
+    const r1 = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", ip)
+      .send({ q: "arrendatario", articuloId: idArrendatario });
+    expect(r1.status).toBe(201);
+
+    const r2 = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", ip)
+      .send({ q: "despido", articuloId: idDespido1 });
+    expect(r2.status).toBe(429);
+    expect(r2.body.error).toBe("Esperá un momento antes de votar de nuevo");
+  });
+
+  it("validaciones: q vacío → 400", async () => {
+    const r = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.4.1")
+      .send({ q: "", articuloId: idArrendatario });
+    expect(r.status).toBe(400);
+  });
+
+  it("validaciones: articuloId no entero positivo → 400", async () => {
+    const r = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.4.2")
+      .send({ q: "despido", articuloId: -1 });
+    expect(r.status).toBe(400);
+  });
+
+  it("validaciones: artículo inexistente → 404", async () => {
+    const r = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.4.3")
+      .send({ q: "despido", articuloId: 999999 });
+    expect(r.status).toBe(404);
+  });
+
+  it("validaciones: q solo identificador (sin texto conceptual) → 400", async () => {
+    const r = await request(app)
+      .post("/api/feedback")
+      .set("CF-Connecting-IP", "10.0.4.4")
+      .send({ q: "ley 19999", articuloId: idArrendatario });
+    expect(r.status).toBe(400);
+  });
+
+  it("feedback acumulado reordena /api/buscar/articulos: el artículo votado sube", async () => {
+    // Antes del voto: orden por ts_rank normal entre los dos artículos de
+    // "despido" (ordinal 1 vota más términos → probablemente ya arriba).
+    // Votamos fuerte el artículo de ordinal 2 (preavisar) con varias IPs
+    // distintas para el término "despido" y verificamos que sube o iguala
+    // la posición del ordinal 1 en la búsqueda de "despido".
+    const ips = ["10.0.5.10", "10.0.5.11", "10.0.5.12", "10.0.5.13", "10.0.5.14"];
+    for (const ip of ips) {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", ip)
+        .send({ q: "despido", articuloId: idDespido1 });
+      expect([200, 201]).toContain(r.status);
+    }
+
+    // pageSize=50 (irrelevante para el resultado, con solo 3 artículos de
+    // "despido" en el corpus de test) es solo para no pisar la caché de
+    // búsqueda (cacheBusquedaMw cachea por URL completa, y "?q=despido" sin
+    // más ya se pidió en un test anterior con el corpus sin votos).
+    const busqueda = await request(app).get("/api/buscar/articulos?q=despido&pageSize=50");
+    expect(busqueda.status).toBe(200);
+    const ids = busqueda.body.data.map((a: { id: number }) => a.id);
+    const posDespido1 = ids.indexOf(idDespido1);
+    expect(posDespido1).toBeGreaterThanOrEqual(0);
+    // Con el boost, el artículo votado no puede quedar peor que sin boost;
+    // idealmente encabeza el ranking de "despido".
+    expect(posDespido1).toBe(0);
+  });
+
+  it("una búsqueda registra una fila en busquedas_log (fire-and-forget)", async () => {
+    const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+    // pageSize=7 evita la caché de búsqueda (URL nunca pedida antes en esta
+    // suite): un HIT de caché no vuelve a pasar por el handler, así que no
+    // dispararía registrarBusqueda de nuevo.
+    await request(app).get("/api/buscar/leyes?q=despido&pageSize=7");
+
+    // Fire-and-forget: puede tardar un instante en insertarse tras res.json().
+    let despues = antes;
+    for (let i = 0; i < 20 && despues <= antes; i++) {
+      await new Promise(r => setTimeout(r, 25));
+      despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+    }
+    expect(despues).toBeGreaterThan(antes);
+
+    const fila = (
+      await pool.query(
+        `SELECT endpoint, q, q_normalizada, ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`,
+      )
+    ).rows[0];
+    expect(fila.endpoint).toBe("leyes");
+    expect(fila.q).toBe("despido");
+    expect(fila.q_normalizada).toBe("despido");
+    expect(fila.ip_hash).toBeTruthy();
+    expect(fila.ip_hash).not.toContain("."); // nunca la IP cruda
+  });
+});
+
 });
