@@ -14,12 +14,14 @@
 import express from "express";
 import cors from "cors";
 import * as dotenv from "dotenv";
+import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
-import { interpretarQuery, QueryInterpretada, CorrectorTypos } from "./busqueda";
+import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
+import { crearLimitadorCooldown } from "./rate-limit";
 
 dotenv.config();
 
@@ -31,6 +33,18 @@ app.use(
     origin: corsOrigin ? corsOrigin.split(",").map(o => o.trim()) : true,
   })
 );
+
+// Detrás del Cloudflare Tunnel el request llega vía un proxy local: sin esto,
+// req.ip devuelve la IP del proxy (siempre la misma) en vez de la del
+// cliente. `trust proxy = 1` confía en el primer hop (el túnel local) y hace
+// que Express derive req.ip de X-Forwarded-For. Igual criterio que
+// middleware.ts (que además prioriza CF-Connecting-IP, el header que
+// Cloudflare siempre agrega).
+app.set("trust proxy", 1);
+
+// Solo POST /api/feedback manda body JSON; un límite chico evita que un
+// cliente mande payloads gigantes a un endpoint pensado para {q, articuloId}.
+app.use(express.json({ limit: "10kb" }));
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
@@ -121,6 +135,48 @@ function parsePaginacion(query: express.Request["query"]): { page: number; pageS
   const pageSizeRaw = parseInt(String(query.pageSize ?? DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE;
   const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, pageSizeRaw));
   return { page, pageSize };
+}
+
+/**
+ * Salt para el hash de IPs (log de búsquedas + feedback): nunca se guarda la
+ * IP cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
+ * la correlación histórica de IPs) sin tocar código; default razonable para
+ * dev/self-host donde no hay uno configurado.
+ */
+const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "uruleyes";
+
+/** IP real del cliente, priorizando el header de Cloudflare (ver trust proxy arriba). */
+function ipReal(req: express.Request): string {
+  return (req.headers["cf-connecting-ip"] as string | undefined) ?? req.ip ?? "desconocida";
+}
+
+/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda. */
+function hashIp(ip: string): string {
+  return crypto.createHash("sha256").update(`${ip}${FEEDBACK_SALT}`).digest("hex");
+}
+
+/**
+ * Registra una búsqueda en busquedas_log, fire-and-forget: se llama DESPUÉS
+ * de res.json() (nunca antes, nunca con await) para que un fallo o una
+ * lentitud del INSERT jamás afecten la respuesta al cliente. El catch solo
+ * loguea a consola.
+ */
+function registrarBusqueda(
+  req: express.Request,
+  endpoint: "leyes" | "articulos",
+  q: string,
+  modo: string | undefined,
+  total: number | undefined
+): void {
+  const ipHash = hashIp(ipReal(req));
+  const qNormalizada = normalizarParaFeedback(q);
+  pool
+    .query(
+      `INSERT INTO busquedas_log (ip_hash, q, q_normalizada, endpoint, modo, total)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [ipHash, q.slice(0, 500), qNormalizada, endpoint, modo ?? null, total ?? null]
+    )
+    .catch(err => console.warn(`⚠ No se pudo loguear la búsqueda: ${(err as Error).message}`));
 }
 
 app.get("/health", (_req, res) => {
@@ -359,6 +415,21 @@ const PESO_RAMA_SEMANTICA = 0.5;
  * quien pide una norma concreta la quiere aunque esté derogada.
  */
 const PENALIZACION_DEROGADA = 0.5;
+
+/**
+ * Boost por feedback de relevancia (POST /api/feedback → ranking.ts,
+ * promovidos): espejo de PENALIZACION_DEROGADA pero en la dirección
+ * contraria. UMBRAL_SIM_FEEDBACK usa el mismo piso alto (0.92, más
+ * exigente que UMBRAL_SIM_SEMANTICA=0.85) porque acá el fallback es
+ * "match exacto de q_normalizada" — la rama semántica solo entra si no
+ * hubo exacto, y necesita más certeza para no promover un artículo por
+ * una query apenas parecida. Techo logarítmico (FACTOR_BOOST_MAX): un
+ * artículo con muchísimos votos no puede dominar el ranking por completo,
+ * solo subir hasta 1.5x.
+ */
+const UMBRAL_SIM_FEEDBACK = 0.92;
+const FACTOR_BOOST_MAX = 0.5;
+const FACTOR_BOOST_ESCALA = 0.15;
 
 /**
  * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
@@ -636,6 +707,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
     total: resultado.total,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
+  registrarBusqueda(req, "leyes", q, modo, resultado.total);
 });
 
 /**
@@ -777,6 +849,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
       totalCoincidencias: total, // solo filtros: paginación SQL real, total exacto
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     });
+    registrarBusqueda(req, "articulos", q, "filtros", total);
     return;
   }
 
@@ -812,9 +885,18 @@ app.get("/api/buscar/articulos", async (req, res) => {
     return r.rows[0].total;
   }
 
+  // Embedding de la query: se computa una sola vez y se reusa tanto para la
+  // rama semántica como para el boost de feedback (buscarPromovidos), que
+  // solo lo necesita si no hubo match exacto de q_normalizada.
+  let vecConsulta: number[] | null = null;
+  async function obtenerVecConsulta(): Promise<number[]> {
+    if (!vecConsulta) vecConsulta = await embeberConsulta(interp.textoConceptual);
+    return vecConsulta;
+  }
+
   /** Ids candidatos por similitud coseno de embeddings. */
   async function idsSemantica(): Promise<number[]> {
-    const vec = await embeberConsulta(interp.textoConceptual);
+    const vec = await obtenerVecConsulta();
     const params: unknown[] = [vectorALiteral(vec)];
     const where = [
       "a.embedding IS NOT NULL",
@@ -865,12 +947,55 @@ app.get("/api/buscar/articulos", async (req, res) => {
 
   const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
 
+  /**
+   * Boost por feedback de relevancia: primero match EXACTO de q_normalizada
+   * (más confiable); si no hay ninguno y hay embeddings, cae a similitud
+   * coseno >= UMBRAL_SIM_FEEDBACK contra queries pasadas con votos. Nunca
+   * se llama en modo 'filtros' (ya retornó antes). Si la consulta falla
+   * (columna q_embedding ausente por pgvector no disponible, etc.), la
+   * búsqueda sigue sin boost — nunca rompe el resultado principal.
+   */
+  async function buscarPromovidos(qOriginal: string): Promise<Map<number, number>> {
+    const promovidos = new Map<number, number>();
+    const qNormalizada = normalizarParaFeedback(qOriginal);
+    if (!qNormalizada) return promovidos;
+    try {
+      const exacto = await pool.query<{ articulo_id: number; votos: number }>(
+        `SELECT articulo_id, votos FROM feedback_relevancia WHERE q_normalizada = $1`,
+        [qNormalizada]
+      );
+      let filas = exacto.rows;
+      if (filas.length === 0 && usarSemantica) {
+        const vec = await obtenerVecConsulta();
+        const sem = await pool.query<{ articulo_id: number; votos: number }>(
+          `SELECT articulo_id, votos FROM feedback_relevancia
+           WHERE q_embedding IS NOT NULL
+             AND 1 - (q_embedding <=> $1::vector) >= $2
+           ORDER BY q_embedding <=> $1::vector
+           LIMIT 20`,
+          [vectorALiteral(vec), UMBRAL_SIM_FEEDBACK]
+        );
+        filas = sem.rows;
+      }
+      for (const fila of filas) {
+        const factor = 1 + Math.min(FACTOR_BOOST_MAX, Math.log(1 + fila.votos) * FACTOR_BOOST_ESCALA);
+        promovidos.set(fila.articulo_id, Math.max(promovidos.get(fila.articulo_id) ?? 1, factor));
+      }
+    } catch (e) {
+      console.warn(`⚠ Boost de feedback omitido: ${(e as Error).message}`);
+    }
+    return promovidos;
+  }
+
+  const promovidos = await buscarPromovidos(q);
+
   // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
   const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
     k: RRF_K,
     pesoSemantica: PESO_RAMA_SEMANTICA,
     penalizados,
     factorPenalizacion: PENALIZACION_DEROGADA,
+    promovidos,
   });
 
   // `total` = tamaño de la lista fusionada: es navegable de punta a punta
@@ -902,6 +1027,106 @@ app.get("/api/buscar/articulos", async (req, res) => {
     totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   });
+  registrarBusqueda(req, "articulos", q, modo, total);
+});
+
+/**
+ * Cooldown de voto por IP: como mucho un voto cada VENTANA_FEEDBACK_MS,
+ * independientemente de la query o el artículo — evita que un cliente
+ * infle feedback_relevancia en ráfaga. Extraído a rate-limit.ts (puro,
+ * con reloj inyectable) para poder testearlo en unidad sin timers reales.
+ */
+const VENTANA_FEEDBACK_MS = 90_000;
+const limitadorFeedback = crearLimitadorCooldown(VENTANA_FEEDBACK_MS);
+
+/**
+ * POST /api/feedback { q, articuloId }: un lawyer marca que ese artículo es
+ * la respuesta correcta para esa búsqueda. Alimenta feedback_relevancia,
+ * que a su vez boostea el ranking de /api/buscar/articulos (ver
+ * buscarPromovidos arriba). Nunca confía en nada calculado del lado
+ * cliente (ni q_normalizada ni un eventual embedding): todo se recalcula
+ * server-side.
+ */
+app.post("/api/feedback", async (req, res) => {
+  const ipHash = hashIp(ipReal(req));
+
+  const cooldown = limitadorFeedback.intentar(ipHash);
+  if (!cooldown.permitido) {
+    res.set("Retry-After", String(Math.ceil(cooldown.esperaMs / 1000)));
+    res.status(429).json({ error: "Esperá un momento antes de votar de nuevo" });
+    return;
+  }
+
+  const q = typeof req.body?.q === "string" ? req.body.q.trim() : "";
+  const articuloId = Number(req.body?.articuloId);
+
+  if (!q || q.length > 500) {
+    res.status(400).json({ error: "q inválido (no vacío, máximo 500 caracteres)" });
+    return;
+  }
+  if (!Number.isInteger(articuloId) || articuloId <= 0) {
+    res.status(400).json({ error: "articuloId inválido (entero positivo)" });
+    return;
+  }
+
+  const qNormalizada = normalizarParaFeedback(q);
+  if (!qNormalizada) {
+    res.status(400).json({
+      error: "El feedback no aplica a búsquedas por identificador exacto o sin términos conceptuales",
+    });
+    return;
+  }
+
+  const articulo = await pool.query("SELECT 1 FROM leyes_articulos WHERE id = $1", [articuloId]);
+  if (articulo.rows.length === 0) {
+    res.status(404).json({ error: "No existe ese artículo" });
+    return;
+  }
+
+  const votoPrevio = await pool.query(
+    `INSERT INTO feedback_votos (ip_hash, q_normalizada, articulo_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT DO NOTHING
+     RETURNING 1`,
+    [ipHash, qNormalizada, articuloId]
+  );
+  if (votoPrevio.rows.length === 0) {
+    // Ya había votado exactamente esto antes: no suma de nuevo.
+    const previo = await pool.query<{ votos: number }>(
+      `SELECT votos FROM feedback_relevancia WHERE q_normalizada = $1 AND articulo_id = $2`,
+      [qNormalizada, articuloId]
+    );
+    res.status(200).json({ ok: true, yaVotado: true, votos: previo.rows[0]?.votos ?? 0 });
+    return;
+  }
+
+  // Voto nuevo: embedding server-side (nunca confiar en uno del cliente),
+  // solo si pgvector está operativo (degradación limpia si no).
+  let qEmbedding: number[] | null = null;
+  if (await semanticaDisponible()) {
+    try {
+      qEmbedding = await embeberConsulta(qNormalizada);
+    } catch (e) {
+      console.warn(`⚠ No se pudo embeber la query de feedback: ${(e as Error).message}`);
+    }
+  }
+
+  const resultado = await pool.query<{ votos: number }>(
+    qEmbedding
+      ? `INSERT INTO feedback_relevancia (q_normalizada, articulo_id, votos, q_embedding)
+         VALUES ($1, $2, 1, $3::vector)
+         ON CONFLICT (q_normalizada, articulo_id)
+         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now(), q_embedding = $3::vector
+         RETURNING votos`
+      : `INSERT INTO feedback_relevancia (q_normalizada, articulo_id, votos)
+         VALUES ($1, $2, 1)
+         ON CONFLICT (q_normalizada, articulo_id)
+         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now()
+         RETURNING votos`,
+    qEmbedding ? [qNormalizada, articuloId, vectorALiteral(qEmbedding)] : [qNormalizada, articuloId]
+  );
+
+  res.status(201).json({ ok: true, votos: resultado.rows[0].votos });
 });
 
 /**

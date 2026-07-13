@@ -30,6 +30,14 @@ export interface OpcionesRRF {
   penalizados?: Set<number>;
   /** Factor <1 aplicado al score de los ids penalizados (default 1 = no-op). */
   factorPenalizacion?: number;
+  /**
+   * Boost por feedback de relevancia (id → factor >1 que multiplica el score
+   * fusionado): simétrico a `penalizados`/`factorPenalizacion` pero en la
+   * dirección contraria — artículos que usuarios marcaron como relevantes
+   * para queries similares suben en vez de hundirse. Si falta (o el factor
+   * de un id es <= 1), no se promueve nada.
+   */
+  promovidos?: Map<number, number>;
 }
 
 /**
@@ -64,6 +72,14 @@ export function fusionarRRF(
     for (const id of opts.penalizados) {
       const s = score.get(id);
       if (s !== undefined) score.set(id, s * (opts.factorPenalizacion ?? 1));
+    }
+  }
+
+  if (opts.promovidos?.size) {
+    for (const [id, factor] of opts.promovidos) {
+      if (factor <= 1) continue;
+      const s = score.get(id);
+      if (s !== undefined) score.set(id, s * factor);
     }
   }
 

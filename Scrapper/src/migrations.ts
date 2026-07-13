@@ -241,6 +241,49 @@ const SQL_TABLAS = `
       ultima_corrida  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (scraper_nombre, año)
   );
+
+  -- Log de búsquedas (fire-and-forget desde server.ts, ver docs/decisiones-busqueda.md):
+  -- una fila por request a /api/buscar/*, sin bloquear la respuesta al cliente.
+  -- ip_hash: sha256(ip real + FEEDBACK_SALT), NUNCA la IP cruda. q_normalizada
+  -- reusa el mismo pipeline que el boost de feedback (normalizarParaFeedback en
+  -- busqueda.ts) para poder cruzar ambas tablas por esa columna a futuro.
+  CREATE TABLE IF NOT EXISTS busquedas_log (
+      id              BIGSERIAL PRIMARY KEY,
+      ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ip_hash         TEXT NOT NULL,
+      q               TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      endpoint        TEXT NOT NULL,
+      modo            TEXT,
+      total           INT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_busquedas_log_ts ON busquedas_log (ts);
+
+  -- Feedback de relevancia (POST /api/feedback): un lawyer marca "esto es lo
+  -- que buscaba" sobre un artículo puntual. Agregado por (q_normalizada,
+  -- articulo_id) — no por usuario — para que el boost de ranking (ver
+  -- ranking.ts, promovidos) sea inmediato y no dependa de cuentas de usuario
+  -- (no existen en este producto).
+  CREATE TABLE IF NOT EXISTS feedback_relevancia (
+      id              BIGSERIAL PRIMARY KEY,
+      q_normalizada   TEXT NOT NULL,
+      articulo_id     INT NOT NULL REFERENCES leyes_articulos(id) ON DELETE CASCADE,
+      votos           INT NOT NULL DEFAULT 1,
+      primera_vez     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ultima_vez      TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (q_normalizada, articulo_id)
+  );
+
+  -- Un voto por (ip_hash, q_normalizada, articulo_id): evita que la misma IP
+  -- infle el contador de feedback_relevancia votando repetido la misma query.
+  CREATE TABLE IF NOT EXISTS feedback_votos (
+      ip_hash         TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      articulo_id     INT NOT NULL,
+      ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (ip_hash, q_normalizada, articulo_id)
+  );
 `;
 
 /**
@@ -265,6 +308,17 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_leyes_embedding
       ON leyes USING hnsw (embedding vector_cosine_ops);
+
+  -- Embedding de la query que originó cada feedback_relevancia, para el
+  -- boost de ranking cuando la query actual no matchea EXACTO ninguna
+  -- q_normalizada previa (ver /api/feedback en server.ts): similitud coseno
+  -- >= UMBRAL_SIM_FEEDBACK contra queries pasadas con votos. Igual criterio
+  -- de degradación que el resto: si pgvector no está, el boost solo usa
+  -- match exacto de q_normalizada.
+  ALTER TABLE feedback_relevancia ADD COLUMN IF NOT EXISTS q_embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
+      ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
 `;
 
 export async function ejecutarMigraciones(): Promise<void> {
