@@ -238,6 +238,34 @@ describe("interpretarQuery — sinónimos coloquial→jurídico", () => {
     expect(r.tsquery).toBeNull();
     expect(Object.keys(r.sinonimosAplicados)).toHaveLength(0);
   });
+
+  it("expande 'estafaron' con sus sinónimos jurídicos", async () => {
+    const r = await interpretarQuery("me estafaron por internet");
+    expect(r.sinonimosAplicados).toHaveProperty("estafaron");
+    expect(r.sinonimosAplicados.estafaron).toContain("estafa");
+    expect(r.sinonimosAplicados.estafaron).toContain("defraudación");
+    expect(r.tsquery).toContain("defraudación");
+  });
+
+  it("expande 'seña' a 'arras'", async () => {
+    const r = await interpretarQuery("seña");
+    expect(r.sinonimosAplicados).toHaveProperty("seña");
+    expect(r.sinonimosAplicados.seña).toContain("arras");
+    expect(r.tsquery).toContain("arras");
+  });
+
+  it("matchea 'usucapion' sin tilde vía SINONIMOS_SIN_TILDES", async () => {
+    const r = await interpretarQuery("usucapion");
+    expect(r.sinonimosAplicados).toHaveProperty("usucapion");
+    expect(r.sinonimosAplicados.usucapion).toContain("prescripción adquisitiva");
+    expect(r.tsquery).toContain("prescripción");
+  });
+
+  it("expande 'mascotas' (plural) con sus sinónimos", async () => {
+    const r = await interpretarQuery("mascotas");
+    expect(r.sinonimosAplicados).toHaveProperty("mascotas");
+    expect(r.sinonimosAplicados.mascotas).toContain("animal");
+  });
 });
 
 describe("interpretarQuery — corrección de typos (corrector inyectado)", () => {

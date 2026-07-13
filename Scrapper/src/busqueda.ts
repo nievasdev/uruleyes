@@ -55,6 +55,29 @@ export const SINONIMOS: Record<string, string[]> = {
   patrón: ["empleador"],
   empresa: ["sociedad", "empresas"],
   impuesto: ["tributo", "gravamen"],
+
+  // Tanda 2026-07: curada de búsquedas simuladas (abogado + usuario común)
+  porro: ["marihuana", "cannabis"],
+  faso: ["marihuana", "cannabis"],
+  marihuana: ["cannabis"],
+  vapeo: ["cigarrillo electrónico"],
+  vapear: ["cigarrillo electrónico"],
+  mascota: ["animal", "animales de compañía"],
+  mascotas: ["animal", "animales de compañía"],
+  seña: ["arras"],
+  leasing: ["crédito de uso"],
+  amparo: ["acción de amparo"],
+  usucapión: ["prescripción adquisitiva"],
+  paro: ["desempleo"],
+  estafar: ["estafa", "defraudación"],
+  estafaron: ["estafa", "defraudación"],
+  ruido: ["ruidos molestos"],
+  ruidos: ["ruidos molestos"],
+  chapa: ["matrícula", "patente"],
+  usurpación: ["ocupación de inmuebles"],
+  delivery: ["reparto", "repartidores"],
+  echaron: ["despido", "despedir"],
+  despidieron: ["despido"],
 };
 
 export interface QueryInterpretada {
