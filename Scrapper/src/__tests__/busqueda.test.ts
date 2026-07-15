@@ -183,6 +183,50 @@ describe("interpretarQuery — número de decreto (exacto, nunca fuzzy)", () => 
     expect(r.numeroLey).toBe(19889);
     expect(r.numeroDecreto).toBeNull();
   });
+
+  it("acepta 'decreto 324/007' con año recortado al estilo IMPO (3 dígitos → 2000s)", async () => {
+    const r = await interpretarQuery("decreto 324/007");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBe(2007);
+    expect(r.textoConceptual).toBe("");
+  });
+
+  it("acepta 'decreto 324/988' (3 dígitos >= 900 → 1900s)", async () => {
+    const r = await interpretarQuery("decreto 324/988");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBe(1988);
+  });
+
+  it("acepta 'decreto 324-007' (guión con año recortado)", async () => {
+    const r = await interpretarQuery("decreto 324-007");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBe(2007);
+  });
+
+  it("acepta 'decreto 324/07' (2 dígitos <= año actual → 2000s)", async () => {
+    const r = await interpretarQuery("decreto 324/07");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBe(2007);
+  });
+
+  it("acepta 'decreto 324/88' (2 dígitos > año actual → 1900s)", async () => {
+    const r = await interpretarQuery("decreto 324/88");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBe(1988);
+  });
+
+  it("'decreto 324/007' no genera filtro de fechas ni deja el año como texto residual", async () => {
+    const r = await interpretarQuery("decreto 324/007");
+    expect(r.fechaDesde).toBeNull();
+    expect(r.fechaHasta).toBeNull();
+    expect(r.textoConceptual).toBe("");
+  });
+
+  it("'decreto 324 del 07' NO extrae año (la forma textual exige 4 dígitos por ambigua)", async () => {
+    const r = await interpretarQuery("decreto 324 del 07");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBeNull();
+  });
 });
 
 describe("interpretarQuery — rangos de fecha relativos", () => {
