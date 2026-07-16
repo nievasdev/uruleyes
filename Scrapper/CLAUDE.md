@@ -320,6 +320,16 @@ scraper, no other state or process.
   extension is missing), and `--embeddings` backfills vectors.
 - Search endpoints return `400` if `q` is missing/empty; response envelope adds `q` to the
   standard pagination fields.
+- **Search log**: every `/api/buscar/*` request logs a row to `busquedas_log` (`ip_hash`,
+  `q`, `q_normalizada`, `endpoint`, `modo`, `total`) via a fire-and-forget `INSERT`
+  **after** `res.json()` (never awaited, errors only `console.warn`) — so a slow/failed
+  log write can never affect the response. `ip_hash` is `sha256(ip + FEEDBACK_SALT)`;
+  the raw IP (`req.ip`, or `CF-Connecting-IP` behind the Cloudflare Tunnel —
+  `trust proxy` is set to `1`) is never stored. `q_normalizada` comes from
+  `normalizarParaFeedback()` in `src/busqueda.ts`: the same conceptual tokens the
+  pre-parser feeds to `to_tsquery`, unaccented, deduped, sorted alphabetically and
+  space-joined — order-insensitive ("despido indirecto" == "indirecto despido"), empty
+  for identifier-only queries ("ley 19.889", pure filters).
 
 ### Search architecture decisions
 
