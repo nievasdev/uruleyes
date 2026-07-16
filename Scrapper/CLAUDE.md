@@ -330,6 +330,26 @@ scraper, no other state or process.
   pre-parser feeds to `to_tsquery`, unaccented, deduped, sorted alphabetically and
   space-joined — order-insensitive ("despido indirecto" == "indirecto despido"), empty
   for identifier-only queries ("ley 19.889", pure filters).
+- **Admin endpoints** (`src/admin.ts`, mounted at `/api/admin`): read-only panel-interno
+  access to `busquedas_log`, never public. Auth: header `X-Admin-Key` compared against
+  `process.env.ADMIN_KEY` with `crypto.timingSafeEqual` (constant-time; buffers of
+  different length short-circuit to `401` without calling it, since `timingSafeEqual`
+  throws on length mismatch); with no `ADMIN_KEY` set in the environment, both endpoints
+  are **always** `401` (`{ error: "No autorizado" }`, no further detail) — off by default.
+  Rate-limited with `crearRateLimitPorIp` (60 req/min), never cached (internal data, always
+  fresh) and never logged to `busquedas_log` itself (not a user search).
+  - `GET /api/admin/busquedas?texto=&desde=&hasta=&endpoint=&modo=&sinResultados=&ipHash=&page=&pageSize=`
+    — paginated raw rows, `ts DESC, id DESC`. `texto` does `ILIKE '%…%'` over `q` OR
+    `q_normalizada` (`%`/`_` escaped); `desde`/`hasta` filter `ts` (ISO or `YYYY-MM-DD`,
+    `400` if unparseable); `endpoint` must be `leyes`|`articulos` (`400` otherwise);
+    `sinResultados=1` filters `total = 0`; pagination defaults to 50/page, capped at 200
+    (its own `parsePaginacionAdmin`, separate from the public `parsePaginacion`'s 20/100).
+  - `GET /api/admin/busquedas/agregados?desde=&hasta=` — summary metrics over the same
+    date filters: `total`, `usuariosUnicos` (`count(DISTINCT ip_hash)`), `sinResultados`,
+    `pctSinResultados` (1-decimal round, `0` if `total` is `0`), `topQueries` (top 10 by
+    count grouped by `q_normalizada`, excluding `q_normalizada = ''`, each
+    `{ qNormalizada, veces, usuarios }`) and `topSinResultados` (same shape, scoped to
+    `total = 0` rows).
 
 ### Search architecture decisions
 
