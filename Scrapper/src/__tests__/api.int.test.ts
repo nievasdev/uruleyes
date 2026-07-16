@@ -14,6 +14,7 @@
  */
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import request from "supertest";
+import crypto from "node:crypto";
 import type { Express } from "express";
 import type { Pool } from "pg";
 import { pool } from "../db";
@@ -461,6 +462,98 @@ suite("API de integración (/api/*)", () => {
       expect(fila.q_normalizada).toBe("despido");
       expect(fila.ip_hash).toBeTruthy();
       expect(fila.ip_hash).not.toContain("."); // nunca la IP cruda
+    });
+
+    it("el ip_hash distingue usuarios y es estable por IP (CF-Connecting-IP)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // pageSize únicos (21/22/23) para no pisar la caché de búsqueda entre sí
+      // ni con los demás tests del archivo (cacheBusquedaMw cachea por URL
+      // completa, y un HIT no vuelve a pasar por registrarBusqueda).
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=21").set("CF-Connecting-IP", "203.0.113.10");
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=22").set("CF-Connecting-IP", "203.0.113.10");
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=23").set("CF-Connecting-IP", "203.0.113.20");
+
+      // Fire-and-forget: esperamos a que las 3 filas nuevas se hayan insertado.
+      let despues = antes;
+      for (let i = 0; i < 40 && despues < antes + 3; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThanOrEqual(antes + 3);
+
+      // Las últimas 3 filas, en el orden en que se insertaron (id ASC).
+      const filas = (
+        await pool.query(
+          `SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 3`,
+        )
+      ).rows.reverse();
+      const [hashA1, hashA2, hashB] = filas.map((f: { ip_hash: string }) => f.ip_hash);
+
+      expect(hashA1).toBe(hashA2); // misma IP → mismo hash
+      expect(hashA1).not.toBe(hashB); // distinta IP → distinto hash
+
+      // FEEDBACK_SALT no está seteado en el entorno de test (con-pg-efimero.sh
+      // no lo exporta), así que el server usa el default "uruleyes" (ver
+      // FEEDBACK_SALT en server.ts). Si eso cambia, este assert hay que
+      // actualizarlo o setear la misma env var acá.
+      const hashEsperado = crypto.createHash("sha256").update("203.0.113.10" + "uruleyes").digest("hex");
+      expect(hashA1).toBe(hashEsperado);
+    });
+
+    it("sin CF-Connecting-IP, req.ip deriva de X-Forwarded-For (trust proxy)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // Sin header de Cloudflare: ipReal() cae a req.ip, que con
+      // `app.set("trust proxy", 1)` toma el primer hop de X-Forwarded-For
+      // (supertest conecta desde loopback, que cuenta como ese hop confiable).
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=24").set("X-Forwarded-For", "198.51.100.7");
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(`SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`)
+      ).rows[0];
+      // Este test protege la línea `app.set("trust proxy", 1)` de server.ts:
+      // si alguien la borra, req.ip vuelve a ser la IP del socket (loopback)
+      // en vez de derivar de X-Forwarded-For, y este assert falla.
+      const hashEsperado = crypto.createHash("sha256").update("198.51.100.7" + "uruleyes").digest("hex");
+      expect(fila.ip_hash).toBe(hashEsperado);
+    });
+
+    it("documenta la confianza en los headers: un cliente directo puede falsificar su IP", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // Simula un cliente que llega DIRECTO al origen (sin pasar por
+      // Cloudflare) y setea CF-Connecting-IP por su cuenta, mintiendo su IP.
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=25").set("CF-Connecting-IP", "192.0.2.99");
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(`SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`)
+      ).rows[0];
+      // Esto NO es un bug a arreglar en código: el server confía en
+      // CF-Connecting-IP por diseño, porque en producción el origen solo es
+      // alcanzable a través del Cloudflare Tunnel, que sobreescribe ese header
+      // con la IP real del cliente antes de que la request llegue acá (un
+      // cliente que hablara directo con el origen no podría inyectarlo). La
+      // defensa contra el spoofing es de red (el origen nunca queda expuesto
+      // directamente, solo detrás del túnel), no de aplicación — este test
+      // deja esa suposición explícita en vez de fingir que el server valida
+      // el header, para que quien lo lea sepa que confiar en él es a propósito.
+      const hashEsperado = crypto.createHash("sha256").update("192.0.2.99" + "uruleyes").digest("hex");
+      expect(fila.ip_hash).toBe(hashEsperado);
     });
   });
 });
