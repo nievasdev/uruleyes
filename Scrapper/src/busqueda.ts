@@ -335,6 +335,27 @@ function comillasTsquery(termino: string): string {
 }
 
 /**
+ * Normaliza una query a una clave estable para el log de búsquedas (y el
+ * futuro feedback de relevancia — ver docs/decisiones-busqueda.md): los
+ * tokens conceptuales del pre-parser (mismos que alimentan el tsquery —
+ * sin identificadores exactos ni filtros de fecha), sin tildes, ORDENADOS
+ * alfabéticamente y unidos por espacio. Ordenar hace que "despido
+ * indirecto" y "indirecto despido" mapeen a la misma clave — la relevancia
+ * es sobre el conjunto de conceptos, no el orden de las palabras. Devuelve
+ * "" si no quedan tokens conceptuales (query solo de filtros/identificador).
+ */
+export function normalizarParaFeedback(q: string): string {
+  const conNumero = extraerNumeroLey(q);
+  const conArticulo = extraerNumeroArticulo(conNumero.resto);
+  const conDecreto = extraerNumeroDecreto(conArticulo.resto);
+  const conConstitucion = extraerConstitucion(conDecreto.resto);
+  const conFechas = extraerFechas(conConstitucion.resto);
+  const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
+  const tokens = tokenizar(textoConceptual).map(quitarTildes);
+  return [...new Set(tokens)].sort().join(" ");
+}
+
+/**
  * Interpreta la query completa del usuario. Punto de entrada del módulo.
  *
  * Cascada por token (ver docs/decisiones-busqueda.md): sinónimo →

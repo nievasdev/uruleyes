@@ -241,6 +241,24 @@ const SQL_TABLAS = `
       ultima_corrida  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (scraper_nombre, año)
   );
+
+  -- Log de búsquedas (fire-and-forget desde server.ts, ver docs/decisiones-busqueda.md):
+  -- una fila por request a /api/buscar/*, sin bloquear la respuesta al cliente.
+  -- ip_hash: sha256(ip real + FEEDBACK_SALT), NUNCA la IP cruda. q_normalizada
+  -- es la clave estable de la query (normalizarParaFeedback en busqueda.ts) para
+  -- poder agrupar búsquedas equivalentes y cruzar con feedback futuro.
+  CREATE TABLE IF NOT EXISTS busquedas_log (
+      id              BIGSERIAL PRIMARY KEY,
+      ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ip_hash         TEXT NOT NULL,
+      q               TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      endpoint        TEXT NOT NULL,
+      modo            TEXT,
+      total           INT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_busquedas_log_ts ON busquedas_log (ts);
 `;
 
 /**

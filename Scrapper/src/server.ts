@@ -14,9 +14,10 @@
 import express from "express";
 import cors from "cors";
 import * as dotenv from "dotenv";
+import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
-import { interpretarQuery, QueryInterpretada, CorrectorTypos } from "./busqueda";
+import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
@@ -31,6 +32,14 @@ app.use(
     origin: corsOrigin ? corsOrigin.split(",").map(o => o.trim()) : true,
   })
 );
+
+// Detrás del Cloudflare Tunnel el request llega vía un proxy local: sin esto,
+// req.ip devuelve la IP del proxy (siempre la misma) en vez de la del
+// cliente. `trust proxy = 1` confía en el primer hop (el túnel local) y hace
+// que Express derive req.ip de X-Forwarded-For. Igual criterio que
+// middleware.ts (que además prioriza CF-Connecting-IP, el header que
+// Cloudflare siempre agrega).
+app.set("trust proxy", 1);
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
@@ -121,6 +130,48 @@ function parsePaginacion(query: express.Request["query"]): { page: number; pageS
   const pageSizeRaw = parseInt(String(query.pageSize ?? DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE;
   const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, pageSizeRaw));
   return { page, pageSize };
+}
+
+/**
+ * Salt para el hash de IPs del log de búsquedas: nunca se guarda la IP
+ * cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
+ * la correlación histórica de IPs) sin tocar código; default razonable para
+ * dev/self-host donde no hay uno configurado.
+ */
+const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "uruleyes";
+
+/** IP real del cliente, priorizando el header de Cloudflare (ver trust proxy arriba). */
+function ipReal(req: express.Request): string {
+  return (req.headers["cf-connecting-ip"] as string | undefined) ?? req.ip ?? "desconocida";
+}
+
+/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda. */
+function hashIp(ip: string): string {
+  return crypto.createHash("sha256").update(`${ip}${FEEDBACK_SALT}`).digest("hex");
+}
+
+/**
+ * Registra una búsqueda en busquedas_log, fire-and-forget: se llama DESPUÉS
+ * de res.json() (nunca antes, nunca con await) para que un fallo o una
+ * lentitud del INSERT jamás afecten la respuesta al cliente. El catch solo
+ * loguea a consola.
+ */
+function registrarBusqueda(
+  req: express.Request,
+  endpoint: "leyes" | "articulos",
+  q: string,
+  modo: string | undefined,
+  total: number | undefined
+): void {
+  const ipHash = hashIp(ipReal(req));
+  const qNormalizada = normalizarParaFeedback(q);
+  pool
+    .query(
+      `INSERT INTO busquedas_log (ip_hash, q, q_normalizada, endpoint, modo, total)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [ipHash, q.slice(0, 500), qNormalizada, endpoint, modo ?? null, total ?? null]
+    )
+    .catch(err => console.warn(`⚠ No se pudo loguear la búsqueda: ${(err as Error).message}`));
 }
 
 app.get("/health", (_req, res) => {
@@ -636,6 +687,7 @@ app.get("/api/buscar/leyes", async (req, res) => {
     total: resultado.total,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
+  registrarBusqueda(req, "leyes", q, modo, resultado.total);
 });
 
 /**
@@ -777,6 +829,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
       totalCoincidencias: total, // solo filtros: paginación SQL real, total exacto
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     });
+    registrarBusqueda(req, "articulos", q, "filtros", total);
     return;
   }
 
@@ -902,6 +955,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   });
+  registrarBusqueda(req, "articulos", q, modo, total);
 });
 
 /**

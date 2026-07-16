@@ -164,6 +164,20 @@ CPU, sin LLM generativo ni API externa):
   compila desde el fuente (no está en los repos de Arch):
   `git clone https://github.com/pgvector/pgvector && make && sudo make install`.
 
+## Log de búsquedas
+
+Cada request a `/api/buscar/*` deja una fila en `busquedas_log` — la materia
+prima para engordar `SINONIMOS` con búsquedas reales fallidas (punto 1 de la
+hoja de ruta) y, a futuro, para feedback de relevancia:
+
+- Fire-and-forget, después de `res.json()`: un INSERT lento o fallido jamás
+  afecta la respuesta al cliente (el catch solo hace `console.warn`).
+- Nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)` (salt rotable por env).
+- `q_normalizada` (`normalizarParaFeedback()` en `busqueda.ts`) reusa el mismo
+  pre-parser que alimenta el `tsquery`, así que la clave es estable frente a
+  orden de palabras y tildes, y vacía para queries de solo-identificador —
+  permite agrupar búsquedas conceptualmente equivalentes.
+
 ## Hoja de ruta
 
 1. Seguir engordando `SINONIMOS` con búsquedas reales fallidas.

@@ -434,4 +434,33 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
   });
+
+  describe("log de búsquedas (busquedas_log)", () => {
+    it("una búsqueda registra una fila en busquedas_log (fire-and-forget)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      // pageSize=7 evita la caché de búsqueda (URL nunca pedida antes en esta
+      // suite): un HIT de caché no vuelve a pasar por el handler, así que no
+      // dispararía registrarBusqueda de nuevo.
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=7");
+
+      // Fire-and-forget: puede tardar un instante en insertarse tras res.json().
+      let despues = antes;
+      for (let i = 0; i < 20 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(
+          `SELECT endpoint, q, q_normalizada, ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`,
+        )
+      ).rows[0];
+      expect(fila.endpoint).toBe("leyes");
+      expect(fila.q).toBe("despido");
+      expect(fila.q_normalizada).toBe("despido");
+      expect(fila.ip_hash).toBeTruthy();
+      expect(fila.ip_hash).not.toContain("."); // nunca la IP cruda
+    });
+  });
 });
