@@ -233,6 +233,161 @@ suite("API de integración (/api/*)", () => {
     expect(hit).toBeDefined();
   });
 
+  describe("frase exacta entre comillas y cascada 'sin comillas'", () => {
+    it("GET /api/buscar/leyes?q=\"frase exacta que existe\" → modo=and, frase_exacta=true", async () => {
+      // La frase existe literal y adyacente en el texto_completo de la ley 20000.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido trabajador\" (orden invertido, no adyacente así) → cae a sin_comillas", async () => {
+      // "despido trabajador" en ese orden no aparece literal (el texto dice
+      // "trabajador despedido" y "por despido"), pero ambas palabras existen
+      // en el corpus: la frase exacta debe fallar y el fallback sin comillas
+      // (AND por palabras sueltas) debe traer resultados.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/articulos?q=\"trabajador despedido tiene derecho\" → modo=and, frase_exacta=true", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+    });
+
+    it("GET /api/buscar/articulos?q=\"despido trabajador\" (no existe así) → cae a sin_comillas", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido trabajador\" ley 20000 → el fallback preserva el filtro numero_ley", async () => {
+      // La frase entre comillas no aparece literal (mismo caso que arriba),
+      // pero acá además hay un identificador de ley explícito en la query
+      // ("ley 20000" — un número suelto sin la palabra "ley" NO alcanza:
+      // extraerNumeroLey() en busqueda.ts solo lo toma como filtro cuando la
+      // query ENTERA es puramente numérica o cuando aparece pegado a "ley",
+      // ver comentario ahí). Tras el fallback sin comillas, `interp`/`plan`
+      // deben venir de la reinterpretación completa de la query original
+      // (con el "ley 20000" incluido) — no solo del texto conceptual — así
+      // que el filtro de numero_ley sigue vigente y sigue acotando a esa ley.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido trabajador" ley 20000'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.filtros.numero_ley).toBe(20000);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"frase que no existe\" despido (frase + término suelto) → retry OR gana antes de la cascada sin_comillas", async () => {
+      // Empíricamente (ver comentario): acá "frase que no existe" cuenta
+      // como UN solo término para reescribirComoOr (una frase entre
+      // comillas es indivisible), así que junto con "despido" hay 2
+      // términos → sí se arma el textoOr ('"frase que no existe" or
+      // despido'). Esa vía OR matchea por "despido" ANTES de llegar a
+      // evaluar la cascada "sin comillas" (que solo se dispara si el propio
+      // AND+OR con comillas quedó vacío) — entonces gana modo='or', no
+      // 'sin_comillas'. frase_exacta queda en `true` porque ese campo solo
+      // se apaga en la rama 'sin_comillas' (ver Fix A/B): es una limitación
+      // conocida y no forma parte de los bugs pedidos para este fix (que
+      // son específicamente sobre el fallback "sin comillas", no sobre el
+      // retry OR general). Se deja documentado acá en vez de "arreglado".
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"frase que no existe" despido'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("or");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"de la\" (puras stopwords) → 200, modo NO pasa a sin_comillas", async () => {
+      // "de la" son dos stopwords: la reinterpretación sin comillas se
+      // queda sin texto conceptual ni filtros (plan.texto/sinComillas dan
+      // null) → el fallback revierte interp/plan al original (Fix B: el
+      // revert ahora también conserva `modo`, que antes de este fix quedaba
+      // mintiendo 'sin_comillas' aunque nunca se haya reejecutado la
+      // búsqueda con ese plan).
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"de la"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("sin_comillas");
+      expect(r.body.modo).toBe("and");
+      expect(r.body.total).toBe(0);
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido (comilla sin cerrar) → 200, sin crash", async () => {
+      // Empíricamente: websearch_to_tsquery('spanish_unaccent', '"despido')
+      // NO trata la comilla desbalanceada como frase — Postgres directamente
+      // ignora la comilla suelta y busca el término "despido" como AND
+      // normal. Como matchea, el AND inicial ya trae resultados (total > 0)
+      // y ni siquiera se dispara el fallback "sin comillas". `frase_exacta`
+      // queda en `true` porque `interp.textoConceptual` todavía contiene el
+      // carácter `"` (la detección de fraseExacta es sintáctica, no valida
+      // que la comilla esté balanceada) — no es el bug que este fix ataca
+      // (ese es específicamente sobre `ftsVacio` vs `total`, ver Fix A), así
+      // que se deja documentado, no "corregido".
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("and");
+    });
+
+    it("GET /api/buscar/articulos?q=\"despido trabajador\" ley 20000 → el fallback preserva el filtro numero_ley", async () => {
+      // Ver comentario equivalente en /api/buscar/leyes sobre por qué la
+      // query lleva "ley 20000" y no un número suelto.
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"despido trabajador" ley 20000'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.filtros.numero_ley).toBe(20000);
+      const hit = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/articulos?q=\"de la\" (puras stopwords) → 200, modo NO pasa a sin_comillas", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"de la"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("sin_comillas");
+      expect(r.body.modo).toBe("and");
+      expect(r.body.total).toBe(0);
+      // Fix A: total === 0 acá también implica ftsVacio === true (no hay
+      // semántica en esta suite), así que frase_exacta debe quedar en false.
+      expect(r.body.frase_exacta).toBe(false);
+    });
+  });
+
   it("GET /api/buscar/articulos?q=despido → FTS puro (sin embeddings), origen fts", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=despido");
     expect(r.status).toBe(200);
