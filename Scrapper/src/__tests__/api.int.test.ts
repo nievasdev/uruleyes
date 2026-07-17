@@ -233,6 +233,57 @@ suite("API de integración (/api/*)", () => {
     expect(hit).toBeDefined();
   });
 
+  describe("frase exacta entre comillas y cascada 'sin comillas'", () => {
+    it("GET /api/buscar/leyes?q=\"frase exacta que existe\" → modo=and, frase_exacta=true", async () => {
+      // La frase existe literal y adyacente en el texto_completo de la ley 20000.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido trabajador\" (orden invertido, no adyacente así) → cae a sin_comillas", async () => {
+      // "despido trabajador" en ese orden no aparece literal (el texto dice
+      // "trabajador despedido" y "por despido"), pero ambas palabras existen
+      // en el corpus: la frase exacta debe fallar y el fallback sin comillas
+      // (AND por palabras sueltas) debe traer resultados.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/articulos?q=\"trabajador despedido tiene derecho\" → modo=and, frase_exacta=true", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+    });
+
+    it("GET /api/buscar/articulos?q=\"despido trabajador\" (no existe así) → cae a sin_comillas", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+    });
+  });
+
   it("GET /api/buscar/articulos?q=despido → FTS puro (sin embeddings), origen fts", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=despido");
     expect(r.status).toBe(200);

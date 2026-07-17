@@ -13,5 +13,13 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 60_000,
     fileParallelism: false,
+    // Todos los tests de este archivo pegan desde la misma IP (loopback) al
+    // mismo rate limit por IP de /api/buscar (MAX_BUSQUEDAS_POR_MINUTO,
+    // default 30/min en server.ts) — con la suite completa de búsquedas más
+    // los tests de la cascada "sin comillas", se supera ese tope y algún
+    // test tarde en el archivo recibe 429 en vez de 200. Se sube acá (no
+    // afecta producción, solo el proceso de test) para que la suite entera
+    // corra dentro del mismo minuto sin pisar el límite real.
+    env: { MAX_BUSQUEDAS_POR_MINUTO: "300" },
   },
 });
