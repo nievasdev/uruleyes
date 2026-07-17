@@ -556,4 +556,177 @@ suite("API de integración (/api/*)", () => {
       expect(fila.ip_hash).toBe(hashEsperado);
     });
   });
+
+  describe("admin: /api/admin/busquedas* (panel interno)", () => {
+    const ADMIN_KEY = "clave-test-admin-9f8e7d";
+    // Rango de fechas 2024-01-0X, ajeno al `now()` que usan las demás filas de
+    // busquedas_log de este archivo (insertadas por fire-and-forget con ts
+    // DEFAULT): sirve como aislamiento natural para /agregados, que no tiene
+    // filtro de texto.
+    const MARCA = "zzz-admin-test-marca";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(`DELETE FROM busquedas_log WHERE q LIKE $1`, [`${MARCA}%`]);
+      const filas: Array<[string, string, string, string, string, number, string]> = [
+        // ts,                     q,                          q_normalizada,         endpoint,     modo,      total, ip_hash
+        ["2024-01-01T10:00:00Z", `${MARCA} despido`, "despido", "leyes", "and", 5, "hash-aaa"],
+        ["2024-01-02T10:00:00Z", `${MARCA} arrendamiento`, "arrendamiento", "articulos", "and", 0, "hash-bbb"],
+        ["2024-01-03T10:00:00Z", `${MARCA} sin resultado`, "", "leyes", "filtros", 0, "hash-aaa"],
+        ["2024-01-04T10:00:00Z", `${MARCA} despido indirecto`, "despido indirecto", "leyes", "and", 3, "hash-ccc"],
+        ["2024-01-05T10:00:00Z", `${MARCA} arrendamiento`, "arrendamiento", "articulos", "or", 2, "hash-bbb"],
+      ];
+      for (const [ts, q, qNorm, endpoint, modo, total, ipHash] of filas) {
+        await pool.query(
+          `INSERT INTO busquedas_log (ts, q, q_normalizada, endpoint, modo, total, ip_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [ts, q, qNorm, endpoint, modo, total, ipHash],
+        );
+      }
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM busquedas_log WHERE q LIKE $1`, [`${MARCA}%`]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("GET /api/admin/busquedas sin header X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas");
+      expect(r.status).toBe(401);
+      expect(r.body).toEqual({ error: "No autorizado" });
+    });
+
+    it("GET /api/admin/busquedas con clave errónea → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas").set("X-Admin-Key", "clave-incorrecta");
+      expect(r.status).toBe(401);
+    });
+
+    it("sin ADMIN_KEY seteada en el entorno → 401 siempre (endpoints apagados)", async () => {
+      const previo = process.env.ADMIN_KEY;
+      delete process.env.ADMIN_KEY;
+      try {
+        const r = await request(app).get("/api/admin/busquedas").set("X-Admin-Key", ADMIN_KEY);
+        expect(r.status).toBe(401);
+      } finally {
+        process.env.ADMIN_KEY = previo;
+      }
+    });
+
+    it("con clave correcta → 200, orden ts DESC, id DESC", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?texto=" + encodeURIComponent(MARCA))
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(5);
+      const tss = r.body.data.map((f: { ts: string }) => f.ts);
+      const ordenado = [...tss].sort().reverse();
+      expect(tss).toEqual(ordenado);
+    });
+
+    it("filtro texto: ILIKE sobre q o q_normalizada", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?texto=" + encodeURIComponent("arrendamiento"))
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+    });
+
+    it("filtro desde/hasta", async () => {
+      const r = await request(app)
+        .get(
+          `/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&desde=2024-01-03&hasta=2024-01-04T23:59:59Z`,
+        )
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+    });
+
+    it("sinResultados=1 → solo filas con total=0", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&sinResultados=1`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+      expect(r.body.data.every((f: { total: number }) => f.total === 0)).toBe(true);
+    });
+
+    it("filtro ipHash exacto", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&ipHash=hash-bbb`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+      expect(r.body.data.every((f: { ip_hash: string }) => f.ip_hash === "hash-bbb")).toBe(true);
+    });
+
+    it("paginación: pageSize=2 → totalPages correcto (default 50/tope 200)", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&pageSize=2`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.pageSize).toBe(2);
+      expect(r.body.data).toHaveLength(2);
+      expect(r.body.totalPages).toBe(3); // ceil(5/2)
+    });
+
+    it("endpoint inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?endpoint=otracosa")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("desde inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?desde=no-es-una-fecha")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("GET /api/admin/busquedas/agregados sin clave → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas/agregados");
+      expect(r.status).toBe(401);
+    });
+
+    it("GET /api/admin/busquedas/agregados: totales, pctSinResultados, topQueries y topSinResultados", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=2024-01-01&hasta=2024-01-06")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(5);
+      expect(r.body.usuariosUnicos).toBe(3); // hash-aaa, hash-bbb, hash-ccc
+      expect(r.body.sinResultados).toBe(2); // arrendamiento(total=0) + sin resultado(total=0)
+      expect(r.body.pctSinResultados).toBe(40); // 2/5 * 100
+
+      // topQueries: excluye q_normalizada='' (la fila "sin resultado").
+      const claves = r.body.topQueries.map((t: { qNormalizada: string }) => t.qNormalizada);
+      expect(claves).not.toContain("");
+      const arrend = r.body.topQueries.find((t: { qNormalizada: string }) => t.qNormalizada === "arrendamiento");
+      expect(arrend).toEqual({ qNormalizada: "arrendamiento", veces: 2, usuarios: 1 });
+
+      // topSinResultados: solo filas con total=0 y q_normalizada no vacía →
+      // únicamente "arrendamiento" (la fila "sin resultado" queda afuera por
+      // tener q_normalizada='').
+      expect(r.body.topSinResultados).toHaveLength(1);
+      expect(r.body.topSinResultados[0]).toEqual({ qNormalizada: "arrendamiento", veces: 1, usuarios: 1 });
+    });
+
+    it("GET /api/admin/busquedas/agregados con desde inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=fecha-invalida")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("GET /api/admin/busquedas/agregados sin filas en rango → pctSinResultados=0", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=1999-01-01&hasta=1999-01-02")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(0);
+      expect(r.body.pctSinResultados).toBe(0);
+      expect(r.body.topQueries).toEqual([]);
+      expect(r.body.topSinResultados).toEqual([]);
+    });
+  });
 });

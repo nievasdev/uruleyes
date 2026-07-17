@@ -1,0 +1,245 @@
+/**
+ * admin.ts
+ * ──────────────────────────────────────────────────────────
+ * Endpoints de administración interna (panel interno, NO públicos):
+ * lectura paginada y agregados de busquedas_log. Viven en un módulo
+ * aparte de server.ts (que ya es grande) y se montan con
+ * `app.use("/api/admin", routerAdmin)`.
+ *
+ * Auth: header X-Admin-Key comparado contra process.env.ADMIN_KEY con
+ * crypto.timingSafeEqual (comparación en tiempo constante). Sin
+ * ADMIN_KEY seteado en el entorno, estos endpoints quedan APAGADOS por
+ * defecto: siempre 401, sin distinguir el motivo. No cachean (son
+ * datos internos, siempre frescos — a diferencia de cacheBusquedaMw o
+ * la caché de ley, que son para tráfico público) ni registran nada en
+ * busquedas_log (no son búsquedas de usuarios finales); sí llevan el
+ * mismo rate limit por IP que /api/buscar.
+ * ──────────────────────────────────────────────────────────
+ */
+import express from "express";
+import * as crypto from "node:crypto";
+import { pool } from "./db";
+import { crearRateLimitPorIp } from "./middleware";
+
+export const routerAdmin = express.Router();
+
+/**
+ * Compara X-Admin-Key contra ADMIN_KEY. process.env.ADMIN_KEY se lee EN CADA
+ * REQUEST (no una vez al importar el módulo) para que la env var pueda
+ * setearse/borrarse en tests sin depender del orden de carga de crearApp().
+ * timingSafeEqual exige buffers del MISMO largo — si difieren, 401 directo
+ * sin llamarla (si no, tira una excepción).
+ */
+function authAdmin(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  const claveEsperada = process.env.ADMIN_KEY;
+  if (!claveEsperada) {
+    res.status(401).json({ error: "No autorizado" });
+    return;
+  }
+  const claveRecibida = String(req.header("X-Admin-Key") ?? "");
+  const bufEsperado = Buffer.from(claveEsperada);
+  const bufRecibido = Buffer.from(claveRecibida);
+  if (bufEsperado.length !== bufRecibido.length || !crypto.timingSafeEqual(bufEsperado, bufRecibido)) {
+    res.status(401).json({ error: "No autorizado" });
+    return;
+  }
+  next();
+}
+
+routerAdmin.use(authAdmin);
+routerAdmin.use(crearRateLimitPorIp(60, 60_000));
+
+const PAGE_SIZE_DEFAULT = 50;
+const PAGE_SIZE_MAX = 200;
+
+/**
+ * Paginación propia de /api/admin: mismo patrón que parsePaginacion de
+ * server.ts, pero con default 50 y tope 200 (en vez de 20/100) — se
+ * mantiene separada para no tocar los defaults de las rutas públicas.
+ */
+function parsePaginacionAdmin(query: express.Request["query"]): { page: number; pageSize: number } {
+  const page = Math.max(1, parseInt(String(query.page ?? "1"), 10) || 1);
+  const pageSizeRaw = parseInt(String(query.pageSize ?? PAGE_SIZE_DEFAULT), 10) || PAGE_SIZE_DEFAULT;
+  const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, pageSizeRaw));
+  return { page, pageSize };
+}
+
+/** Escapa los comodines de LIKE/ILIKE (% y _) en input de usuario, con \ como escape. */
+function escaparLike(s: string): string {
+  return s.replace(/[\\%_]/g, c => "\\" + c);
+}
+
+/** true si `raw` parsea como fecha (ISO 8601 u YYYY-MM-DD). */
+function fechaValida(raw: string): boolean {
+  return !Number.isNaN(Date.parse(raw));
+}
+
+const ENDPOINTS_VALIDOS = ["leyes", "articulos"] as const;
+
+/**
+ * Arma el WHERE + params compartido por ambos endpoints a partir de los
+ * query params de filtro. `conFiltrosDeListado` habilita texto/endpoint/
+ * modo/sinResultados/ipHash (solo /busquedas; /busquedas/agregados solo
+ * usa desde/hasta). Devuelve null (y ya respondió 400) si algún filtro
+ * es inválido.
+ */
+function construirFiltros(
+  req: express.Request,
+  res: express.Response,
+  conFiltrosDeListado: boolean
+): { where: string[]; params: unknown[] } | null {
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (conFiltrosDeListado && req.query.texto !== undefined) {
+    const texto = String(req.query.texto);
+    params.push(`%${escaparLike(texto)}%`);
+    where.push(`(q ILIKE $${params.length} OR q_normalizada ILIKE $${params.length})`);
+  }
+
+  if (req.query.desde !== undefined) {
+    const desde = String(req.query.desde);
+    if (!fechaValida(desde)) {
+      res.status(400).json({ error: "Parámetro desde inválido (usar ISO 8601 o YYYY-MM-DD)" });
+      return null;
+    }
+    params.push(desde);
+    where.push(`ts >= $${params.length}::timestamptz`);
+  }
+
+  if (req.query.hasta !== undefined) {
+    const hasta = String(req.query.hasta);
+    if (!fechaValida(hasta)) {
+      res.status(400).json({ error: "Parámetro hasta inválido (usar ISO 8601 o YYYY-MM-DD)" });
+      return null;
+    }
+    params.push(hasta);
+    where.push(`ts <= $${params.length}::timestamptz`);
+  }
+
+  if (conFiltrosDeListado && req.query.endpoint !== undefined) {
+    const endpoint = String(req.query.endpoint);
+    if (!ENDPOINTS_VALIDOS.includes(endpoint as (typeof ENDPOINTS_VALIDOS)[number])) {
+      res.status(400).json({ error: `Parámetro endpoint inválido (usar: ${ENDPOINTS_VALIDOS.join("|")})` });
+      return null;
+    }
+    params.push(endpoint);
+    where.push(`endpoint = $${params.length}`);
+  }
+
+  if (conFiltrosDeListado && req.query.modo !== undefined) {
+    params.push(String(req.query.modo));
+    where.push(`modo = $${params.length}`);
+  }
+
+  if (conFiltrosDeListado && req.query.sinResultados === "1") {
+    where.push(`total = 0`);
+  }
+
+  if (conFiltrosDeListado && req.query.ipHash !== undefined) {
+    params.push(String(req.query.ipHash));
+    where.push(`ip_hash = $${params.length}`);
+  }
+
+  return { where, params };
+}
+
+/**
+ * GET /api/admin/busquedas — lectura paginada de busquedas_log, más
+ * reciente primero (ts DESC, id DESC). Todos los filtros son opcionales
+ * y combinables.
+ */
+routerAdmin.get("/busquedas", async (req, res) => {
+  const filtros = construirFiltros(req, res, true);
+  if (!filtros) return;
+  const { where, params } = filtros;
+  const { page, pageSize } = parsePaginacionAdmin(req.query);
+  const offset = (page - 1) * pageSize;
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT id, ts, q, q_normalizada, endpoint, modo, total, ip_hash
+       FROM busquedas_log
+       ${whereSql}
+       ORDER BY ts DESC, id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM busquedas_log ${whereSql}`, params),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * GET /api/admin/busquedas/agregados — métricas resumidas de
+ * busquedas_log en un rango de fechas: totales, usuarios únicos, tasa
+ * de "sin resultados" y los términos más buscados (en general y entre
+ * los que no encontraron nada).
+ */
+routerAdmin.get("/busquedas/agregados", async (req, res) => {
+  const filtros = construirFiltros(req, res, false);
+  if (!filtros) return;
+  const { where, params } = filtros;
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  // Mismo WHERE de fechas + total = 0, para topSinResultados.
+  const whereSinResultadosSql = whereSql ? `${whereSql} AND total = 0` : "WHERE total = 0";
+
+  const [totalesRes, topQueriesRes, topSinResultadosRes] = await Promise.all([
+    pool.query(
+      `SELECT count(*)::int AS total,
+              count(DISTINCT ip_hash)::int AS usuarios_unicos,
+              count(*) FILTER (WHERE total = 0)::int AS sin_resultados
+       FROM busquedas_log ${whereSql}`,
+      params
+    ),
+    pool.query(
+      `SELECT q_normalizada, count(*)::int AS veces, count(DISTINCT ip_hash)::int AS usuarios
+       FROM busquedas_log
+       ${whereSql ? `${whereSql} AND q_normalizada <> ''` : `WHERE q_normalizada <> ''`}
+       GROUP BY q_normalizada
+       ORDER BY veces DESC
+       LIMIT 10`,
+      params
+    ),
+    pool.query(
+      `SELECT q_normalizada, count(*)::int AS veces, count(DISTINCT ip_hash)::int AS usuarios
+       FROM busquedas_log
+       ${whereSinResultadosSql} AND q_normalizada <> ''
+       GROUP BY q_normalizada
+       ORDER BY veces DESC
+       LIMIT 10`,
+      params
+    ),
+  ]);
+
+  const fila = totalesRes.rows[0] as { total: number; usuarios_unicos: number; sin_resultados: number };
+  const pct = fila.total === 0 ? 0 : (fila.sin_resultados / fila.total) * 100;
+  const pctSinResultados = Math.round(pct * 10) / 10;
+
+  res.json({
+    total: fila.total,
+    usuariosUnicos: fila.usuarios_unicos,
+    sinResultados: fila.sin_resultados,
+    pctSinResultados,
+    topQueries: topQueriesRes.rows.map(r => ({
+      qNormalizada: r.q_normalizada as string,
+      veces: r.veces as number,
+      usuarios: r.usuarios as number,
+    })),
+    topSinResultados: topSinResultadosRes.rows.map(r => ({
+      qNormalizada: r.q_normalizada as string,
+      veces: r.veces as number,
+      usuarios: r.usuarios as number,
+    })),
+  });
+});

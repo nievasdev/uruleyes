@@ -21,6 +21,7 @@ import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeed
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
+import { routerAdmin } from "./admin";
 
 dotenv.config();
 
@@ -177,6 +178,13 @@ function registrarBusqueda(
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
 });
+
+/**
+ * Endpoints de administración interna (panel interno, no públicos):
+ * lectura + agregados de busquedas_log, protegidos por X-Admin-Key
+ * (ver src/admin.ts). Módulo aparte porque este archivo ya es grande.
+ */
+app.use("/api/admin", routerAdmin);
 
 /**
  * Lista paginada de raw_parlamento_leyes_promulgadas, ordenada
