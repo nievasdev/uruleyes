@@ -350,6 +350,16 @@ scraper, no other state or process.
     count grouped by `q_normalizada`, excluding `q_normalizada = ''`, each
     `{ qNormalizada, veces, usuarios }`) and `topSinResultados` (same shape, scoped to
     `total = 0` rows).
+- **Client secret** (`crearVerificadorSecretCliente` in `src/middleware.ts`, mounted right
+  after `app.set("trust proxy", 1)`, before the rate limiters and search cache): header
+  `X-Client-Secret` checked against `process.env.CLIENT_SECRET` (same constant-time
+  `crypto.timingSafeEqual` pattern as admin auth). This is a **deterrent**, not real auth —
+  the value ships in the frontend SPA bundle and is trivially extractable via devtools; it
+  just raises the bar against casual/scripted direct hits on the public API. **Off by
+  default**: with no `CLIENT_SECRET` set, the middleware no-ops and the API stays as open as
+  today — so backend/frontend deploy order never matters. Exceptions (pass without the
+  header): `/health` and `/api/admin/*` (the internal panel uses its own `X-Admin-Key`).
+  Must match `VITE_API_CLIENT_SECRET` on the frontend's Vercel project.
 
 ### Search architecture decisions
 

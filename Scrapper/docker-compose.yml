@@ -31,6 +31,7 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       CORS_ORIGIN: ${CORS_ORIGIN}
       EMBED_WORKERS: ${EMBED_WORKERS}
+      CLIENT_SECRET: ${CLIENT_SECRET:-}
     # En Linux, "host.docker.internal" no existe por defecto (es una
     # convención de Docker Desktop en Mac/Windows); esto la habilita
     # para llegar al Postgres del host.

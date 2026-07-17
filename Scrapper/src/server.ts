@@ -20,7 +20,7 @@ import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
-import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { routerAdmin } from "./admin";
 
 dotenv.config();
@@ -41,6 +41,13 @@ app.use(
 // middleware.ts (que además prioriza CF-Connecting-IP, el header que
 // Cloudflare siempre agrega).
 app.set("trust proxy", 1);
+
+// Secret de cliente (deterrente, no auth de usuarios — ver comentario en
+// middleware.ts): va ANTES de los rate limiters y el caché de búsqueda, así
+// un request sin secret no consume cupo de in-flight ni llena ninguna caché.
+// Se lee process.env.CLIENT_SECRET acá (no una vez al importar el módulo)
+// por consistencia con el resto del archivo; off por defecto sin la env var.
+app.use(crearVerificadorSecretCliente(process.env.CLIENT_SECRET));
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
