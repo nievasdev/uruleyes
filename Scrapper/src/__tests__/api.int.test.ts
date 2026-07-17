@@ -12,7 +12,7 @@
  * (haySemantica() = false) y se ejercita el camino FTS + RRF + paginación real
  * sin cargar el modelo ni la red.
  */
-import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { describe, it, beforeAll, afterAll, expect, vi } from "vitest";
 import request from "supertest";
 import crypto from "node:crypto";
 import type { Express } from "express";
@@ -728,5 +728,69 @@ suite("API de integración (/api/*)", () => {
       expect(r.body.topQueries).toEqual([]);
       expect(r.body.topSinResultados).toEqual([]);
     });
+  });
+});
+
+/**
+ * Secret de cliente con CLIENT_SECRET seteada: a diferencia de ADMIN_KEY (que
+ * admin.ts relee de process.env en cada request), server.ts arma el
+ * middleware UNA sola vez al importar el módulo
+ * (`crearVerificadorSecretCliente(process.env.CLIENT_SECRET)` a nivel de
+ * módulo, mismo patrón que el resto de server.ts). Para probarlo con la env
+ * var seteada hace falta `vi.resetModules()` + reimport dinámico, así el
+ * middleware se arma de nuevo leyendo el CLIENT_SECRET ya presente. Corre en
+ * su propia suite (app fresca), separada de la de arriba (que se queda con
+ * el comportamiento off-by-default de siempre).
+ */
+suite("API de integración — CLIENT_SECRET seteada", () => {
+  const CLIENT_SECRET = "secreto-cliente-test-3c2b1a";
+  let app: Express;
+  let dbFresca: Pool;
+
+  beforeAll(async () => {
+    const previo = process.env.CLIENT_SECRET;
+    process.env.CLIENT_SECRET = CLIENT_SECRET;
+    vi.resetModules();
+    const dbMod = await import("../db.js");
+    dbFresca = dbMod.pool;
+    // La suite de arriba ya corrió migraciones + seed sobre la misma DB
+    // (TEST_DATABASE_URL) — alcanza con reimportar server.ts fresco para que
+    // arme el middleware con el CLIENT_SECRET ya seteado.
+    const serverMod = await import("../server.js");
+    app = serverMod.crearApp();
+    process.env.CLIENT_SECRET = previo; // no filtrar al resto de la suite del archivo
+  });
+
+  afterAll(async () => {
+    await dbFresca.end();
+  });
+
+  it("GET /health responde 200 sin header (excepción)", async () => {
+    const r = await request(app).get("/health");
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true });
+  });
+
+  it("GET /api/admin/busquedas sin X-Client-Secret responde 401 de ADMIN (no del secret de cliente)", async () => {
+    // Excepción del secret de cliente: /api/admin/* pasa sin X-Client-Secret.
+    // Sin X-Admin-Key, el 401 lo da authAdmin (ADMIN_KEY no está seteada en
+    // esta suite), mismo mensaje escueto — solo confirmamos que no hace falta
+    // el secret de cliente para llegar hasta ahí.
+    const r = await request(app).get("/api/admin/busquedas");
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ error: "No autorizado" });
+  });
+
+  it("GET /api/leyes sin X-Client-Secret → 401", async () => {
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ error: "No autorizado" });
+    expect(r.headers["cache-control"]).toBe("no-store");
+  });
+
+  it("GET /api/leyes con X-Client-Secret correcto → 200", async () => {
+    const r = await request(app).get("/api/leyes").set("X-Client-Secret", CLIENT_SECRET);
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.data)).toBe(true);
   });
 });

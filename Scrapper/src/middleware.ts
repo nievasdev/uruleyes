@@ -5,14 +5,16 @@
  * datos (no importa ./db), para poder testearlo en unidad sin levantar
  * el pool de Postgres. Lo consume server.ts.
  *
- *  - crearLimitador:      back-pressure por cupo de requests en vuelo.
- *  - crearRateLimitPorIp: tope de requests por IP en una ventana de tiempo.
- *  - cacheBusquedaMw:     caché de respuestas de búsqueda + coalescing
- *                         (single-flight) de requests idénticas concurrentes.
+ *  - crearLimitador:              back-pressure por cupo de requests en vuelo.
+ *  - crearRateLimitPorIp:         tope de requests por IP en una ventana de tiempo.
+ *  - cacheBusquedaMw:             caché de respuestas de búsqueda + coalescing
+ *                                 (single-flight) de requests idénticas concurrentes.
+ *  - crearVerificadorSecretCliente: header compartido con el frontend, ver más abajo.
  * ──────────────────────────────────────────────────────────
  */
 
 import type { Request, Response, NextFunction } from "express";
+import * as crypto from "node:crypto";
 
 /**
  * Back-pressure: limita los requests en vuelo de las rutas pesadas
@@ -149,4 +151,54 @@ export function cacheBusquedaMw(req: Request, res: Response, next: NextFunction)
     if (busquedaEnVuelo.get(clave) === p) { busquedaEnVuelo.delete(clave); rechazar(new Error("cerrado")); }
   });
   next();
+}
+
+/**
+ * "Secret de cliente": header (`X-Client-Secret`) que el frontend (la SPA de
+ * uruleyes-frontend, en Vercel) manda en CADA request y acá se compara contra
+ * `CLIENT_SECRET`. NO es autenticación de usuarios ni seguridad dura — es un
+ * DETERRENTE: el secret viaja embebido en el bundle de una Single Page App,
+ * así que cualquiera con devtools puede extraerlo e imitar el header. Lo que
+ * sí corta es el uso trivial/automatizado de la API pública por fuera del
+ * frontend (scraping casual, bots pegándole directo al endpoint). No
+ * reemplaza el rate limiting ni el resto de las defensas — es una capa más.
+ *
+ * Off por defecto: sin `CLIENT_SECRET` seteada (o vacía tras trim), el
+ * middleware es un no-op (deja pasar todo), igual que hoy sin esta feature.
+ * Así el orden de deploy backend/frontend no importa — el backend puede salir
+ * primero sin romper el frontend viejo (que todavía no manda el header), y
+ * recién cuando el frontend en Vercel también tenga el secret configurado
+ * (`VITE_API_CLIENT_SECRET`) se activa la verificación en el backend.
+ *
+ * Excepciones (pasan sin chequear el header):
+ *  - `OPTIONS`: preflight de CORS. El paquete `cors` ya lo responde antes de
+ *    llegar acá, pero se guarda la excepción igual por las dudas.
+ *  - `/health`: healthcheck de Docker/monitoreo, no lo llama el frontend.
+ *  - `/api/admin/*`: panel interno, usa su propia auth (`X-Admin-Key`, ver
+ *    admin.ts) — no tiene sentido pedirle el secret de la SPA pública.
+ *
+ * Mismo patrón de comparación en tiempo constante que `authAdmin` en
+ * admin.ts: `crypto.timingSafeEqual` exige buffers del MISMO largo (si no,
+ * tira una excepción), así que un largo distinto es 401 directo sin llamarla.
+ */
+export function crearVerificadorSecretCliente(secret: string | undefined) {
+  const claveEsperada = secret?.trim();
+  if (!claveEsperada) {
+    return (_req: Request, _res: Response, next: NextFunction) => next();
+  }
+  const bufEsperado = Buffer.from(claveEsperada);
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === "OPTIONS" || req.path === "/health" || req.path.startsWith("/api/admin")) {
+      next();
+      return;
+    }
+    const claveRecibida = String(req.header("X-Client-Secret") ?? "");
+    const bufRecibido = Buffer.from(claveRecibida);
+    if (bufEsperado.length !== bufRecibido.length || !crypto.timingSafeEqual(bufEsperado, bufRecibido)) {
+      res.set("Cache-Control", "no-store"); // que ningún CDN cachee el 401
+      res.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    next();
+  };
 }

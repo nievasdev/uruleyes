@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import express from "express";
 import request from "supertest";
-import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "../middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "../middleware";
 
 /** Promesa con resolver expuesto (para abrir/cerrar handlers a voluntad). */
 function diferida<T = void>() {
@@ -138,5 +138,79 @@ describe("cacheBusquedaMw (caché + coalescing)", () => {
     const b = await request(app).get(url);
     expect(b.status).toBe(400);
     expect(b.headers["x-cache"]).not.toBe("HIT"); // un 400 no se sirve de caché
+  });
+});
+
+describe("crearVerificadorSecretCliente (deterrente, no auth de usuarios)", () => {
+  function appCon(secret: string | undefined) {
+    const app = express();
+    app.use(crearVerificadorSecretCliente(secret));
+    app.get("/health", (_req, res) => res.json({ ok: true }));
+    app.get("/api/leyes", (_req, res) => res.json({ ok: true }));
+    app.get("/api/admin/busquedas", (_req, res) => res.json({ ok: true }));
+    app.options("/api/leyes", (_req, res) => res.status(204).end());
+    return app;
+  }
+
+  it("sin secret configurado (undefined) deja pasar todo, sin header", async () => {
+    const app = appCon(undefined);
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(200);
+  });
+
+  it("sin secret configurado (string vacío) deja pasar todo, sin header", async () => {
+    const app = appCon("");
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(200);
+  });
+
+  it("con secret: header correcto pasa", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/api/leyes").set("X-Client-Secret", "el-secreto");
+    expect(r.status).toBe(200);
+  });
+
+  it("con secret: header incorrecto → 401", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/api/leyes").set("X-Client-Secret", "otro-valor");
+    expect(r.status).toBe(401);
+  });
+
+  it("con secret: header ausente → 401", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(401);
+  });
+
+  it("con secret: header de largo distinto → 401 sin excepción (timingSafeEqual)", async () => {
+    const app = appCon("el-secreto-largo");
+    const r = await request(app).get("/api/leyes").set("X-Client-Secret", "corto");
+    expect(r.status).toBe(401);
+  });
+
+  it("/health pasa sin header aunque haya secret configurado", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/health");
+    expect(r.status).toBe(200);
+  });
+
+  it("/api/admin/* pasa sin header aunque haya secret configurado", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/api/admin/busquedas");
+    expect(r.status).toBe(200);
+  });
+
+  it("OPTIONS pasa sin header aunque haya secret configurado", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).options("/api/leyes");
+    expect(r.status).toBe(204);
+  });
+
+  it("el 401 lleva Cache-Control: no-store y body { error: 'No autorizado' }", async () => {
+    const app = appCon("el-secreto");
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(401);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(r.body).toEqual({ error: "No autorizado" });
   });
 });
