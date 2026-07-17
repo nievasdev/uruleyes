@@ -715,9 +715,12 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const planComillas = plan;
     interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
     plan = planificarTsquery(interp);
-    modo = "sin_comillas";
     const sinComillas = await ejecutar(plan.texto);
     if (sinComillas !== null) {
+      // Recién acá confirmamos que la reinterpretación sin comillas produjo
+      // una búsqueda ejecutable — si no, el else de abajo revierte todo
+      // (interp, plan Y modo) y nunca llegamos a este punto.
+      modo = "sin_comillas";
       textoUsado = plan.texto;
       resultado = sinComillas;
       if (resultado.total === 0 && plan.textoOr) {
@@ -764,11 +767,15 @@ app.get("/api/buscar/leyes", async (req, res) => {
  * que la UI muestre "N coincidencias · mostrando las M más relevantes").
  *
  * Cascada "sin comillas" (mismo criterio que /api/buscar/leyes): si la
- * query trae una frase entre comillas y toda la cascada FTS+semántica da 0
- * resultados navegables, se reinterpreta la query sin las comillas
- * (sinónimos y typos vuelven a jugar) y se repite la cascada completa con
- * ese plan nuevo — `modo` pasa a `'sin_comillas'` y `frase_exacta` a
- * `false`, aunque el reintento también termine en 0.
+ * query trae una frase entre comillas y la rama FTS (AND y OR) no matcheó
+ * nada por texto (`ftsVacio`, no `total === 0` — con semántica activa el
+ * total fusionado puede ser > 0 por candidatos puramente semánticos aunque
+ * la frase literal no aparezca en ningún resultado), se reinterpreta la
+ * query sin las comillas (sinónimos y typos vuelven a jugar) y se repite la
+ * cascada completa con ese plan nuevo — `modo` pasa a `'sin_comillas'` y
+ * `frase_exacta` a `false`, aunque el reintento también termine en 0.
+ * `frase_exacta` tampoco es `true` cuando la rama FTS quedó vacía y lo
+ * mostrado son puros candidatos semánticos, aun sin pasar por la cascada.
  */
 app.get("/api/buscar/articulos", async (req, res) => {
   const q = parseQ(req, res);
@@ -986,6 +993,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     total: number;
     totalCoincidencias: number;
     filas: unknown[];
+    ftsVacio: boolean;
   }> {
     const textoInicial = plan.texto as string;
     let modo: "and" | "or" = "and";
@@ -998,6 +1006,11 @@ app.get("/api/buscar/articulos", async (req, res) => {
         textoUsado = plan.textoOr;
       }
     }
+    // `total === 0` no alcanza para decidir si la rama FTS matcheó algo: con
+    // semántica activa, candidatos puramente semánticos pueden dejar `total`
+    // > 0 aunque la frase entre comillas no matcheara nada por texto. La
+    // cascada "sin comillas" de abajo necesita esta señal específica.
+    const ftsVacio = ftsIds.length === 0;
 
     const semIds = usarSemantica ? await idsSemantica() : [];
     const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
@@ -1029,28 +1042,44 @@ app.get("/api/buscar/articulos", async (req, res) => {
       origen: origen.get(f.id) ?? "fts",
     }));
 
-    return { modo, textoUsado, total, totalCoincidencias, filas };
+    return { modo, textoUsado, total, totalCoincidencias, filas, ftsVacio };
   }
 
   let resultado = await computarResultados();
   let modo: "and" | "or" | "sin_comillas" = resultado.modo;
 
   // Fallback "sin comillas": misma cascada que en /api/buscar/leyes — si la
-  // frase exacta entre comillas no trajo nada (ni en AND ni en el OR de
-  // arriba), reinterpretamos la query sin las comillas (sinónimos y typos
-  // vuelven a jugar) y repetimos toda la cascada FTS+semántica+RRF con el
-  // plan nuevo. `idsSemantica` lee `interp.textoConceptual` por closure, así
-  // que ya usa el texto sin comillas tras la reasignación.
-  if (resultado.total === 0 && fraseExacta) {
+  // frase exacta entre comillas no matcheó nada por FTS (ni en AND ni en el
+  // OR de arriba), reinterpretamos la query sin las comillas (sinónimos y
+  // typos vuelven a jugar) y repetimos toda la cascada FTS+semántica+RRF con
+  // el plan nuevo. Se dispara por `ftsVacio`, no por `total === 0`: con
+  // semántica activa puede haber candidatos puramente semánticos que dejen
+  // `total` > 0 sin que la frase entre comillas haya matcheado texto real.
+  // `idsSemantica` lee `interp.textoConceptual` por closure, así que ya usa
+  // el texto sin comillas tras la reasignación.
+  if (fraseExacta && resultado.ftsVacio) {
+    const interpComillas = interp;
+    const planComillas = plan;
     interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
     plan = planificarTsquery(interp);
-    modo = "sin_comillas";
-    resultado = plan.texto
-      ? await computarResultados()
-      : { modo: "and", textoUsado: "", total: 0, totalCoincidencias: 0, filas: [] };
+    if (plan.texto) {
+      modo = "sin_comillas";
+      resultado = await computarResultados();
+    } else {
+      // Sin comillas no quedó texto ni filtros (frase de puras stopwords):
+      // volvemos al plan original, igual criterio que /api/buscar/leyes —
+      // `modo` conserva el valor de la vía con comillas (no se reasigna).
+      interp = interpComillas;
+      plan = planComillas;
+    }
   }
 
-  const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
+  // Nunca reportamos frase_exacta=true si los resultados no provienen de la
+  // vía FTS con comillas: ni cuando la cascada pasó a 'sin_comillas', ni
+  // cuando la rama FTS quedó vacía y lo que se ve son puros candidatos
+  // semánticos (el bug original: total>0 por semántica, pero la frase
+  // literal no aparece en ningún resultado).
+  const fraseExactaFinal = fraseExacta && modo !== "sin_comillas" && !resultado.ftsVacio;
 
   res.json({
     ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
