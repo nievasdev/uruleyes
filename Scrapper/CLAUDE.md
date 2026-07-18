@@ -320,45 +320,62 @@ scraper, no other state or process.
   extension is missing), and `--embeddings` backfills vectors.
 - Search endpoints return `400` if `q` is missing/empty; response envelope adds `q` to the
   standard pagination fields.
-- **Search log + relevance feedback + ranking boost**: every `/api/buscar/*` request logs a
-  row to `busquedas_log` (`ip_hash`, `q`, `q_normalizada`, `endpoint`, `modo`, `total`) via a
-  fire-and-forget `INSERT` **after** `res.json()` (never awaited, errors only `console.warn`)
-  — so a slow/failed log write can never affect the response. `ip_hash` is
+- **Search log + MODERATED relevance feedback + ranking boost**: every `/api/buscar/*`
+  request logs a row to `busquedas_log` (`ip_hash`, `q`, `q_normalizada`, `endpoint`, `modo`,
+  `total`) via a fire-and-forget `INSERT` **after** `res.json()` (never awaited, errors only
+  `console.warn`) — so a slow/failed log write can never affect the response. `ip_hash` is
   `sha256(ip + FEEDBACK_SALT)`; the raw IP (`req.ip`, or `CF-Connecting-IP` behind the
   Cloudflare Tunnel — `trust proxy` is set to `1`) is never stored. `q_normalizada` comes
   from `normalizarParaFeedback()` in `src/busqueda.ts`: the same conceptual tokens the
   pre-parser feeds to `to_tsquery`, unaccented, deduped, sorted alphabetically and
   space-joined — order-insensitive ("despido indirecto" == "indirecto despido"), empty
   for identifier-only queries ("ley 19.889", pure filters).
-  `POST /api/feedback { q, articuloId }` lets a client mark an article as the right answer
-  for a query: validates `q` (non-empty, <=500 chars) and `articuloId` (positive integer
-  that exists in `leyes_articulos`), rejects identifier-only `q` (`normalizarParaFeedback`
-  returns `""` — a 400, feedback doesn't apply to exact-number lookups), rate-limits to one
-  vote per `ip_hash` every 90s (`src/rate-limit.ts`, `crearLimitadorCooldown` — pure,
-  clock-injectable, same pattern as `middleware.ts`'s `crearRateLimitPorIp` but a
-  single-event cooldown instead of a fixed-window counter) → `429` + `Retry-After`.
-  A duplicate `(ip_hash, q_normalizada, articulo_id)` in `feedback_votos`
-  (`ON CONFLICT DO NOTHING`) returns `200 { ok: true, yaVotado: true, votos }` without
-  incrementing; a new vote upserts `feedback_relevancia` (`votos = votos + 1`), embeds
-  `q_normalizada` server-side (never trusts a client-supplied embedding) into
-  `q_embedding` when pgvector is available, and returns `201 { ok: true, votos }`.
-  `/api/buscar/articulos` (never `/api/buscar/leyes`, and never in `modo: 'filtros'`)
-  looks up applicable feedback — exact `q_normalizada` match first, else (if semantic
-  search is operative) cosine similarity of `q_embedding` >= `UMBRAL_SIM_FEEDBACK` (0.92,
-  stricter than `UMBRAL_SIM_SEMANTICA` since there's no exact-match fallback once you're
-  in the semantic branch) — and passes a `promovidos: Map<articuloId, factor>` to
-  `fusionarRRF()` (`src/ranking.ts`), a boost mirror of `penalizados`/`factorPenalizacion`:
-  `factor = 1 + min(0.5, log(1 + votos) * 0.15)`, a logarithmic ceiling so heavily-voted
-  articles can't dominate the ranking outright. If the feedback lookup query fails for any
-  reason, it's caught and warned — the search still returns, just without the boost.
+  `POST /api/feedback { q, fuenteId, articuloId? }` lets a client PROPOSE that a norm
+  (`fuenteId`; `articuloId` optional, future per-article granularity) is the right answer
+  for a query — the vote only creates/grows a **pending** proposal in `feedback_relevancia`,
+  it never boosts ranking by itself (see moderation rationale in
+  `docs/decisiones-busqueda.md`): validates `q` (non-empty, <=500 chars), `fuenteId`
+  (non-empty, must exist in `leyes` — `404` otherwise), and `articuloId` if present (positive
+  integer that exists in `leyes_articulos` **and** belongs to that `fuenteId` — `400`
+  otherwise, not `404`); rejects identifier-only `q` (`normalizarParaFeedback` returns `""`
+  — a `400`, feedback doesn't apply to exact-number lookups), rate-limits to one vote per
+  `ip_hash` every 90s (`src/rate-limit.ts`, `crearLimitadorCooldown` — pure, clock-injectable,
+  same pattern as `middleware.ts`'s `crearRateLimitPorIp` but a single-event cooldown instead
+  of a fixed-window counter) → `429` + `Retry-After`. A duplicate `(ip_hash, q_normalizada,
+  fuente_id)` in `feedback_votos` (`ON CONFLICT DO NOTHING`) returns
+  `200 { ok: true, yaVotado: true, votos }` without incrementing; a new vote upserts
+  `feedback_relevancia` (key `(q_normalizada, fuente_id, COALESCE(articulo_id, 0))`,
+  `votos = votos + 1`, `estado` untouched — a rejected proposal that gets more votes stays
+  rejected; an approved one stays approved and its boost factor keeps growing), embeds
+  `q_normalizada` server-side (never trusts a client-supplied embedding) into `q_embedding`
+  when pgvector is available, and returns `201 { ok: true, votos }` (never exposes `estado`).
+  `buscarFactoresAprobados()` (`src/server.ts`) computes a `Map<fuenteId, factor>` from
+  **APPROVED** proposals only (`estado = 'aprobada'`, set by an admin — see below) whose
+  `q_normalizada` matches — exact match first, else (if semantic search is operative) cosine
+  similarity of `q_embedding` >= `UMBRAL_SIM_FEEDBACK` (0.92, stricter than
+  `UMBRAL_SIM_SEMANTICA` since there's no exact-match fallback once you're in the semantic
+  branch); `factor = 1 + min(0.5, log(1 + votos) * 0.15)`, a logarithmic ceiling so a
+  heavily-voted norm can't dominate the ranking outright. Shared by both search endpoints,
+  each mapping `fuenteId` to its own result unit: `/api/buscar/articulos` maps it to a
+  `Map<articuloId, factor>` scoped ONLY to the already-candidate ids (FTS ∪ semantic pools,
+  via `SELECT id, fuente_id FROM leyes_articulos WHERE id = ANY(...)` — never the whole norm)
+  before passing it as `promovidos` to `fusionarRRF()` (`src/ranking.ts`, a boost mirror of
+  `penalizados`/`factorPenalizacion`); `/api/buscar/leyes` computes the map once (with the
+  ORIGINAL user `q`, not the re-interpreted one from the "sin comillas" cascade — that's the
+  query that was actually voted on) and joins it into the ranking query via a parameterized
+  `unnest($fuentes::text[], $factores::float[])` (never string interpolation), multiplying
+  `ts_rank(...) * derogation-penalty * COALESCE(factor, 1) AS rank` — only when there's a
+  text expression (never in `modo: 'filtros'`). If the feedback lookup fails for any reason,
+  it's caught and warned — the search still returns, just without the boost.
 - **Admin endpoints** (`src/admin.ts`, mounted at `/api/admin`): read-only panel-interno
-  access to `busquedas_log`, never public. Auth: header `X-Admin-Key` compared against
-  `process.env.ADMIN_KEY` with `crypto.timingSafeEqual` (constant-time; buffers of
-  different length short-circuit to `401` without calling it, since `timingSafeEqual`
-  throws on length mismatch); with no `ADMIN_KEY` set in the environment, both endpoints
-  are **always** `401` (`{ error: "No autorizado" }`, no further detail) — off by default.
-  Rate-limited with `crearRateLimitPorIp` (60 req/min), never cached (internal data, always
-  fresh) and never logged to `busquedas_log` itself (not a user search).
+  access to `busquedas_log` plus feedback moderation, never public. Auth: header
+  `X-Admin-Key` compared against `process.env.ADMIN_KEY` with `crypto.timingSafeEqual`
+  (constant-time; buffers of different length short-circuit to `401` without calling it,
+  since `timingSafeEqual` throws on length mismatch); with no `ADMIN_KEY` set in the
+  environment, all endpoints are **always** `401` (`{ error: "No autorizado" }`, no further
+  detail) — off by default. Rate-limited with `crearRateLimitPorIp` (60 req/min), never
+  cached (internal data, always fresh) and never logged to `busquedas_log` itself (not a
+  user search).
   - `GET /api/admin/busquedas?texto=&desde=&hasta=&endpoint=&modo=&sinResultados=&ipHash=&page=&pageSize=`
     — paginated raw rows, `ts DESC, id DESC`. `texto` does `ILIKE '%…%'` over `q` OR
     `q_normalizada` (`%`/`_` escaped); `desde`/`hasta` filter `ts` (ISO or `YYYY-MM-DD`,
@@ -371,6 +388,15 @@ scraper, no other state or process.
     count grouped by `q_normalizada`, excluding `q_normalizada = ''`, each
     `{ qNormalizada, veces, usuarios }`) and `topSinResultados` (same shape, scoped to
     `total = 0` rows).
+  - `GET /api/admin/feedback?estado=pendiente|aprobada|rechazada&page=&pageSize=` — paginated
+    feedback proposals, `votos DESC, ultima_vez DESC`; without `estado` lists all
+    (`400` on an invalid `estado`). Each row carries `id`, `q`, `q_normalizada`, `fuente_id`,
+    `articulo_id`, `votos`, `estado`, `primera_vez`, `ultima_vez`, plus the norm's `titulo`/
+    `numero_ley`/`tipo_norma`/`anio_norma` (JOIN `leyes`) and `busquedas` (count of
+    `busquedas_log` rows with that `q_normalizada` — a signal for the moderator to decide).
+  - `POST /api/admin/feedback/:id/aprobar` / `POST /api/admin/feedback/:id/rechazar` —
+    flip a proposal's `estado`; idempotent and reversible (can approve an already-rejected
+    proposal and vice versa), `{ ok: true, estado }`, `404` if the id doesn't exist.
 - **Client secret** (`crearVerificadorSecretCliente` in `src/middleware.ts`, mounted right
   after `app.set("trust proxy", 1)`, before the rate limiters and search cache): header
   `X-Client-Secret` checked against `process.env.CLIENT_SECRET` (same constant-time
