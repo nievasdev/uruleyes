@@ -591,146 +591,249 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
   });
 
-  describe("POST /api/feedback + boost de ranking", () => {
-  // Dentro de la misma suite/pool que arriba (el afterAll de la suite
-  // exterior cierra el pool): usa la `app` ya montada, no re-siembra.
-  let idArrendatario: number;
-  let idDespido1: number;
+  describe("POST /api/feedback (moderado) + moderación admin + boost de ranking", () => {
+    // Dentro de la misma suite/pool que arriba (el afterAll de la suite
+    // exterior cierra el pool): usa la `app` ya montada, no re-siembra el
+    // corpus base. Para los tests de reordenamiento se agrega un par de
+    // leyes AISLADO (término único "zzzboosttermunico", ajeno al resto del
+    // corpus) con rank de FTS idéntico entre sí — así el desempate
+    // `numero_ley DESC` da un orden baseline determinístico (40002 antes que
+    // 40001) y el boost de una propuesta aprobada sobre 40001 (factor > 1
+    // aplicado sobre el MISMO rank base) alcanza para invertirlo, sin
+    // depender de afinar pesos de tsvector reales del corpus.
+    const ADMIN_KEY = "clave-test-feedback-admin";
+    const TERMINO = "zzzboosttermunico";
+    const TEXTO_A = `${TERMINO} contenido de prueba articulo.`;
+    const TEXTO_B = `${TERMINO} contenido de prueba articulo.`;
+    let idArticuloA: number;
+    let idArticuloB: number;
 
-  beforeAll(async () => {
-    const r1 = await pool.query<{ id: number }>(
-      `SELECT id FROM leyes_articulos WHERE fuente_id = 'parlamento-ley-19999' AND numero = '1'`,
-    );
-    idArrendatario = r1.rows[0].id;
-    const r2 = await pool.query<{ id: number }>(
-      `SELECT id FROM leyes_articulos WHERE fuente_id = 'parlamento-ley-20000' AND numero = '2'`,
-    );
-    idDespido1 = r2.rows[0].id;
-  });
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
 
-  it("voto feliz: 201 + votos=1, y otra IP suma a votos=2", async () => {
-    const r1 = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.1.1")
-      .send({ q: "arrendatario", articuloId: idArrendatario });
-    expect(r1.status).toBe(201);
-    expect(r1.body).toEqual({ ok: true, votos: 1 });
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-40001', 40001, 'Ley de prueba boost A', '2020-01-01', $1, 'completo', 'vigente'),
+                ('parlamento-ley-40002', 40002, 'Ley de prueba boost B', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`${TERMINO} contenido de prueba.`],
+      );
+      const artA = await pool.query<{ id: number }>(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2) RETURNING id`,
+        ["parlamento-ley-40001", TEXTO_A],
+      );
+      idArticuloA = artA.rows[0].id;
+      const artB = await pool.query<{ id: number }>(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2) RETURNING id`,
+        ["parlamento-ley-40002", TEXTO_B],
+      );
+      idArticuloB = artB.rows[0].id;
+    });
 
-    const r2 = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.1.2")
-      .send({ q: "arrendatario", articuloId: idArrendatario });
-    expect(r2.status).toBe(201);
-    expect(r2.body).toEqual({ ok: true, votos: 2 });
-  });
+    afterAll(() => {
+      delete process.env.ADMIN_KEY;
+    });
 
-  it("voto duplicado (misma IP + misma query + mismo artículo, ya registrado antes) → 200 yaVotado, no suma", async () => {
-    // El cooldown de 90s por IP hace imposible probar esto con dos requests
-    // HTTP reales en el mismo test (la segunda caería en 429, no en el
-    // camino yaVotado). En cambio, sembramos DIRECTO en feedback_votos el
-    // voto "previo" (misma clave que calcula el servidor: sha256(ip+salt))
-    // y hacemos UN solo request — ejercita el camino ON CONFLICT DO NOTHING
-    // + yaVotado sin pelear con el rate limit.
-    const ip = "10.0.2.1";
-    const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
-    const qNormalizada = "arrendatario";
+    it("voto feliz: 201 + votos=1, crea una propuesta PENDIENTE (no boostea aún)", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.1")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(201);
+      expect(r.body).toEqual({ ok: true, votos: 1 });
 
-    await pool.query(
-      `INSERT INTO feedback_relevancia (q_normalizada, articulo_id, votos)
-       VALUES ($1, $2, 3)
-       ON CONFLICT (q_normalizada, articulo_id) DO UPDATE SET votos = 3`,
-      [qNormalizada, idArrendatario],
-    );
-    await pool.query(
-      `INSERT INTO feedback_votos (ip_hash, q_normalizada, articulo_id) VALUES ($1, $2, $3)
-       ON CONFLICT DO NOTHING`,
-      [ipHash, qNormalizada, idArrendatario],
-    );
+      const fila = await pool.query<{ estado: string }>(
+        `SELECT estado FROM feedback_relevancia WHERE fuente_id = $1 AND q_normalizada = $2`,
+        ["parlamento-ley-40001", TERMINO],
+      );
+      expect(fila.rows[0].estado).toBe("pendiente");
+    });
 
-    const r = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", ip)
-      .send({ q: "arrendatario", articuloId: idArrendatario });
-    expect(r.status).toBe(200);
-    expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 3 });
-  });
+    it("propuesta pendiente NO reordena /api/buscar/leyes (baseline: 40002 antes que 40001 por numero_ley DESC)", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}&pageSize=61`);
+      expect(r.status).toBe(200);
+      const ids = r.body.data
+        .map((l: { fuente_id: string }) => l.fuente_id)
+        .filter((f: string) => f === "parlamento-ley-40001" || f === "parlamento-ley-40002");
+      expect(ids).toEqual(["parlamento-ley-40002", "parlamento-ley-40001"]);
+    });
 
-  it("rate limit: segundo voto inmediato de la misma IP (aunque sea otra query) → 429", async () => {
-    const ip = "10.0.3.1";
-    const r1 = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", ip)
-      .send({ q: "arrendatario", articuloId: idArrendatario });
-    expect(r1.status).toBe(201);
+    it("validaciones: q vacío → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.2")
+        .send({ q: "", fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(400);
+    });
 
-    const r2 = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", ip)
-      .send({ q: "despido", articuloId: idDespido1 });
-    expect(r2.status).toBe(429);
-    expect(r2.body.error).toBe("Esperá un momento antes de votar de nuevo");
-  });
+    it("validaciones: fuenteId inexistente → 404", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.3")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-no-existe" });
+      expect(r.status).toBe(404);
+    });
 
-  it("validaciones: q vacío → 400", async () => {
-    const r = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.4.1")
-      .send({ q: "", articuloId: idArrendatario });
-    expect(r.status).toBe(400);
-  });
+    it("validaciones: articuloId que pertenece a OTRA norma → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.4")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001", articuloId: idArticuloB });
+      expect(r.status).toBe(400);
+    });
 
-  it("validaciones: articuloId no entero positivo → 400", async () => {
-    const r = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.4.2")
-      .send({ q: "despido", articuloId: -1 });
-    expect(r.status).toBe(400);
-  });
+    it("validaciones: q solo identificador (sin texto conceptual) → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.5")
+        .send({ q: "ley 40001", fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(400);
+    });
 
-  it("validaciones: artículo inexistente → 404", async () => {
-    const r = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.4.3")
-      .send({ q: "despido", articuloId: 999999 });
-    expect(r.status).toBe(404);
-  });
+    it("dedup por IP (misma IP + misma query + misma norma, ya registrado antes) → 200 yaVotado, no suma", async () => {
+      // El cooldown de 90s por IP hace imposible probar esto con dos requests
+      // HTTP reales en el mismo test (la segunda caería en 429, no en el
+      // camino yaVotado). Sembramos DIRECTO en feedback_votos el voto
+      // "previo" (misma clave que calcula el servidor: sha256(ip+salt)) y
+      // hacemos UN solo request — ejercita ON CONFLICT DO NOTHING + yaVotado
+      // sin pelear con el rate limit.
+      const ip = "10.1.2.1";
+      const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
 
-  it("validaciones: q solo identificador (sin texto conceptual) → 400", async () => {
-    const r = await request(app)
-      .post("/api/feedback")
-      .set("CF-Connecting-IP", "10.0.4.4")
-      .send({ q: "ley 19999", articuloId: idArrendatario });
-    expect(r.status).toBe(400);
-  });
+      await pool.query(
+        `INSERT INTO feedback_relevancia (fuente_id, q, q_normalizada, votos)
+         VALUES ($1, $2, $2, 3)
+         ON CONFLICT (q_normalizada, fuente_id, (COALESCE(articulo_id, 0))) DO UPDATE SET votos = 3`,
+        ["parlamento-ley-40001", TERMINO],
+      );
+      await pool.query(
+        `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING`,
+        [ipHash, TERMINO, "parlamento-ley-40001"],
+      );
 
-  it("feedback acumulado reordena /api/buscar/articulos: el artículo votado sube", async () => {
-    // Antes del voto: orden por ts_rank normal entre los dos artículos de
-    // "despido" (ordinal 1 vota más términos → probablemente ya arriba).
-    // Votamos fuerte el artículo de ordinal 2 (preavisar) con varias IPs
-    // distintas para el término "despido" y verificamos que sube o iguala
-    // la posición del ordinal 1 en la búsqueda de "despido".
-    const ips = ["10.0.5.10", "10.0.5.11", "10.0.5.12", "10.0.5.13", "10.0.5.14"];
-    for (const ip of ips) {
       const r = await request(app)
         .post("/api/feedback")
         .set("CF-Connecting-IP", ip)
-        .send({ q: "despido", articuloId: idDespido1 });
-      expect([200, 201]).toContain(r.status);
-    }
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 3 });
+    });
 
-    // pageSize=50 (irrelevante para el resultado, con solo 3 artículos de
-    // "despido" en el corpus de test) es solo para no pisar la caché de
-    // búsqueda (cacheBusquedaMw cachea por URL completa, y "?q=despido" sin
-    // más ya se pidió en un test anterior con el corpus sin votos).
-    const busqueda = await request(app).get("/api/buscar/articulos?q=despido&pageSize=50");
-    expect(busqueda.status).toBe(200);
-    const ids = busqueda.body.data.map((a: { id: number }) => a.id);
-    const posDespido1 = ids.indexOf(idDespido1);
-    expect(posDespido1).toBeGreaterThanOrEqual(0);
-    // Con el boost, el artículo votado no puede quedar peor que sin boost;
-    // idealmente encabeza el ranking de "despido".
-    expect(posDespido1).toBe(0);
-  });
+    it("rate limit: segundo voto inmediato de la misma IP (aunque sea otra query/norma) → 429", async () => {
+      const ip = "10.1.3.1";
+      const r1 = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", ip)
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
+      expect(r1.status).toBe(201);
+
+      const r2 = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", ip)
+        .send({ q: "despido", fuenteId: "parlamento-ley-20000" });
+      expect(r2.status).toBe(429);
+      expect(r2.body.error).toBe("Esperá un momento antes de votar de nuevo");
+    });
+
+    it("GET /api/admin/feedback sin X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/feedback");
+      expect(r.status).toBe(401);
+      expect(r.body).toEqual({ error: "No autorizado" });
+    });
+
+    let idPropuesta40001: number;
+
+    it("GET /api/admin/feedback?estado=pendiente → lista la propuesta con clave correcta", async () => {
+      const r = await request(app)
+        .get("/api/admin/feedback?estado=pendiente")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      const fila = r.body.data.find((f: { fuente_id: string }) => f.fuente_id === "parlamento-ley-40001");
+      expect(fila).toBeDefined();
+      expect(fila.q_normalizada).toBe(TERMINO);
+      expect(fila.estado).toBe("pendiente");
+      expect(fila.titulo).toBe("Ley de prueba boost A");
+      idPropuesta40001 = fila.id;
+    });
+
+    it("aprobar reordena /api/buscar/leyes: 40001 boostea y supera a 40002", async () => {
+      const r = await request(app)
+        .post(`/api/admin/feedback/${idPropuesta40001}/aprobar`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, estado: "aprobada" });
+
+      const busqueda = await request(app).get(`/api/buscar/leyes?q=${TERMINO}&pageSize=62`);
+      expect(busqueda.status).toBe(200);
+      const ids = busqueda.body.data
+        .map((l: { fuente_id: string }) => l.fuente_id)
+        .filter((f: string) => f === "parlamento-ley-40001" || f === "parlamento-ley-40002");
+      expect(ids).toEqual(["parlamento-ley-40001", "parlamento-ley-40002"]);
+    });
+
+    it("la misma aprobación boostea TODOS los artículos candidatos de la norma en /api/buscar/articulos", async () => {
+      const busqueda = await request(app).get(`/api/buscar/articulos?q=${TERMINO}&pageSize=63`);
+      expect(busqueda.status).toBe(200);
+      const ids = busqueda.body.data
+        .map((a: { id: number }) => a.id)
+        .filter((id: number) => id === idArticuloA || id === idArticuloB);
+      expect(ids).toEqual([idArticuloA, idArticuloB]);
+    });
+
+    it("rechazar deja de boostear: vuelve al orden baseline", async () => {
+      const r = await request(app)
+        .post(`/api/admin/feedback/${idPropuesta40001}/rechazar`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, estado: "rechazada" });
+
+      const busqueda = await request(app).get(`/api/buscar/leyes?q=${TERMINO}&pageSize=64`);
+      const ids = busqueda.body.data
+        .map((l: { fuente_id: string }) => l.fuente_id)
+        .filter((f: string) => f === "parlamento-ley-40001" || f === "parlamento-ley-40002");
+      expect(ids).toEqual(["parlamento-ley-40002", "parlamento-ley-40001"]);
+    });
+
+    it("revertir: aprobar de nuevo una propuesta ya rechazada (idempotente/reversible)", async () => {
+      const r = await request(app)
+        .post(`/api/admin/feedback/${idPropuesta40001}/aprobar`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, estado: "aprobada" });
+
+      const lista = await request(app)
+        .get("/api/admin/feedback?estado=aprobada")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(lista.body.data.some((f: { id: number }) => f.id === idPropuesta40001)).toBe(true);
+    });
+
+    it("aprobar/rechazar id inexistente → 404", async () => {
+      const r = await request(app)
+        .post("/api/admin/feedback/9999999/aprobar")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(404);
+    });
+
+    it("votos sobre una propuesta APROBADA aumentan votos sin tocar estado", async () => {
+      const antes = await pool.query<{ votos: number; estado: string }>(
+        `SELECT votos, estado FROM feedback_relevancia WHERE id = $1`,
+        [idPropuesta40001],
+      );
+      expect(antes.rows[0].estado).toBe("aprobada");
+
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.4.1")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(201);
+      expect(r.body.votos).toBe(antes.rows[0].votos + 1);
+
+      const despues = await pool.query<{ estado: string }>(
+        `SELECT estado FROM feedback_relevancia WHERE id = $1`,
+        [idPropuesta40001],
+      );
+      expect(despues.rows[0].estado).toBe("aprobada");
+    });
   });
 
   describe("log de búsquedas (busquedas_log)", () => {
