@@ -20,8 +20,9 @@ import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF } from "./ranking";
-import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw } from "./middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { crearLimitadorCooldown } from "./rate-limit";
+import { routerAdmin } from "./admin";
 
 dotenv.config();
 
@@ -41,6 +42,13 @@ app.use(
 // middleware.ts (que además prioriza CF-Connecting-IP, el header que
 // Cloudflare siempre agrega).
 app.set("trust proxy", 1);
+
+// Secret de cliente (deterrente, no auth de usuarios — ver comentario en
+// middleware.ts): va ANTES de los rate limiters y el caché de búsqueda, así
+// un request sin secret no consume cupo de in-flight ni llena ninguna caché.
+// Se lee process.env.CLIENT_SECRET acá (no una vez al importar el módulo)
+// por consistencia con el resto del archivo; off por defecto sin la env var.
+app.use(crearVerificadorSecretCliente(process.env.CLIENT_SECRET));
 
 // Solo POST /api/feedback manda body JSON; un límite chico evita que un
 // cliente mande payloads gigantes a un endpoint pensado para {q, articuloId}.
@@ -182,6 +190,13 @@ function registrarBusqueda(
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
 });
+
+/**
+ * Endpoints de administración interna (panel interno, no públicos):
+ * lectura + agregados de busquedas_log, protegidos por X-Admin-Key
+ * (ver src/admin.ts). Módulo aparte porque este archivo ya es grande.
+ */
+app.use("/api/admin", routerAdmin);
 
 /**
  * Lista paginada de raw_parlamento_leyes_promulgadas, ordenada
@@ -513,12 +528,14 @@ function planificarTsquery(interp: QueryInterpretada): {
 function metaBusqueda(
   q: string,
   interp: QueryInterpretada,
-  modo: "and" | "or" | "filtros",
+  modo: "and" | "or" | "filtros" | "sin_comillas",
+  fraseExacta: boolean,
   tipo?: TipoNorma
 ) {
   return {
     q,
     modo,
+    frase_exacta: fraseExacta,
     filtros: {
       numero_ley: interp.numeroLey,
       numero_articulo: interp.numeroArticulo,
@@ -542,6 +559,13 @@ function metaBusqueda(
  * Si la búsqueda AND no machea nada (consultas largas en lenguaje
  * natural), reintenta con los términos en OR y ts_rank ordena por
  * cuántos machearon; la respuesta lo señala con modo='or'.
+ * Cascada adicional para frases entre comillas ("frase exacta"): si tras
+ * AND (y el OR de arriba, que no aplica a una sola frase) sigue en 0,
+ * se reinterpreta la query SIN las comillas (sinónimos y typos vuelven a
+ * jugar) y se repite la cascada AND→OR con ese plan nuevo — modo='sin_comillas'
+ * y frase_exacta=false, aunque la nueva búsqueda también termine en 0 (la
+ * búsqueda efectiva pasó a ser sin comillas). frase_exacta=true únicamente
+ * cuando los resultados devueltos provienen de la vía websearch con comillas.
  */
 app.get("/api/buscar/leyes", async (req, res) => {
   const q = parseQ(req, res);
@@ -550,8 +574,8 @@ app.get("/api/buscar/leyes", async (req, res) => {
   if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
-  const interp = await interpretarQuery(q, corregirTypos);
-  const plan = planificarTsquery(interp);
+  let interp = await interpretarQuery(q, corregirTypos);
+  let plan = planificarTsquery(interp);
 
   /**
    * Arma el WHERE compartido (texto + numero_ley + fechas). `incluirTipo`
@@ -680,7 +704,13 @@ app.get("/api/buscar/leyes", async (req, res) => {
     return { filas: filasRes.rows, total: totalRes.rows[0].total as number };
   }
 
-  let modo: "and" | "or" | "filtros" = plan.texto ? "and" : "filtros";
+  // "Frase exacta" solo cuando la sintaxis explícita vino de comillas: un
+  // -término u OR sueltos no activan la cascada sin comillas de abajo (el
+  // usuario ya está siendo explícito sobre exclusión/alternativas, distinto
+  // problema al de una frase que no aparece tal cual).
+  const fraseExacta = interp.usarWebsearch && interp.textoConceptual.includes('"');
+
+  let modo: "and" | "or" | "filtros" | "sin_comillas" = plan.texto ? "and" : "filtros";
   let textoUsado = plan.texto;
   let resultado = await ejecutar(plan.texto);
   if (resultado === null) {
@@ -696,10 +726,43 @@ app.get("/api/buscar/leyes", async (req, res) => {
     }
   }
 
+  // Fallback "sin comillas": la frase exacta entre comillas no machea nada
+  // (ni en AND ni en el OR de arriba, que para una sola frase entre comillas
+  // no aplica). Reinterpretamos la query sin las comillas —sinónimos y typos
+  // vuelven a jugar— y repetimos la cascada AND→OR con el plan nuevo.
+  if (resultado.total === 0 && fraseExacta) {
+    const interpComillas = interp;
+    const planComillas = plan;
+    interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
+    plan = planificarTsquery(interp);
+    const sinComillas = await ejecutar(plan.texto);
+    if (sinComillas !== null) {
+      // Recién acá confirmamos que la reinterpretación sin comillas produjo
+      // una búsqueda ejecutable — si no, el else de abajo revierte todo
+      // (interp, plan Y modo) y nunca llegamos a este punto.
+      modo = "sin_comillas";
+      textoUsado = plan.texto;
+      resultado = sinComillas;
+      if (resultado.total === 0 && plan.textoOr) {
+        const conOr = await ejecutar(plan.textoOr);
+        if (conOr && conOr.total > 0) {
+          textoUsado = plan.textoOr;
+          resultado = conOr;
+        }
+      }
+    } else {
+      // Sin comillas no quedó texto ni filtros (frase de puras stopwords):
+      // volvemos al plan original para que contarPorTipo siga contando con
+      // el filtro de texto de la vía con comillas y no el corpus entero.
+      interp = interpComillas;
+      plan = planComillas;
+    }
+  }
+
   const conteos = await contarPorTipo(textoUsado);
 
   res.json({
-    ...metaBusqueda(q, interp, modo, tipo),
+    ...metaBusqueda(q, interp, modo, modo === "sin_comillas" ? false : fraseExacta, tipo),
     conteos,
     data: resultado.filas,
     page,
@@ -722,6 +785,17 @@ app.get("/api/buscar/leyes", async (req, res) => {
  * La respuesta trae `total` (resultados navegables) y `totalCoincidencias`
  * (conteo honesto; mayor que `total` cuando la ventana FTS se truncó, para
  * que la UI muestre "N coincidencias · mostrando las M más relevantes").
+ *
+ * Cascada "sin comillas" (mismo criterio que /api/buscar/leyes): si la
+ * query trae una frase entre comillas y la rama FTS (AND y OR) no matcheó
+ * nada por texto (`ftsVacio`, no `total === 0` — con semántica activa el
+ * total fusionado puede ser > 0 por candidatos puramente semánticos aunque
+ * la frase literal no aparezca en ningún resultado), se reinterpreta la
+ * query sin las comillas (sinónimos y typos vuelven a jugar) y se repite la
+ * cascada completa con ese plan nuevo — `modo` pasa a `'sin_comillas'` y
+ * `frase_exacta` a `false`, aunque el reintento también termine en 0.
+ * `frase_exacta` tampoco es `true` cuando la rama FTS quedó vacía y lo
+ * mostrado son puros candidatos semánticos, aun sin pasar por la cascada.
  */
 app.get("/api/buscar/articulos", async (req, res) => {
   const q = parseQ(req, res);
@@ -731,8 +805,11 @@ app.get("/api/buscar/articulos", async (req, res) => {
   const { page, pageSize } = parsePaginacion(req.query);
   const offset = (page - 1) * pageSize;
 
-  const interp = await interpretarQuery(q, corregirTypos);
-  const plan = planificarTsquery(interp);
+  let interp = await interpretarQuery(q, corregirTypos);
+  let plan = planificarTsquery(interp);
+  // Ver comentario equivalente en /api/buscar/leyes: solo comillas activan
+  // la cascada sin comillas de abajo.
+  const fraseExacta = interp.usarWebsearch && interp.textoConceptual.includes('"');
 
   // Filtros estructurados compartidos por todas las ramas.
   function filtros(params: unknown[]): string[] {
@@ -840,7 +917,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
     ]);
     const total = totalRes.rows[0].total as number;
     res.json({
-      ...metaBusqueda(q, interp, "filtros", tipo),
+      ...metaBusqueda(q, interp, "filtros", false, tipo),
       semantica: false,
       data: filasRes.rows,
       page,
@@ -916,19 +993,6 @@ app.get("/api/buscar/articulos", async (req, res) => {
 
   const usarSemantica = await haySemantica();
 
-  let modo: "and" | "or" = "and";
-  let textoUsado = plan.texto;
-  let ftsIds = await idsFts(plan.texto);
-  if (ftsIds.length === 0 && plan.textoOr) {
-    ftsIds = await idsFts(plan.textoOr);
-    if (ftsIds.length > 0) {
-      modo = "or";
-      textoUsado = plan.textoOr;
-    }
-  }
-
-  const semIds = usarSemantica ? await idsSemantica() : [];
-
   /**
    * Ids de candidatos que pertenecen a una norma derogada, para penalizar
    * su score en la fusión (una sola query sobre la unión de ambas ramas,
@@ -944,8 +1008,6 @@ app.get("/api/buscar/articulos", async (req, res) => {
     );
     return new Set(r.rows.map(f => f.id));
   }
-
-  const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
 
   /**
    * Boost por feedback de relevancia: primero match EXACTO de q_normalizada
@@ -987,47 +1049,122 @@ app.get("/api/buscar/articulos", async (req, res) => {
     return promovidos;
   }
 
-  const promovidos = await buscarPromovidos(q);
+  /**
+   * Corre la cascada FTS(AND→OR) + semántica + fusión RRF + paginación para
+   * el plan/interp ACTUALES (lee `plan`/`interp`/`usarSemantica` del scope
+   * externo, no por parámetro, para que la re-interpretación "sin comillas"
+   * de abajo la use sin duplicar la función). Solo se llama con `plan.texto`
+   * no nulo.
+   */
+  async function computarResultados(): Promise<{
+    modo: "and" | "or";
+    textoUsado: string;
+    total: number;
+    totalCoincidencias: number;
+    filas: unknown[];
+    ftsVacio: boolean;
+  }> {
+    const textoInicial = plan.texto as string;
+    let modo: "and" | "or" = "and";
+    let textoUsado = textoInicial;
+    let ftsIds = await idsFts(textoInicial);
+    if (ftsIds.length === 0 && plan.textoOr) {
+      ftsIds = await idsFts(plan.textoOr);
+      if (ftsIds.length > 0) {
+        modo = "or";
+        textoUsado = plan.textoOr;
+      }
+    }
+    // `total === 0` no alcanza para decidir si la rama FTS matcheó algo: con
+    // semántica activa, candidatos puramente semánticos pueden dejar `total`
+    // > 0 aunque la frase entre comillas no matcheara nada por texto. La
+    // cascada "sin comillas" de abajo necesita esta señal específica.
+    const ftsVacio = ftsIds.length === 0;
 
-  // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
-  const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
-    k: RRF_K,
-    pesoSemantica: PESO_RAMA_SEMANTICA,
-    penalizados,
-    factorPenalizacion: PENALIZACION_DEROGADA,
-    promovidos,
-  });
+    const semIds = usarSemantica ? await idsSemantica() : [];
+    const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
+    // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
+    // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
+    const promovidos = await buscarPromovidos(q ?? "");
 
-  // `total` = tamaño de la lista fusionada: es navegable de punta a punta
-  // (toda página es alcanzable). `totalCoincidencias` es el conteo honesto
-  // de cuántos artículos machean de verdad — puede superar a `total` cuando
-  // la rama FTS se truncó en la ventana de ranking; ahí la UI muestra
-  // "N coincidencias · mostrando las M más relevantes". Solo pedimos el
-  // count(*) exacto si el pool FTS llegó al tope (si no, ya lo sabemos).
-  const total = ordenados.length;
-  const ftsSet = new Set(ftsIds);
-  const soloSemantica = semIds.filter(id => !ftsSet.has(id)).length;
-  const ftsCount = ftsIds.length < CANDIDATOS_FTS ? ftsIds.length : await contarFts(textoUsado);
-  const totalCoincidencias = ftsCount + soloSemantica;
+    // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
+    const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
+      k: RRF_K,
+      pesoSemantica: PESO_RAMA_SEMANTICA,
+      penalizados,
+      factorPenalizacion: PENALIZACION_DEROGADA,
+      promovidos,
+    });
 
-  const pagina = ordenados.slice(offset, offset + pageSize);
+    // `total` = tamaño de la lista fusionada: es navegable de punta a punta
+    // (toda página es alcanzable). `totalCoincidencias` es el conteo honesto
+    // de cuántos artículos machean de verdad — puede superar a `total` cuando
+    // la rama FTS se truncó en la ventana de ranking; ahí la UI muestra
+    // "N coincidencias · mostrando las M más relevantes". Solo pedimos el
+    // count(*) exacto si el pool FTS llegó al tope (si no, ya lo sabemos).
+    const total = ordenados.length;
+    const ftsSet = new Set(ftsIds);
+    const soloSemantica = semIds.filter(id => !ftsSet.has(id)).length;
+    const ftsCount = ftsIds.length < CANDIDATOS_FTS ? ftsIds.length : await contarFts(textoUsado);
+    const totalCoincidencias = ftsCount + soloSemantica;
 
-  const filas = (await detalles(pagina, textoUsado)).map(f => ({
-    ...f,
-    origen: origen.get(f.id) ?? "fts",
-  }));
+    const pagina = ordenados.slice(offset, offset + pageSize);
+
+    const filas = (await detalles(pagina, textoUsado)).map(f => ({
+      ...f,
+      origen: origen.get(f.id) ?? "fts",
+    }));
+
+    return { modo, textoUsado, total, totalCoincidencias, filas, ftsVacio };
+  }
+
+  let resultado = await computarResultados();
+  let modo: "and" | "or" | "sin_comillas" = resultado.modo;
+
+  // Fallback "sin comillas": misma cascada que en /api/buscar/leyes — si la
+  // frase exacta entre comillas no matcheó nada por FTS (ni en AND ni en el
+  // OR de arriba), reinterpretamos la query sin las comillas (sinónimos y
+  // typos vuelven a jugar) y repetimos toda la cascada FTS+semántica+RRF con
+  // el plan nuevo. Se dispara por `ftsVacio`, no por `total === 0`: con
+  // semántica activa puede haber candidatos puramente semánticos que dejen
+  // `total` > 0 sin que la frase entre comillas haya matcheado texto real.
+  // `idsSemantica` lee `interp.textoConceptual` por closure, así que ya usa
+  // el texto sin comillas tras la reasignación.
+  if (fraseExacta && resultado.ftsVacio) {
+    const interpComillas = interp;
+    const planComillas = plan;
+    interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
+    plan = planificarTsquery(interp);
+    if (plan.texto) {
+      modo = "sin_comillas";
+      resultado = await computarResultados();
+    } else {
+      // Sin comillas no quedó texto ni filtros (frase de puras stopwords):
+      // volvemos al plan original, igual criterio que /api/buscar/leyes —
+      // `modo` conserva el valor de la vía con comillas (no se reasigna).
+      interp = interpComillas;
+      plan = planComillas;
+    }
+  }
+
+  // Nunca reportamos frase_exacta=true si los resultados no provienen de la
+  // vía FTS con comillas: ni cuando la cascada pasó a 'sin_comillas', ni
+  // cuando la rama FTS quedó vacía y lo que se ve son puros candidatos
+  // semánticos (el bug original: total>0 por semántica, pero la frase
+  // literal no aparece en ningún resultado).
+  const fraseExactaFinal = fraseExacta && modo !== "sin_comillas" && !resultado.ftsVacio;
 
   res.json({
-    ...metaBusqueda(q, interp, modo, tipo),
+    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
     semantica: usarSemantica,
-    data: filas,
+    data: resultado.filas,
     page,
     pageSize,
-    total,
-    totalCoincidencias,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    total: resultado.total,
+    totalCoincidencias: resultado.totalCoincidencias,
+    totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  registrarBusqueda(req, "articulos", q, modo, total);
+  registrarBusqueda(req, "articulos", q, modo, resultado.total);
 });
 
 /**

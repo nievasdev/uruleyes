@@ -55,6 +55,29 @@ export const SINONIMOS: Record<string, string[]> = {
   patrón: ["empleador"],
   empresa: ["sociedad", "empresas"],
   impuesto: ["tributo", "gravamen"],
+
+  // Tanda 2026-07: curada de búsquedas simuladas (abogado + usuario común)
+  porro: ["marihuana", "cannabis"],
+  faso: ["marihuana", "cannabis"],
+  marihuana: ["cannabis"],
+  vapeo: ["cigarrillo electrónico"],
+  vapear: ["cigarrillo electrónico"],
+  mascota: ["animal", "animales de compañía"],
+  mascotas: ["animal", "animales de compañía"],
+  seña: ["arras"],
+  leasing: ["crédito de uso"],
+  amparo: ["acción de amparo"],
+  usucapión: ["prescripción adquisitiva"],
+  paro: ["desempleo"],
+  estafar: ["estafa", "defraudación"],
+  estafaron: ["estafa", "defraudación"],
+  ruido: ["ruidos molestos"],
+  ruidos: ["ruidos molestos"],
+  chapa: ["matrícula", "patente"],
+  usurpación: ["ocupación de inmuebles"],
+  delivery: ["reparto", "repartidores"],
+  echaron: ["despido", "despedir"],
+  despidieron: ["despido"],
 };
 
 export interface QueryInterpretada {
@@ -125,6 +148,27 @@ function extraerNumeroArticulo(q: string): { resto: string; numero: number | nul
 }
 
 /**
+ * Normaliza el año de un decreto a 4 dígitos. IMPO muestra los años recortados
+ * ("Decreto 324/007" = 2007, "324/988" = 1988) y los usuarios copian ese
+ * formato, así que aceptamos sufijos de 2, 3 o 4 dígitos:
+ * - 4 dígitos: tal cual.
+ * - 3 dígitos (año sin el dígito de milenio): >= 900 → 1900s (988→1988),
+ *   si no → 2000s (007→2007).
+ * - 2 dígitos: <= año actual mod 100 → 2000s (07→2007), si no → 1900s (88→1988).
+ * Fuera del rango plausible (1900..año actual + 1) devuelve null: se descarta
+ * el año pero el match igual se consume para no contaminar el texto conceptual.
+ */
+function normalizarAnioDecreto(raw: string): number | null {
+  const n = parseInt(raw, 10);
+  const anioActual = new Date().getFullYear();
+  let anio: number;
+  if (raw.length === 4) anio = n;
+  else if (raw.length === 3) anio = n >= 900 ? 1000 + n : 2000 + n;
+  else anio = n <= anioActual % 100 ? 2000 + n : 1900 + n;
+  return anio >= 1900 && anio <= anioActual + 1 ? anio : null;
+}
+
+/**
  * Extrae "decreto 242/2019" / "decreto 242-2019" / "decreto 242 de 2019" /
  * "decreto 242 del 2019" / "decreto 242 del año 2019" / "decreto nº 242" /
  * "decretos 242" (identificador exacto, nunca fuzzy — misma regla que
@@ -132,15 +176,19 @@ function extraerNumeroArticulo(q: string): { resto: string; numero: number | nul
  * de decretos reinicia cada año, así que "decreto 242" sin año matchea todos
  * los decretos con ese número (uno por año), lo cual es correcto y deseado.
  * "decreto" sin número no matchea (queda como texto conceptual).
+ * Con separador "/" o "-" el año puede venir recortado al estilo IMPO
+ * ("324/007", "324/88" — ver normalizarAnioDecreto); la forma textual
+ * ("del año …") exige 4 dígitos porque "decreto 324 del 07" es ambiguo.
  */
 function extraerNumeroDecreto(q: string): { resto: string; numero: number | null; anio: number | null } {
-  const re = /\bdecretos?\s*(?:n\s*[°º.]?\s*)?(\d{1,4})(?:(?:\s*[/-]\s*|\s+del?\s+(?:año\s+)?)(\d{4}))?\b/i;
+  const re = /\bdecretos?\s*(?:n\s*[°º.]?\s*)?(\d{1,4})(?:\s*[/-]\s*(\d{2,4})|\s+del?\s+(?:año\s+)?(\d{4}))?\b/i;
   const m = re.exec(q);
   if (!m) return { resto: q, numero: null, anio: null };
+  const rawAnio = m[2] ?? m[3];
   return {
     resto: q.replace(re, " "),
     numero: parseInt(m[1], 10),
-    anio: m[2] ? parseInt(m[2], 10) : null,
+    anio: rawAnio ? normalizarAnioDecreto(rawAnio) : null,
   };
 }
 

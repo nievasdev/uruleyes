@@ -351,6 +351,36 @@ scraper, no other state or process.
   `factor = 1 + min(0.5, log(1 + votos) * 0.15)`, a logarithmic ceiling so heavily-voted
   articles can't dominate the ranking outright. If the feedback lookup query fails for any
   reason, it's caught and warned — the search still returns, just without the boost.
+- **Admin endpoints** (`src/admin.ts`, mounted at `/api/admin`): read-only panel-interno
+  access to `busquedas_log`, never public. Auth: header `X-Admin-Key` compared against
+  `process.env.ADMIN_KEY` with `crypto.timingSafeEqual` (constant-time; buffers of
+  different length short-circuit to `401` without calling it, since `timingSafeEqual`
+  throws on length mismatch); with no `ADMIN_KEY` set in the environment, both endpoints
+  are **always** `401` (`{ error: "No autorizado" }`, no further detail) — off by default.
+  Rate-limited with `crearRateLimitPorIp` (60 req/min), never cached (internal data, always
+  fresh) and never logged to `busquedas_log` itself (not a user search).
+  - `GET /api/admin/busquedas?texto=&desde=&hasta=&endpoint=&modo=&sinResultados=&ipHash=&page=&pageSize=`
+    — paginated raw rows, `ts DESC, id DESC`. `texto` does `ILIKE '%…%'` over `q` OR
+    `q_normalizada` (`%`/`_` escaped); `desde`/`hasta` filter `ts` (ISO or `YYYY-MM-DD`,
+    `400` if unparseable); `endpoint` must be `leyes`|`articulos` (`400` otherwise);
+    `sinResultados=1` filters `total = 0`; pagination defaults to 50/page, capped at 200
+    (its own `parsePaginacionAdmin`, separate from the public `parsePaginacion`'s 20/100).
+  - `GET /api/admin/busquedas/agregados?desde=&hasta=` — summary metrics over the same
+    date filters: `total`, `usuariosUnicos` (`count(DISTINCT ip_hash)`), `sinResultados`,
+    `pctSinResultados` (1-decimal round, `0` if `total` is `0`), `topQueries` (top 10 by
+    count grouped by `q_normalizada`, excluding `q_normalizada = ''`, each
+    `{ qNormalizada, veces, usuarios }`) and `topSinResultados` (same shape, scoped to
+    `total = 0` rows).
+- **Client secret** (`crearVerificadorSecretCliente` in `src/middleware.ts`, mounted right
+  after `app.set("trust proxy", 1)`, before the rate limiters and search cache): header
+  `X-Client-Secret` checked against `process.env.CLIENT_SECRET` (same constant-time
+  `crypto.timingSafeEqual` pattern as admin auth). This is a **deterrent**, not real auth —
+  the value ships in the frontend SPA bundle and is trivially extractable via devtools; it
+  just raises the bar against casual/scripted direct hits on the public API. **Off by
+  default**: with no `CLIENT_SECRET` set, the middleware no-ops and the API stays as open as
+  today — so backend/frontend deploy order never matters. Exceptions (pass without the
+  header): `/health` and `/api/admin/*` (the internal panel uses its own `X-Admin-Key`).
+  Must match `VITE_API_CLIENT_SECRET` on the frontend's Vercel project.
 
 ### Search architecture decisions
 

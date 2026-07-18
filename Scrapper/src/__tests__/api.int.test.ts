@@ -12,11 +12,11 @@
  * (haySemantica() = false) y se ejercita el camino FTS + RRF + paginación real
  * sin cargar el modelo ni la red.
  */
-import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { describe, it, beforeAll, afterAll, expect, vi } from "vitest";
 import request from "supertest";
+import crypto from "node:crypto";
 import type { Express } from "express";
 import type { Pool } from "pg";
-import * as crypto from "node:crypto";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { crearApp } from "../server";
@@ -233,6 +233,161 @@ suite("API de integración (/api/*)", () => {
     expect(hit).toBeDefined();
   });
 
+  describe("frase exacta entre comillas y cascada 'sin comillas'", () => {
+    it("GET /api/buscar/leyes?q=\"frase exacta que existe\" → modo=and, frase_exacta=true", async () => {
+      // La frase existe literal y adyacente en el texto_completo de la ley 20000.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido trabajador\" (orden invertido, no adyacente así) → cae a sin_comillas", async () => {
+      // "despido trabajador" en ese orden no aparece literal (el texto dice
+      // "trabajador despedido" y "por despido"), pero ambas palabras existen
+      // en el corpus: la frase exacta debe fallar y el fallback sin comillas
+      // (AND por palabras sueltas) debe traer resultados.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/articulos?q=\"trabajador despedido tiene derecho\" → modo=and, frase_exacta=true", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"trabajador despedido tiene derecho"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.frase_exacta).toBe(true);
+      expect(r.body.modo).toBe("and");
+    });
+
+    it("GET /api/buscar/articulos?q=\"despido trabajador\" (no existe así) → cae a sin_comillas", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"despido trabajador"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.frase_exacta).toBe(false);
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido trabajador\" ley 20000 → el fallback preserva el filtro numero_ley", async () => {
+      // La frase entre comillas no aparece literal (mismo caso que arriba),
+      // pero acá además hay un identificador de ley explícito en la query
+      // ("ley 20000" — un número suelto sin la palabra "ley" NO alcanza:
+      // extraerNumeroLey() en busqueda.ts solo lo toma como filtro cuando la
+      // query ENTERA es puramente numérica o cuando aparece pegado a "ley",
+      // ver comentario ahí). Tras el fallback sin comillas, `interp`/`plan`
+      // deben venir de la reinterpretación completa de la query original
+      // (con el "ley 20000" incluido) — no solo del texto conceptual — así
+      // que el filtro de numero_ley sigue vigente y sigue acotando a esa ley.
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido trabajador" ley 20000'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.filtros.numero_ley).toBe(20000);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"frase que no existe\" despido (frase + término suelto) → retry OR gana antes de la cascada sin_comillas", async () => {
+      // Empíricamente (ver comentario): acá "frase que no existe" cuenta
+      // como UN solo término para reescribirComoOr (una frase entre
+      // comillas es indivisible), así que junto con "despido" hay 2
+      // términos → sí se arma el textoOr ('"frase que no existe" or
+      // despido'). Esa vía OR matchea por "despido" ANTES de llegar a
+      // evaluar la cascada "sin comillas" (que solo se dispara si el propio
+      // AND+OR con comillas quedó vacío) — entonces gana modo='or', no
+      // 'sin_comillas'. frase_exacta queda en `true` porque ese campo solo
+      // se apaga en la rama 'sin_comillas' (ver Fix A/B): es una limitación
+      // conocida y no forma parte de los bugs pedidos para este fix (que
+      // son específicamente sobre el fallback "sin comillas", no sobre el
+      // retry OR general). Se deja documentado acá en vez de "arreglado".
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"frase que no existe" despido'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("or");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/leyes?q=\"de la\" (puras stopwords) → 200, modo NO pasa a sin_comillas", async () => {
+      // "de la" son dos stopwords: la reinterpretación sin comillas se
+      // queda sin texto conceptual ni filtros (plan.texto/sinComillas dan
+      // null) → el fallback revierte interp/plan al original (Fix B: el
+      // revert ahora también conserva `modo`, que antes de este fix quedaba
+      // mintiendo 'sin_comillas' aunque nunca se haya reejecutado la
+      // búsqueda con ese plan).
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"de la"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("sin_comillas");
+      expect(r.body.modo).toBe("and");
+      expect(r.body.total).toBe(0);
+    });
+
+    it("GET /api/buscar/leyes?q=\"despido (comilla sin cerrar) → 200, sin crash", async () => {
+      // Empíricamente: websearch_to_tsquery('spanish_unaccent', '"despido')
+      // NO trata la comilla desbalanceada como frase — Postgres directamente
+      // ignora la comilla suelta y busca el término "despido" como AND
+      // normal. Como matchea, el AND inicial ya trae resultados (total > 0)
+      // y ni siquiera se dispara el fallback "sin comillas". `frase_exacta`
+      // queda en `true` porque `interp.textoConceptual` todavía contiene el
+      // carácter `"` (la detección de fraseExacta es sintáctica, no valida
+      // que la comilla esté balanceada) — no es el bug que este fix ataca
+      // (ese es específicamente sobre `ftsVacio` vs `total`, ver Fix A), así
+      // que se deja documentado, no "corregido".
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"despido'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBeGreaterThan(0);
+      expect(r.body.modo).toBe("and");
+    });
+
+    it("GET /api/buscar/articulos?q=\"despido trabajador\" ley 20000 → el fallback preserva el filtro numero_ley", async () => {
+      // Ver comentario equivalente en /api/buscar/leyes sobre por qué la
+      // query lleva "ley 20000" y no un número suelto.
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"despido trabajador" ley 20000'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("sin_comillas");
+      expect(r.body.filtros.numero_ley).toBe(20000);
+      const hit = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20000);
+      expect(hit).toBeDefined();
+    });
+
+    it("GET /api/buscar/articulos?q=\"de la\" (puras stopwords) → 200, modo NO pasa a sin_comillas", async () => {
+      const r = await request(app).get(
+        "/api/buscar/articulos?q=" + encodeURIComponent('"de la"'),
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("sin_comillas");
+      expect(r.body.modo).toBe("and");
+      expect(r.body.total).toBe(0);
+      // Fix A: total === 0 acá también implica ftsVacio === true (no hay
+      // semántica en esta suite), así que frase_exacta debe quedar en false.
+      expect(r.body.frase_exacta).toBe(false);
+    });
+  });
+
   it("GET /api/buscar/articulos?q=despido → FTS puro (sin embeddings), origen fts", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=despido");
     expect(r.status).toBe(200);
@@ -436,7 +591,7 @@ suite("API de integración (/api/*)", () => {
     expect(r.body.data[0].fuente_id).toBe("impo-decreto-86-2025");
   });
 
-  describe("POST /api/feedback + boost de ranking + log de búsquedas", () => {
+  describe("POST /api/feedback + boost de ranking", () => {
   // Dentro de la misma suite/pool que arriba (el afterAll de la suite
   // exterior cierra el pool): usa la `app` ya montada, no re-siembra.
   let idArrendatario: number;
@@ -576,33 +731,363 @@ suite("API de integración (/api/*)", () => {
     // idealmente encabeza el ranking de "despido".
     expect(posDespido1).toBe(0);
   });
+  });
 
-  it("una búsqueda registra una fila en busquedas_log (fire-and-forget)", async () => {
-    const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
-    // pageSize=7 evita la caché de búsqueda (URL nunca pedida antes en esta
-    // suite): un HIT de caché no vuelve a pasar por el handler, así que no
-    // dispararía registrarBusqueda de nuevo.
-    await request(app).get("/api/buscar/leyes?q=despido&pageSize=7");
+  describe("log de búsquedas (busquedas_log)", () => {
+    it("una búsqueda registra una fila en busquedas_log (fire-and-forget)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      // pageSize=7 evita la caché de búsqueda (URL nunca pedida antes en esta
+      // suite): un HIT de caché no vuelve a pasar por el handler, así que no
+      // dispararía registrarBusqueda de nuevo.
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=7");
 
-    // Fire-and-forget: puede tardar un instante en insertarse tras res.json().
-    let despues = antes;
-    for (let i = 0; i < 20 && despues <= antes; i++) {
-      await new Promise(r => setTimeout(r, 25));
-      despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
-    }
-    expect(despues).toBeGreaterThan(antes);
+      // Fire-and-forget: puede tardar un instante en insertarse tras res.json().
+      let despues = antes;
+      for (let i = 0; i < 20 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
 
-    const fila = (
-      await pool.query(
-        `SELECT endpoint, q, q_normalizada, ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`,
-      )
-    ).rows[0];
-    expect(fila.endpoint).toBe("leyes");
-    expect(fila.q).toBe("despido");
-    expect(fila.q_normalizada).toBe("despido");
-    expect(fila.ip_hash).toBeTruthy();
-    expect(fila.ip_hash).not.toContain("."); // nunca la IP cruda
+      const fila = (
+        await pool.query(
+          `SELECT endpoint, q, q_normalizada, ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`,
+        )
+      ).rows[0];
+      expect(fila.endpoint).toBe("leyes");
+      expect(fila.q).toBe("despido");
+      expect(fila.q_normalizada).toBe("despido");
+      expect(fila.ip_hash).toBeTruthy();
+      expect(fila.ip_hash).not.toContain("."); // nunca la IP cruda
+    });
+
+    it("el ip_hash distingue usuarios y es estable por IP (CF-Connecting-IP)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // pageSize únicos (21/22/23) para no pisar la caché de búsqueda entre sí
+      // ni con los demás tests del archivo (cacheBusquedaMw cachea por URL
+      // completa, y un HIT no vuelve a pasar por registrarBusqueda).
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=21").set("CF-Connecting-IP", "203.0.113.10");
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=22").set("CF-Connecting-IP", "203.0.113.10");
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=23").set("CF-Connecting-IP", "203.0.113.20");
+
+      // Fire-and-forget: esperamos a que las 3 filas nuevas se hayan insertado.
+      let despues = antes;
+      for (let i = 0; i < 40 && despues < antes + 3; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThanOrEqual(antes + 3);
+
+      // Las últimas 3 filas, en el orden en que se insertaron (id ASC).
+      const filas = (
+        await pool.query(
+          `SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 3`,
+        )
+      ).rows.reverse();
+      const [hashA1, hashA2, hashB] = filas.map((f: { ip_hash: string }) => f.ip_hash);
+
+      expect(hashA1).toBe(hashA2); // misma IP → mismo hash
+      expect(hashA1).not.toBe(hashB); // distinta IP → distinto hash
+
+      // FEEDBACK_SALT no está seteado en el entorno de test (con-pg-efimero.sh
+      // no lo exporta), así que el server usa el default "uruleyes" (ver
+      // FEEDBACK_SALT en server.ts). Si eso cambia, este assert hay que
+      // actualizarlo o setear la misma env var acá.
+      const hashEsperado = crypto.createHash("sha256").update("203.0.113.10" + "uruleyes").digest("hex");
+      expect(hashA1).toBe(hashEsperado);
+    });
+
+    it("sin CF-Connecting-IP, req.ip deriva de X-Forwarded-For (trust proxy)", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // Sin header de Cloudflare: ipReal() cae a req.ip, que con
+      // `app.set("trust proxy", 1)` toma el primer hop de X-Forwarded-For
+      // (supertest conecta desde loopback, que cuenta como ese hop confiable).
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=24").set("X-Forwarded-For", "198.51.100.7");
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(`SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`)
+      ).rows[0];
+      // Este test protege la línea `app.set("trust proxy", 1)` de server.ts:
+      // si alguien la borra, req.ip vuelve a ser la IP del socket (loopback)
+      // en vez de derivar de X-Forwarded-For, y este assert falla.
+      const hashEsperado = crypto.createHash("sha256").update("198.51.100.7" + "uruleyes").digest("hex");
+      expect(fila.ip_hash).toBe(hashEsperado);
+    });
+
+    it("documenta la confianza en los headers: un cliente directo puede falsificar su IP", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // Simula un cliente que llega DIRECTO al origen (sin pasar por
+      // Cloudflare) y setea CF-Connecting-IP por su cuenta, mintiendo su IP.
+      await request(app).get("/api/buscar/leyes?q=despido&pageSize=25").set("CF-Connecting-IP", "192.0.2.99");
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues <= antes; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(`SELECT ip_hash FROM busquedas_log ORDER BY id DESC LIMIT 1`)
+      ).rows[0];
+      // Esto NO es un bug a arreglar en código: el server confía en
+      // CF-Connecting-IP por diseño, porque en producción el origen solo es
+      // alcanzable a través del Cloudflare Tunnel, que sobreescribe ese header
+      // con la IP real del cliente antes de que la request llegue acá (un
+      // cliente que hablara directo con el origen no podría inyectarlo). La
+      // defensa contra el spoofing es de red (el origen nunca queda expuesto
+      // directamente, solo detrás del túnel), no de aplicación — este test
+      // deja esa suposición explícita en vez de fingir que el server valida
+      // el header, para que quien lo lea sepa que confiar en él es a propósito.
+      const hashEsperado = crypto.createHash("sha256").update("192.0.2.99" + "uruleyes").digest("hex");
+      expect(fila.ip_hash).toBe(hashEsperado);
+    });
+  });
+
+  describe("admin: /api/admin/busquedas* (panel interno)", () => {
+    const ADMIN_KEY = "clave-test-admin-9f8e7d";
+    // Rango de fechas 2024-01-0X, ajeno al `now()` que usan las demás filas de
+    // busquedas_log de este archivo (insertadas por fire-and-forget con ts
+    // DEFAULT): sirve como aislamiento natural para /agregados, que no tiene
+    // filtro de texto.
+    const MARCA = "zzz-admin-test-marca";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(`DELETE FROM busquedas_log WHERE q LIKE $1`, [`${MARCA}%`]);
+      const filas: Array<[string, string, string, string, string, number, string]> = [
+        // ts,                     q,                          q_normalizada,         endpoint,     modo,      total, ip_hash
+        ["2024-01-01T10:00:00Z", `${MARCA} despido`, "despido", "leyes", "and", 5, "hash-aaa"],
+        ["2024-01-02T10:00:00Z", `${MARCA} arrendamiento`, "arrendamiento", "articulos", "and", 0, "hash-bbb"],
+        ["2024-01-03T10:00:00Z", `${MARCA} sin resultado`, "", "leyes", "filtros", 0, "hash-aaa"],
+        ["2024-01-04T10:00:00Z", `${MARCA} despido indirecto`, "despido indirecto", "leyes", "and", 3, "hash-ccc"],
+        ["2024-01-05T10:00:00Z", `${MARCA} arrendamiento`, "arrendamiento", "articulos", "or", 2, "hash-bbb"],
+      ];
+      for (const [ts, q, qNorm, endpoint, modo, total, ipHash] of filas) {
+        await pool.query(
+          `INSERT INTO busquedas_log (ts, q, q_normalizada, endpoint, modo, total, ip_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [ts, q, qNorm, endpoint, modo, total, ipHash],
+        );
+      }
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM busquedas_log WHERE q LIKE $1`, [`${MARCA}%`]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("GET /api/admin/busquedas sin header X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas");
+      expect(r.status).toBe(401);
+      expect(r.body).toEqual({ error: "No autorizado" });
+    });
+
+    it("GET /api/admin/busquedas con clave errónea → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas").set("X-Admin-Key", "clave-incorrecta");
+      expect(r.status).toBe(401);
+    });
+
+    it("sin ADMIN_KEY seteada en el entorno → 401 siempre (endpoints apagados)", async () => {
+      const previo = process.env.ADMIN_KEY;
+      delete process.env.ADMIN_KEY;
+      try {
+        const r = await request(app).get("/api/admin/busquedas").set("X-Admin-Key", ADMIN_KEY);
+        expect(r.status).toBe(401);
+      } finally {
+        process.env.ADMIN_KEY = previo;
+      }
+    });
+
+    it("con clave correcta → 200, orden ts DESC, id DESC", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?texto=" + encodeURIComponent(MARCA))
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(5);
+      const tss = r.body.data.map((f: { ts: string }) => f.ts);
+      const ordenado = [...tss].sort().reverse();
+      expect(tss).toEqual(ordenado);
+    });
+
+    it("filtro texto: ILIKE sobre q o q_normalizada", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?texto=" + encodeURIComponent("arrendamiento"))
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+    });
+
+    it("filtro desde/hasta", async () => {
+      const r = await request(app)
+        .get(
+          `/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&desde=2024-01-03&hasta=2024-01-04T23:59:59Z`,
+        )
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+    });
+
+    it("sinResultados=1 → solo filas con total=0", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&sinResultados=1`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+      expect(r.body.data.every((f: { total: number }) => f.total === 0)).toBe(true);
+    });
+
+    it("filtro ipHash exacto", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&ipHash=hash-bbb`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(2);
+      expect(r.body.data.every((f: { ip_hash: string }) => f.ip_hash === "hash-bbb")).toBe(true);
+    });
+
+    it("paginación: pageSize=2 → totalPages correcto (default 50/tope 200)", async () => {
+      const r = await request(app)
+        .get(`/api/admin/busquedas?texto=${encodeURIComponent(MARCA)}&pageSize=2`)
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.pageSize).toBe(2);
+      expect(r.body.data).toHaveLength(2);
+      expect(r.body.totalPages).toBe(3); // ceil(5/2)
+    });
+
+    it("endpoint inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?endpoint=otracosa")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("desde inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas?desde=no-es-una-fecha")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("GET /api/admin/busquedas/agregados sin clave → 401", async () => {
+      const r = await request(app).get("/api/admin/busquedas/agregados");
+      expect(r.status).toBe(401);
+    });
+
+    it("GET /api/admin/busquedas/agregados: totales, pctSinResultados, topQueries y topSinResultados", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=2024-01-01&hasta=2024-01-06")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(5);
+      expect(r.body.usuariosUnicos).toBe(3); // hash-aaa, hash-bbb, hash-ccc
+      expect(r.body.sinResultados).toBe(2); // arrendamiento(total=0) + sin resultado(total=0)
+      expect(r.body.pctSinResultados).toBe(40); // 2/5 * 100
+
+      // topQueries: excluye q_normalizada='' (la fila "sin resultado").
+      const claves = r.body.topQueries.map((t: { qNormalizada: string }) => t.qNormalizada);
+      expect(claves).not.toContain("");
+      const arrend = r.body.topQueries.find((t: { qNormalizada: string }) => t.qNormalizada === "arrendamiento");
+      expect(arrend).toEqual({ qNormalizada: "arrendamiento", veces: 2, usuarios: 1 });
+
+      // topSinResultados: solo filas con total=0 y q_normalizada no vacía →
+      // únicamente "arrendamiento" (la fila "sin resultado" queda afuera por
+      // tener q_normalizada='').
+      expect(r.body.topSinResultados).toHaveLength(1);
+      expect(r.body.topSinResultados[0]).toEqual({ qNormalizada: "arrendamiento", veces: 1, usuarios: 1 });
+    });
+
+    it("GET /api/admin/busquedas/agregados con desde inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=fecha-invalida")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("GET /api/admin/busquedas/agregados sin filas en rango → pctSinResultados=0", async () => {
+      const r = await request(app)
+        .get("/api/admin/busquedas/agregados?desde=1999-01-01&hasta=1999-01-02")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(0);
+      expect(r.body.pctSinResultados).toBe(0);
+      expect(r.body.topQueries).toEqual([]);
+      expect(r.body.topSinResultados).toEqual([]);
+    });
   });
 });
 
+/**
+ * Secret de cliente con CLIENT_SECRET seteada: a diferencia de ADMIN_KEY (que
+ * admin.ts relee de process.env en cada request), server.ts arma el
+ * middleware UNA sola vez al importar el módulo
+ * (`crearVerificadorSecretCliente(process.env.CLIENT_SECRET)` a nivel de
+ * módulo, mismo patrón que el resto de server.ts). Para probarlo con la env
+ * var seteada hace falta `vi.resetModules()` + reimport dinámico, así el
+ * middleware se arma de nuevo leyendo el CLIENT_SECRET ya presente. Corre en
+ * su propia suite (app fresca), separada de la de arriba (que se queda con
+ * el comportamiento off-by-default de siempre).
+ */
+suite("API de integración — CLIENT_SECRET seteada", () => {
+  const CLIENT_SECRET = "secreto-cliente-test-3c2b1a";
+  let app: Express;
+  let dbFresca: Pool;
+
+  beforeAll(async () => {
+    const previo = process.env.CLIENT_SECRET;
+    process.env.CLIENT_SECRET = CLIENT_SECRET;
+    vi.resetModules();
+    const dbMod = await import("../db.js");
+    dbFresca = dbMod.pool;
+    // La suite de arriba ya corrió migraciones + seed sobre la misma DB
+    // (TEST_DATABASE_URL) — alcanza con reimportar server.ts fresco para que
+    // arme el middleware con el CLIENT_SECRET ya seteado.
+    const serverMod = await import("../server.js");
+    app = serverMod.crearApp();
+    process.env.CLIENT_SECRET = previo; // no filtrar al resto de la suite del archivo
+  });
+
+  afterAll(async () => {
+    await dbFresca.end();
+  });
+
+  it("GET /health responde 200 sin header (excepción)", async () => {
+    const r = await request(app).get("/health");
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true });
+  });
+
+  it("GET /api/admin/busquedas sin X-Client-Secret responde 401 de ADMIN (no del secret de cliente)", async () => {
+    // Excepción del secret de cliente: /api/admin/* pasa sin X-Client-Secret.
+    // Sin X-Admin-Key, el 401 lo da authAdmin (ADMIN_KEY no está seteada en
+    // esta suite), mismo mensaje escueto — solo confirmamos que no hace falta
+    // el secret de cliente para llegar hasta ahí.
+    const r = await request(app).get("/api/admin/busquedas");
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ error: "No autorizado" });
+  });
+
+  it("GET /api/leyes sin X-Client-Secret → 401", async () => {
+    const r = await request(app).get("/api/leyes");
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ error: "No autorizado" });
+    expect(r.headers["cache-control"]).toBe("no-store");
+  });
+
+  it("GET /api/leyes con X-Client-Secret correcto → 200", async () => {
+    const r = await request(app).get("/api/leyes").set("X-Client-Secret", CLIENT_SECRET);
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.data)).toBe(true);
+  });
 });

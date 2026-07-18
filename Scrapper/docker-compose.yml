@@ -31,6 +31,12 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       CORS_ORIGIN: ${CORS_ORIGIN}
       EMBED_WORKERS: ${EMBED_WORKERS}
+      # Claves opcionales (":-" = compose no exige que el .env las defina):
+      # sin ellas el server arranca igual — admin apagado / API abierta.
+      # ADMIN_KEY vivía como edición local del compose en el server de prod
+      # (bloqueaba cada git pull del deploy); acá queda como corresponde.
+      ADMIN_KEY: ${ADMIN_KEY:-}
+      CLIENT_SECRET: ${CLIENT_SECRET:-}
     # En Linux, "host.docker.internal" no existe por defecto (es una
     # convención de Docker Desktop en Mac/Windows); esto la habilita
     # para llegar al Postgres del host.

@@ -173,7 +173,9 @@ artículos que usuarios reales marcaron como la respuesta correcta para una
 query (`POST /api/feedback`).
 
 - Cada `/api/buscar/*` loguea (fire-and-forget, después de `res.json()`) en
-  `busquedas_log`: nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)`.
+  `busquedas_log`: nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)`. El log
+  es además la materia prima para engordar `SINONIMOS` con búsquedas reales
+  fallidas (punto 1 de la hoja de ruta).
 - El feedback se agrega por `(q_normalizada, articulo_id)`, no por usuario
   (no hay cuentas en este producto) — `normalizarParaFeedback()` en
   `busqueda.ts` reusa el mismo pre-parser que alimenta el `tsquery`, así que
