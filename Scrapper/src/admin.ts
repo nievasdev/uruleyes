@@ -243,3 +243,104 @@ routerAdmin.get("/busquedas/agregados", async (req, res) => {
     })),
   });
 });
+
+const ESTADOS_FEEDBACK_VALIDOS = ["pendiente", "aprobada", "rechazada"] as const;
+
+/**
+ * GET /api/admin/feedback?estado=&page=&pageSize= — moderación de propuestas
+ * de feedback (feedback_relevancia, ver docs/decisiones-busqueda.md): lista
+ * paginada, más votadas primero (votos DESC, ultima_vez DESC). Sin `estado`
+ * lista todas. Cada fila trae metadata de la norma (JOIN leyes) y `busquedas`
+ * (cuántas veces se buscó esa q_normalizada en busquedas_log) como señal
+ * para decidir aprobar/rechazar.
+ */
+routerAdmin.get("/feedback", async (req, res) => {
+  const { page, pageSize } = parsePaginacionAdmin(req.query);
+  const offset = (page - 1) * pageSize;
+  const params: unknown[] = [];
+  let whereSql = "";
+
+  if (req.query.estado !== undefined) {
+    const estado = String(req.query.estado);
+    if (!ESTADOS_FEEDBACK_VALIDOS.includes(estado as (typeof ESTADOS_FEEDBACK_VALIDOS)[number])) {
+      res.status(400).json({ error: `Parámetro estado inválido (usar: ${ESTADOS_FEEDBACK_VALIDOS.join("|")})` });
+      return;
+    }
+    params.push(estado);
+    whereSql = `WHERE fr.estado = $${params.length}`;
+  }
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT fr.id, fr.q, fr.q_normalizada, fr.fuente_id, fr.articulo_id, fr.votos, fr.estado,
+              fr.primera_vez, fr.ultima_vez,
+              l.titulo, l.numero_ley, l.tipo_norma, l.anio_norma,
+              (SELECT count(*)::int FROM busquedas_log bl WHERE bl.q_normalizada = fr.q_normalizada) AS busquedas
+       FROM feedback_relevancia fr
+       JOIN leyes l ON l.fuente_id = fr.fuente_id
+       ${whereSql}
+       ORDER BY fr.votos DESC, fr.ultima_vez DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM feedback_relevancia fr ${whereSql}`, params),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/** Valida que :id sea un entero positivo; responde 400 y devuelve null si no. */
+function parseIdFeedback(req: express.Request, res: express.Response): number | null {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: "id inválido (entero positivo)" });
+    return null;
+  }
+  return id;
+}
+
+/**
+ * POST /api/admin/feedback/:id/aprobar — aprueba una propuesta: a partir de
+ * ahora boostea el ranking (buscarFactoresAprobados en server.ts). Idempotente
+ * y reversible (puede aprobar una ya rechazada). 404 si no existe el id.
+ */
+routerAdmin.post("/feedback/:id/aprobar", async (req, res) => {
+  const id = parseIdFeedback(req, res);
+  if (id === null) return;
+  const r = await pool.query<{ estado: string }>(
+    `UPDATE feedback_relevancia SET estado = 'aprobada' WHERE id = $1 RETURNING estado`,
+    [id]
+  );
+  if (r.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa propuesta" });
+    return;
+  }
+  res.json({ ok: true, estado: r.rows[0].estado });
+});
+
+/**
+ * POST /api/admin/feedback/:id/rechazar — rechaza una propuesta: deja (o
+ * mantiene) de boostear el ranking. Idempotente y reversible (puede rechazar
+ * una ya aprobada). 404 si no existe el id.
+ */
+routerAdmin.post("/feedback/:id/rechazar", async (req, res) => {
+  const id = parseIdFeedback(req, res);
+  if (id === null) return;
+  const r = await pool.query<{ estado: string }>(
+    `UPDATE feedback_relevancia SET estado = 'rechazada' WHERE id = $1 RETURNING estado`,
+    [id]
+  );
+  if (r.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa propuesta" });
+    return;
+  }
+  res.json({ ok: true, estado: r.rows[0].estado });
+});
