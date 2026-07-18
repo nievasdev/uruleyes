@@ -442,11 +442,14 @@ const PENALIZACION_DEROGADA = 0.5;
  * semántica solo entra si no hubo exacto, y necesita más certeza para no
  * promover una norma por una query apenas parecida. Techo logarítmico
  * (FACTOR_BOOST_MAX): una norma con muchísimos votos no puede dominar el
- * ranking por completo, solo subir hasta 1.5x.
+ * ranking por completo, solo subir hasta 1.5x. La escala está calibrada
+ * para poco tráfico: cada voto ya pasó la moderación del admin, así que un
+ * solo voto aprobado debe mover el ranking de forma visible (×1.24) — el
+ * techo se alcanza con ~3 votos.
  */
 const UMBRAL_SIM_FEEDBACK = 0.92;
 const FACTOR_BOOST_MAX = 0.5;
-const FACTOR_BOOST_ESCALA = 0.15;
+const FACTOR_BOOST_ESCALA = 0.35;
 
 /**
  * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS

@@ -354,7 +354,8 @@ scraper, no other state or process.
   `q_normalizada` matches — exact match first, else (if semantic search is operative) cosine
   similarity of `q_embedding` >= `UMBRAL_SIM_FEEDBACK` (0.92, stricter than
   `UMBRAL_SIM_SEMANTICA` since there's no exact-match fallback once you're in the semantic
-  branch); `factor = 1 + min(0.5, log(1 + votos) * 0.15)`, a logarithmic ceiling so a
+  branch); `factor = 1 + min(0.5, log(1 + votos) * 0.35)` (scale tuned for low traffic —
+  one approved vote already moves ×1.24, ceiling reached at ~3 votes), a logarithmic ceiling so a
   heavily-voted norm can't dominate the ranking outright. Shared by both search endpoints,
   each mapping `fuenteId` to its own result unit: `/api/buscar/articulos` maps it to a
   `Map<articuloId, factor>` scoped ONLY to the already-candidate ids (FTS ∪ semantic pools,
