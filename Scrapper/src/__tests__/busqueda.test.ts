@@ -29,6 +29,38 @@ describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   });
 });
 
+describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
+  it("'luc articulo 150' resuelve numeroLey 19889 + numeroArticulo 150, sin FTS", async () => {
+    const r = await interpretarQuery("luc articulo 150");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroArticulo).toBe(150);
+    expect(r.textoConceptual).toBe("");
+    expect(r.tsquery).toBeNull();
+  });
+
+  it("acepta la sigla sola, en mayúsculas y con artículo delante", async () => {
+    expect((await interpretarQuery("LUC")).numeroLey).toBe(19889);
+    expect((await interpretarQuery("la luc")).numeroLey).toBe(19889);
+  });
+
+  it("acepta la frase 'ley de urgente consideración', con o sin tilde", async () => {
+    const r = await interpretarQuery("ley de urgente consideración artículo 150");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroArticulo).toBe(150);
+    expect(r.textoConceptual).toBe("");
+    expect((await interpretarQuery("ley de urgente consideracion")).numeroLey).toBe(19889);
+  });
+
+  it("no confunde palabras que contienen la sigla ('lucha')", async () => {
+    const r = await interpretarQuery("lucha contra el narcotráfico");
+    expect(r.numeroLey).toBeNull();
+  });
+
+  it("normalizarParaFeedback trata el alias como identificador (clave vacía)", () => {
+    expect(normalizarParaFeedback("luc articulo 150")).toBe("");
+  });
+});
+
 describe("interpretarQuery — número de artículo y Constitución (exacto, nunca fuzzy)", () => {
   it("extrae 'articulo 26' como numeroArticulo, sin numeroLey ni constitución", async () => {
     const r = await interpretarQuery("articulo 26");
