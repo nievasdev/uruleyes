@@ -136,6 +136,31 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_raw_decretos_anio
       ON raw_impo_decretos(anio);
 
+  -- Jurisprudencia cruda de la BJN (sentencias-bjn.ts): ficha HTML completa
+  -- de hojaInsumo2.seam tal cual (metadata curada + texto de la sentencia).
+  -- periodo = año*100+mes de la partición mensual que la bajó (ver
+  -- scraper_estado con scraper_nombre='sentencias-bjn'). numero/sede/tipo/
+  -- fecha_sentencia se copian de la grilla para poder reanudar y auditar
+  -- sin parsear html; la normalización real va a la tabla sentencias.
+  CREATE TABLE IF NOT EXISTS raw_bjn_sentencias (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      numero          TEXT NOT NULL,
+      sede            TEXT NOT NULL,
+      tipo            TEXT,
+      fecha_sentencia DATE,
+      periodo         INT,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_bjn_estado
+      ON raw_bjn_sentencias(estado);
+  CREATE INDEX IF NOT EXISTS idx_raw_bjn_periodo
+      ON raw_bjn_sentencias(periodo);
+
   -- Bookkeeping del barrido número→año de leyes pre-1985 (leyes-historicas.ts).
   -- estado: 'completado' (html guardado) | 'no_existe' (no se halló en la ventana).
   -- Las 'completado' también se puentean a raw_parlamento_leyes_promulgadas +
