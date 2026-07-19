@@ -298,6 +298,13 @@ describe("interpretarQuery — sinónimos coloquial→jurídico", () => {
     expect(r.tsquery).toContain("arras");
   });
 
+  it("expande 'whatsapp' hacia la frase genérica 'redes sociales'", async () => {
+    const r = await interpretarQuery("whatsapp");
+    expect(r.sinonimosAplicados).toHaveProperty("whatsapp");
+    expect(r.sinonimosAplicados.whatsapp).toContain("redes sociales");
+    expect(r.tsquery).toContain("<->"); // sinónimo multi-palabra como frase
+  });
+
   it("matchea 'usucapion' sin tilde vía SINONIMOS_SIN_TILDES", async () => {
     const r = await interpretarQuery("usucapion");
     expect(r.sinonimosAplicados).toHaveProperty("usucapion");
