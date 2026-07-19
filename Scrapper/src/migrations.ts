@@ -161,6 +161,67 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_raw_bjn_periodo
       ON raw_bjn_sentencias(periodo);
 
+  -- Jurisprudencia normalizada (normalizar-sentencias.ts, desde
+  -- raw_bjn_sentencias). Tabla SEPARADA de leyes: otra fuente, otro ciclo
+  -- de vida, otra granularidad de resultado. resumen/descriptores vienen
+  -- CURADOS por el Depto. de Jurisprudencia del PJ (no hay LLM acá).
+  -- descriptores_texto es la copia plana para el tsv (array_to_string no
+  -- es IMMUTABLE — mismo patrón que leyes.temas_texto).
+  CREATE TABLE IF NOT EXISTS sentencias (
+      id                  SERIAL PRIMARY KEY,
+      fuente_id           TEXT UNIQUE NOT NULL,
+      numero              TEXT NOT NULL,
+      anio                INT,
+      sede                TEXT NOT NULL,
+      tipo                TEXT,
+      importancia         TEXT,
+      fecha_sentencia     DATE,
+      iue                 TEXT,
+      procedimiento       TEXT,
+      materias            TEXT[] NOT NULL DEFAULT '{}',
+      firmantes           TEXT[] NOT NULL DEFAULT '{}',
+      redactores          TEXT[] NOT NULL DEFAULT '{}',
+      descriptores        TEXT[] NOT NULL DEFAULT '{}',
+      descriptores_texto  TEXT,
+      resumen             TEXT,
+      texto               TEXT,
+      fecha_normalizacion TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      tsv tsvector GENERATED ALWAYS AS (
+          setweight(to_tsvector('spanish_unaccent', coalesce(resumen, '')), 'A') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(descriptores_texto, '')), 'A') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(procedimiento, '')), 'B') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(texto, '')), 'C')
+      ) STORED
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_tsv ON sentencias USING GIN (tsv);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_fecha ON sentencias(fecha_sentencia);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_sede ON sentencias(sede);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_importancia ON sentencias(importancia);
+
+  -- Citas normativas extraídas del texto de cada sentencia ("ley 19.889",
+  -- "decreto 324/007", "art. 1595 del Código Civil"): el puente
+  -- jurisprudencia ↔ legislación. numero_norma es NULL para normas sin
+  -- número (códigos, constitución); articulo solo si la cita lo adjunta.
+  CREATE TABLE IF NOT EXISTS sentencias_citas (
+      id            SERIAL PRIMARY KEY,
+      sentencia_id  INT NOT NULL REFERENCES sentencias(id) ON DELETE CASCADE,
+      tipo_norma    TEXT NOT NULL,
+      numero_norma  INT,
+      anio_norma    INT,
+      codigo        TEXT,
+      articulo      TEXT,
+      cita_texto    TEXT
+  );
+
+  -- La unicidad se garantiza en el normalizador (delete+insert por
+  -- sentencia, citas deduplicadas en memoria): un UNIQUE con columnas
+  -- NULLables no deduplica en Postgres (NULL != NULL).
+  CREATE INDEX IF NOT EXISTS idx_sentencias_citas_norma
+      ON sentencias_citas(tipo_norma, numero_norma);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_citas_sentencia
+      ON sentencias_citas(sentencia_id);
+
   -- Bookkeeping del barrido número→año de leyes pre-1985 (leyes-historicas.ts).
   -- estado: 'completado' (html guardado) | 'no_existe' (no se halló en la ventana).
   -- Las 'completado' también se puentean a raw_parlamento_leyes_promulgadas +

@@ -23,6 +23,8 @@
  *   --sentencias           jurisprudencia desde la BJN (SCJ + Tribunales de
  *                          Apelaciones), enumerada mes a mes, resumible;
  *                          acepta --solo-mes=YYYY-MM y --limite=N
+ *   --normalizar-sentencias  parsea raw_bjn_sentencias → sentencias +
+ *                          sentencias_citas (incremental; --full reprocesa)
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
@@ -42,6 +44,7 @@ import { decretos } from "./decretos";
 import { constitucion } from "./constitucion";
 import { leyesHistoricas } from "./leyes-historicas";
 import { sentenciasBjn } from "./sentencias-bjn";
+import { normalizarSentencias } from "./normalizar-sentencias";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
@@ -57,6 +60,7 @@ async function main() {
   const modoConstitucion = args.includes("--constitucion");
   const modoLeyesHistoricas = args.includes("--leyes-historicas");
   const modoSentencias = args.includes("--sentencias");
+  const modoNormalizarSentencias = args.includes("--normalizar-sentencias");
   const modoResumenes = args.includes("--resumenes");
   const modoNormalizar = args.includes("--normalizar");
   const modoEmbeddings = args.includes("--embeddings");
@@ -85,6 +89,8 @@ async function main() {
     await constitucion({ dryRun });
   } else if (modoLeyesHistoricas) {
     await leyesHistoricas({ dryRun, limite });
+  } else if (modoNormalizarSentencias) {
+    await normalizarSentencias({ dryRun, full, limite });
   } else if (modoSentencias) {
     await sentenciasBjn({ dryRun, soloMes, limite });
   } else if (modoResumenes) {
