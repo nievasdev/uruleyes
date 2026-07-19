@@ -25,6 +25,8 @@
  *                          acepta --solo-mes=YYYY-MM y --limite=N
  *   --normalizar-sentencias  parsea raw_bjn_sentencias → sentencias +
  *                          sentencias_citas (incremental; --full reprocesa)
+ *   --embeddings-sentencias  calcula embeddings de sentencias (chunkeadas,
+ *                          modelo local, resumible)
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
@@ -48,6 +50,7 @@ import { normalizarSentencias } from "./normalizar-sentencias";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
+import { generarEmbeddingsSentencias } from "./embeddings-sentencias";
 import { pool } from "./db";
 
 async function main() {
@@ -64,6 +67,7 @@ async function main() {
   const modoResumenes = args.includes("--resumenes");
   const modoNormalizar = args.includes("--normalizar");
   const modoEmbeddings = args.includes("--embeddings");
+  const modoEmbeddingsSentencias = args.includes("--embeddings-sentencias");
   const full = args.includes("--full");
   const soloVacios = args.includes("--solo-vacios");
   const dryRun = args.includes("--dry-run");
@@ -83,6 +87,8 @@ async function main() {
 
   if (modoEmbeddings) {
     await generarEmbeddings({ dryRun, limite });
+  } else if (modoEmbeddingsSentencias) {
+    await generarEmbeddingsSentencias({ dryRun, limite });
   } else if (modoDecretos) {
     await decretos({ dryRun, soloAño });
   } else if (modoConstitucion) {

@@ -222,6 +222,25 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_sentencias_citas_sentencia
       ON sentencias_citas(sentencia_id);
 
+  -- Chunks de texto de cada sentencia (embeddings-sentencias.ts): a
+  -- diferencia de los articulos de ley, las sentencias son documentos
+  -- largos (2k-30k chars) que no entran en la ventana del modelo de
+  -- embeddings, asi que se parten con partirEnChunks (chunking.ts) y se
+  -- embebe cada chunk por separado. ordinal = posicion del chunk dentro
+  -- de la sentencia (0-based). Se regeneran con delete+insert por
+  -- sentencia cuando el texto cambia (ver embeddings-sentencias.ts).
+  CREATE TABLE IF NOT EXISTS sentencias_chunks (
+      id              SERIAL PRIMARY KEY,
+      sentencia_id    INT NOT NULL REFERENCES sentencias(id) ON DELETE CASCADE,
+      ordinal         INT NOT NULL,
+      texto           TEXT NOT NULL,
+      fecha_calculo   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (sentencia_id, ordinal)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_chunks_sentencia
+      ON sentencias_chunks(sentencia_id);
+
   -- Bookkeeping del barrido número→año de leyes pre-1985 (leyes-historicas.ts).
   -- estado: 'completado' (html guardado) | 'no_existe' (no se halló en la ventana).
   -- Las 'completado' también se puentean a raw_parlamento_leyes_promulgadas +
@@ -445,6 +464,21 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
       ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
+
+  -- Embeddings de jurisprudencia (embeddings-sentencias.ts): uno por chunk
+  -- (busqueda semantica fina dentro de sentencias largas) y uno a nivel
+  -- sentencia completa (embebiendo "Sentencia N sede: resumen", para
+  -- busqueda semantica de la sentencia como unidad, igual criterio que
+  -- leyes.embedding).
+  ALTER TABLE sentencias_chunks ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_chunks_embedding
+      ON sentencias_chunks USING hnsw (embedding vector_cosine_ops);
+
+  ALTER TABLE sentencias ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_embedding
+      ON sentencias USING hnsw (embedding vector_cosine_ops);
 `;
 
 export async function ejecutarMigraciones(): Promise<void> {
