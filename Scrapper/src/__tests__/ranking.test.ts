@@ -3,7 +3,7 @@
  * la búsqueda de artículos. Puro: no toca DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { fusionarRRF, totalCoincidencias } from "../ranking";
+import { fusionarRRF, totalCoincidencias, factorBoost } from "../ranking";
 
 const OPTS = { k: 60, pesoSemantica: 0.5 };
 
@@ -135,6 +135,41 @@ describe("fusionarRRF — promovidos (boost por feedback)", () => {
 
   it("sin promovidos el orden queda intacto", () => {
     expect(fusionarRRF([1, 2, 3], [], OPTS).ordenados).toEqual([1, 2, 3]);
+  });
+});
+
+describe("factorBoost", () => {
+  // Fija la calibración de FACTOR_BOOST_MAX/ESCALA (server.ts): el techo
+  // anti-dominación (×1.5) y la escala pensada para poco tráfico, donde un
+  // solo voto aprobado ya debe mover el ranking de forma visible.
+
+  it("0 votos → sin boost (factor 1 exacto)", () => {
+    expect(factorBoost(0)).toBe(1);
+  });
+
+  it("1 voto → ≈1.2426 (un solo voto aprobado ya mueve el ranking visiblemente)", () => {
+    expect(factorBoost(1)).toBeCloseTo(1.2426, 3);
+  });
+
+  it("3 votos → ≈1.485 (todavía no llegó al techo)", () => {
+    expect(factorBoost(3)).toBeCloseTo(1.485, 3);
+  });
+
+  it("4 votos → 1.5 exacto (el techo ya capea: log(5)*0.35 ≈ 0.563 > 0.5)", () => {
+    expect(factorBoost(4)).toBe(1.5);
+  });
+
+  it("100 votos → 1.5 (el techo aguanta aunque el tráfico sea enorme)", () => {
+    expect(factorBoost(100)).toBe(1.5);
+  });
+
+  it("es no-decreciente entre 0 y 10 votos", () => {
+    let anterior = -Infinity;
+    for (let v = 0; v <= 10; v++) {
+      const actual = factorBoost(v);
+      expect(actual).toBeGreaterThanOrEqual(anterior);
+      anterior = actual;
+    }
   });
 });
 

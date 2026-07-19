@@ -100,3 +100,22 @@ export function fusionarRRF(
 export function totalCoincidencias(ftsCount: number, soloSemantica: number): number {
   return ftsCount + soloSemantica;
 }
+
+/**
+ * Boost por feedback de relevancia MODERADO (ver docs/decisiones-busqueda.md):
+ * espejo de PENALIZACION_DEROGADA (server.ts) pero en la dirección contraria,
+ * y solo para propuestas con estado='aprobada' (aprobadas a mano desde el
+ * panel interno, /api/admin/feedback en admin.ts — el voto de un usuario solo
+ * crea/engorda una propuesta 'pendiente', nunca boostea por sí solo). Techo
+ * logarítmico (FACTOR_BOOST_MAX): una norma con muchísimos votos no puede
+ * dominar el ranking por completo, solo subir hasta 1.5x. La escala está
+ * calibrada para poco tráfico: cada voto ya pasó la moderación del admin, así
+ * que un solo voto aprobado debe mover el ranking de forma visible (×1.24) —
+ * el techo se alcanza con ~3 votos.
+ */
+const FACTOR_BOOST_MAX = 0.5;
+const FACTOR_BOOST_ESCALA = 0.35;
+
+export function factorBoost(votos: number): number {
+  return 1 + Math.min(FACTOR_BOOST_MAX, Math.log(1 + votos) * FACTOR_BOOST_ESCALA);
+}

@@ -834,6 +834,227 @@ suite("API de integración (/api/*)", () => {
       );
       expect(despues.rows[0].estado).toBe("aprobada");
     });
+
+    it("q = 'x'.repeat(501) → 400 (excede el máximo de 500 caracteres)", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.4.2")
+        .send({ q: "x".repeat(501), fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(400);
+    });
+
+    it("voto con articuloId VÁLIDO de la norma → 201, y GET /api/admin/feedback lo lista con ese articulo_id", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.5.1")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001", articuloId: idArticuloA });
+      expect(r.status).toBe(201);
+      expect(r.body).toEqual({ ok: true, votos: 1 });
+
+      const lista = await request(app)
+        .get("/api/admin/feedback?estado=pendiente")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(lista.status).toBe(200);
+      const fila = lista.body.data.find(
+        (f: { fuente_id: string; articulo_id: number | null }) =>
+          f.fuente_id === "parlamento-ley-40001" && f.articulo_id === idArticuloA,
+      );
+      expect(fila).toBeDefined();
+      expect(fila.q_normalizada).toBe(TERMINO);
+    });
+
+    it("misma IP+q+norma SIN articuloId → propuesta DISTINTA (201, no yaVotado): norma y artículo conviven vía COALESCE(articulo_id,0)", async () => {
+      // La misma IP que el test anterior es imposible de probar con un
+      // segundo request HTTP real acá: el cooldown de 90s es GLOBAL por IP
+      // (limitadorFeedback en server.ts no distingue query/norma/artículo),
+      // así que un segundo POST de 10.1.5.1 caería en 429 antes de llegar
+      // siquiera al dedup de feedback_votos. Además feedback_votos.UNIQUE es
+      // (ip_hash, q_normalizada, fuente_id) — SIN articulo_id — así que
+      // aunque se sorteara el cooldown, la MISMA IP votando de nuevo la
+      // MISMA (q, fuente_id) con o sin articuloId caería en yaVotado de
+      // todos modos (el dedup por IP ignora articulo_id a propósito: ver
+      // comentario de feedback_votos en migrations.ts). Usamos una IP nueva
+      // para poder aislar lo que este test realmente verifica: que la clave
+      // de AGREGACIÓN en feedback_relevancia (COALESCE(articulo_id,0)) trata
+      // el voto a la norma completa y el voto a un artículo puntual como dos
+      // propuestas distintas que conviven, cada una con su propio contador.
+      //
+      // Ojo: la propuesta a nivel norma (articulo_id IS NULL) para
+      // (TERMINO, parlamento-ley-40001) YA EXISTE de tests anteriores en este
+      // mismo describe (es la propuesta aprobada idPropuesta40001) — así que
+      // este voto no crea esa fila, la incrementa. Lo que este test aísla es
+      // justamente eso: el voto sobre la norma completa sigue su propio
+      // contador SIN tocar el de la propuesta granular (con articuloId)
+      // creada en el test anterior.
+      const antes = await pool.query<{ votos: number }>(
+        `SELECT votos FROM feedback_relevancia
+         WHERE q_normalizada = $1 AND fuente_id = $2 AND articulo_id IS NULL`,
+        [TERMINO, "parlamento-ley-40001"],
+      );
+      const votosAntes = antes.rows[0].votos;
+
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.5.2")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(201);
+      expect(r.body).toEqual({ ok: true, votos: votosAntes + 1 });
+
+      const fila = await pool.query<{ articulo_id: number | null; votos: number }>(
+        `SELECT articulo_id, votos FROM feedback_relevancia
+         WHERE q_normalizada = $1 AND fuente_id = $2 AND articulo_id IS NULL`,
+        [TERMINO, "parlamento-ley-40001"],
+      );
+      expect(fila.rows[0].votos).toBe(votosAntes + 1);
+
+      // La propuesta granular (con articuloId) del test anterior sigue
+      // existiendo aparte, con su propio contador sin verse afectada.
+      const granular = await pool.query<{ votos: number }>(
+        `SELECT votos FROM feedback_relevancia
+         WHERE q_normalizada = $1 AND fuente_id = $2 AND articulo_id = $3`,
+        [TERMINO, "parlamento-ley-40001", idArticuloA],
+      );
+      expect(granular.rows[0].votos).toBe(1);
+    });
+
+    it("repetir el voto granular exacto (misma IP+q+norma+articuloId ya registrado antes) → 200 yaVotado", async () => {
+      // Mismo mecanismo que el test de dedup existente más arriba en este
+      // archivo (el cooldown de 90s impide dos requests HTTP reales de la
+      // misma IP): sembramos DIRECTO en feedback_votos el voto "previo" con
+      // la clave que calcula el servidor (sha256(ip+salt)) y hacemos UN solo
+      // request. feedback_votos no tiene columna articulo_id (su UNIQUE es
+      // (ip_hash, q_normalizada, fuente_id), ver migrations.ts) — alcanza con
+      // sembrar esa tripleta para que el servidor tome la rama yaVotado, que
+      // luego resuelve los `votos` consultando feedback_relevancia con la
+      // clave granular completa (incluido COALESCE(articulo_id,0)) — por
+      // eso el resultado trae los votos de la propuesta CON articuloId
+      // (creada en el test de arriba, votos=1) y no los de la propuesta sin
+      // articuloId.
+      const ip = "10.1.5.3";
+      const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
+
+      await pool.query(
+        `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING`,
+        [ipHash, TERMINO, "parlamento-ley-40001"],
+      );
+
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", ip)
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001", articuloId: idArticuloA });
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 1 });
+    });
+  });
+
+  describe("GET /api/admin/feedback — bordes", () => {
+    const ADMIN_KEY_BORDES = "clave-test-feedback-bordes";
+    // Términos de UNA sola palabra (sin guiones ni espacios): normalizarParaFeedback
+    // tokeniza por \p{L}\p{N}+ y descarta tokens de largo 1, así que un sufijo
+    // tipo "-a"/"-b" se perdería en la tokenización real y las tres filas
+    // colisionarían en la misma q_normalizada. Con una palabra completa por fila,
+    // q_normalizada == la palabra tal cual (single token, ya en minúsculas y sin
+    // tildes) — coincide exacto con lo que /api/buscar/* generaría para esa q.
+    const PREFIJO_BORDES = "zzzfeedbackbordes";
+    const Q_A = `${PREFIJO_BORDES}uno`;
+    const Q_B = `${PREFIJO_BORDES}dos`;
+    const Q_C = `${PREFIJO_BORDES}tres`;
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY_BORDES;
+      await pool.query(`DELETE FROM feedback_relevancia WHERE q_normalizada LIKE $1`, [`${PREFIJO_BORDES}%`]);
+      await pool.query(`DELETE FROM busquedas_log WHERE q_normalizada LIKE $1`, [`${PREFIJO_BORDES}%`]);
+
+      // 3 propuestas con votos distintos y ultima_vez creciente, para
+      // verificar el orden `votos DESC, ultima_vez DESC`.
+      await pool.query(
+        `INSERT INTO feedback_relevancia (fuente_id, q, q_normalizada, votos, ultima_vez)
+         VALUES ($1, $2, $2, $3, now() - ($4 || ' minutes')::interval)`,
+        ["parlamento-ley-40001", Q_A, 5, 10],
+      );
+      await pool.query(
+        `INSERT INTO feedback_relevancia (fuente_id, q, q_normalizada, votos, ultima_vez)
+         VALUES ($1, $2, $2, $3, now() - ($4 || ' minutes')::interval)`,
+        ["parlamento-ley-40001", Q_B, 5, 30],
+      );
+      await pool.query(
+        `INSERT INTO feedback_relevancia (fuente_id, q, q_normalizada, votos, ultima_vez)
+         VALUES ($1, $2, $2, $3, now() - ($4 || ' minutes')::interval)`,
+        ["parlamento-ley-40001", Q_C, 1, 5],
+      );
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM feedback_relevancia WHERE q_normalizada LIKE $1`, [`${PREFIJO_BORDES}%`]);
+      await pool.query(`DELETE FROM busquedas_log WHERE q_normalizada LIKE $1`, [`${PREFIJO_BORDES}%`]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("?estado=cualquiera → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/feedback?estado=cualquiera")
+        .set("X-Admin-Key", ADMIN_KEY_BORDES);
+      expect(r.status).toBe(400);
+    });
+
+    it("?pageSize=999 se clampea al tope 200, totalPages coherente con total", async () => {
+      const r = await request(app)
+        .get("/api/admin/feedback?pageSize=999")
+        .set("X-Admin-Key", ADMIN_KEY_BORDES);
+      expect(r.status).toBe(200);
+      expect(r.body.pageSize).toBe(200);
+      expect(r.body.totalPages).toBe(Math.max(1, Math.ceil(r.body.total / 200)));
+    });
+
+    it("orden votos DESC, ultima_vez DESC", async () => {
+      const r = await request(app)
+        .get("/api/admin/feedback?pageSize=200")
+        .set("X-Admin-Key", ADMIN_KEY_BORDES);
+      expect(r.status).toBe(200);
+      const filas = r.body.data.filter((f: { q_normalizada: string }) =>
+        f.q_normalizada.startsWith(PREFIJO_BORDES),
+      );
+      expect(filas.map((f: { q_normalizada: string }) => f.q_normalizada)).toEqual([
+        Q_A, // votos=5, ultima_vez más reciente entre los dos de votos=5
+        Q_B, // votos=5, ultima_vez más vieja
+        Q_C, // votos=1
+      ]);
+    });
+
+    it("el campo busquedas cuenta las filas de busquedas_log con esa q_normalizada; una q nunca buscada → 0", async () => {
+      // Q_C nunca se buscó vía /api/buscar/*: busquedas debe ser 0.
+      const antesSinBuscar = await request(app)
+        .get("/api/admin/feedback?pageSize=200")
+        .set("X-Admin-Key", ADMIN_KEY_BORDES);
+      const filaC = antesSinBuscar.body.data.find((f: { q_normalizada: string }) => f.q_normalizada === Q_C);
+      expect(filaC.busquedas).toBe(0);
+
+      // Generamos 2 búsquedas reales con la misma q_normalizada que Q_A
+      // (fire-and-forget: mismo patrón de espera que el test de
+      // busquedas_log más arriba en este archivo).
+      const antes = (
+        await pool.query("SELECT count(*)::int AS n FROM busquedas_log WHERE q_normalizada = $1", [Q_A])
+      ).rows[0].n as number;
+
+      await request(app).get(`/api/buscar/leyes?q=${Q_A}&pageSize=31`);
+      await request(app).get(`/api/buscar/leyes?q=${Q_A}&pageSize=32`);
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues < antes + 2; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        despues = (
+          await pool.query("SELECT count(*)::int AS n FROM busquedas_log WHERE q_normalizada = $1", [Q_A])
+        ).rows[0].n as number;
+      }
+      expect(despues).toBe(antes + 2);
+
+      const r = await request(app)
+        .get("/api/admin/feedback?pageSize=200")
+        .set("X-Admin-Key", ADMIN_KEY_BORDES);
+      const filaA = r.body.data.find((f: { q_normalizada: string }) => f.q_normalizada === Q_A);
+      expect(filaA.busquedas).toBe(antes + 2);
+    });
   });
 
   describe("log de búsquedas (busquedas_log)", () => {

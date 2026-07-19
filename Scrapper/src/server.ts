@@ -19,7 +19,7 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
-import { fusionarRRF } from "./ranking";
+import { fusionarRRF, factorBoost } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
@@ -440,16 +440,11 @@ const PENALIZACION_DEROGADA = 0.5;
  * usa el mismo piso alto (0.92, más exigente que UMBRAL_SIM_SEMANTICA=0.85)
  * porque acá el fallback es "match exacto de q_normalizada" — la rama
  * semántica solo entra si no hubo exacto, y necesita más certeza para no
- * promover una norma por una query apenas parecida. Techo logarítmico
- * (FACTOR_BOOST_MAX): una norma con muchísimos votos no puede dominar el
- * ranking por completo, solo subir hasta 1.5x. La escala está calibrada
- * para poco tráfico: cada voto ya pasó la moderación del admin, así que un
- * solo voto aprobado debe mover el ranking de forma visible (×1.24) — el
- * techo se alcanza con ~3 votos.
+ * promover una norma por una query apenas parecida. El factor de boost en sí
+ * (techo logarítmico + escala calibrada para poco tráfico) vive en
+ * `factorBoost()` (ranking.ts, el hogar de la lógica pura de ranking).
  */
 const UMBRAL_SIM_FEEDBACK = 0.92;
-const FACTOR_BOOST_MAX = 0.5;
-const FACTOR_BOOST_ESCALA = 0.35;
 
 /**
  * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
@@ -487,7 +482,7 @@ async function buscarFactoresAprobados(
       filas = sem.rows;
     }
     for (const fila of filas) {
-      const factor = 1 + Math.min(FACTOR_BOOST_MAX, Math.log(1 + fila.votos) * FACTOR_BOOST_ESCALA);
+      const factor = factorBoost(fila.votos);
       factores.set(fila.fuente_id, Math.max(factores.get(fila.fuente_id) ?? 1, factor));
     }
   } catch (e) {

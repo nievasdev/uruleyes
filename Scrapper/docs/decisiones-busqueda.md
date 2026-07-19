@@ -214,9 +214,9 @@ admin de confianza) que intentar detectar votos falsos en el momento.
   cae a similitud coseno del embedding de la query
   (`UMBRAL_SIM_FEEDBACK = 0.92`, más exigente que `UMBRAL_SIM_SEMANTICA`
   porque acá no hay una rama FTS de respaldo si el embedding se equivoca).
-- Techo logarítmico (`1 + min(0.5, log(1+votos)*0.35)` — escala calibrada
-  para poco tráfico: un voto aprobado ya mueve ×1.24, techo con ~3): una norma no
-  puede volverse indestructible a fuerza de votos, solo subir hasta 1.5x.
+- Techo logarítmico (`factorBoost()` en `ranking.ts`: `1 + min(0.5, log(1+votos)*0.35)`
+  — escala calibrada para poco tráfico: un voto aprobado ya mueve ×1.24, techo con ~3):
+  una norma no puede volverse indestructible a fuerza de votos, solo subir hasta 1.5x.
 - Nunca aplica en modo `'filtros'`. En `/api/buscar/articulos` el mapa
   `fuente_id → factor` se traduce a `Map<articulo_id, factor>` acotado a
   los ids YA candidatos de esa búsqueda (unión de los pools FTS y
