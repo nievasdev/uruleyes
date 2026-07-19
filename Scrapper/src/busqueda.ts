@@ -77,6 +77,15 @@ export const SINONIMOS: Record<string, string[]> = {
   usurpación: ["ocupación de inmuebles"],
   delivery: ["reparto", "repartidores"],
   echaron: ["despido", "despedir"],
+
+  // Tanda 2026-07: plataformas → término genérico de la normativa
+  // (las normas casi nunca nombran plataformas; hablan de "redes sociales")
+  whatsapp: ["redes sociales", "red social"],
+  facebook: ["redes sociales", "red social"],
+  instagram: ["redes sociales", "red social"],
+  twitter: ["redes sociales", "red social"],
+  tiktok: ["redes sociales", "red social"],
+  telegram: ["redes sociales", "red social", "mensajería"],
   despidieron: ["despido"],
 };
 
