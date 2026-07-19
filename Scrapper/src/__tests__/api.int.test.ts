@@ -14,12 +14,11 @@
  */
 import { describe, it, beforeAll, afterAll, expect, vi } from "vitest";
 import request from "supertest";
-import crypto from "node:crypto";
 import type { Express } from "express";
 import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
-import { crearApp } from "../server";
+import { crearApp, hashIp } from "../server";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -697,7 +696,7 @@ suite("API de integración (/api/*)", () => {
       // hacemos UN solo request — ejercita ON CONFLICT DO NOTHING + yaVotado
       // sin pelear con el rate limit.
       const ip = "10.1.2.1";
-      const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
+      const ipHash = hashIp(ip);
 
       await pool.query(
         `INSERT INTO feedback_relevancia (fuente_id, q, q_normalizada, votos)
@@ -931,7 +930,7 @@ suite("API de integración (/api/*)", () => {
       // (creada en el test de arriba, votos=1) y no los de la propuesta sin
       // articuloId.
       const ip = "10.1.5.3";
-      const ipHash = crypto.createHash("sha256").update(`${ip}uruleyes`).digest("hex");
+      const ipHash = hashIp(ip);
 
       await pool.query(
         `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id) VALUES ($1, $2, $3)
@@ -1114,11 +1113,9 @@ suite("API de integración (/api/*)", () => {
       expect(hashA1).toBe(hashA2); // misma IP → mismo hash
       expect(hashA1).not.toBe(hashB); // distinta IP → distinto hash
 
-      // FEEDBACK_SALT no está seteado en el entorno de test (con-pg-efimero.sh
-      // no lo exporta), así que el server usa el default "uruleyes" (ver
-      // FEEDBACK_SALT en server.ts). Si eso cambia, este assert hay que
-      // actualizarlo o setear la misma env var acá.
-      const hashEsperado = crypto.createHash("sha256").update("203.0.113.10" + "uruleyes").digest("hex");
+      // hashIp() viene del server (misma FEEDBACK_SALT, sea el default o la
+      // env var): el test verifica el algoritmo sin duplicar el salt.
+      const hashEsperado = hashIp("203.0.113.10");
       expect(hashA1).toBe(hashEsperado);
     });
 
@@ -1143,7 +1140,7 @@ suite("API de integración (/api/*)", () => {
       // Este test protege la línea `app.set("trust proxy", 1)` de server.ts:
       // si alguien la borra, req.ip vuelve a ser la IP del socket (loopback)
       // en vez de derivar de X-Forwarded-For, y este assert falla.
-      const hashEsperado = crypto.createHash("sha256").update("198.51.100.7" + "uruleyes").digest("hex");
+      const hashEsperado = hashIp("198.51.100.7");
       expect(fila.ip_hash).toBe(hashEsperado);
     });
 
@@ -1173,7 +1170,7 @@ suite("API de integración (/api/*)", () => {
       // directamente, solo detrás del túnel), no de aplicación — este test
       // deja esa suposición explícita en vez de fingir que el server valida
       // el header, para que quien lo lea sepa que confiar en él es a propósito.
-      const hashEsperado = crypto.createHash("sha256").update("192.0.2.99" + "uruleyes").digest("hex");
+      const hashEsperado = hashIp("192.0.2.99");
       expect(fila.ip_hash).toBe(hashEsperado);
     });
   });

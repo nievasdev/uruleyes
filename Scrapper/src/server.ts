@@ -148,18 +148,23 @@ function parsePaginacion(query: express.Request["query"]): { page: number; pageS
 /**
  * Salt para el hash de IPs (log de búsquedas + feedback): nunca se guarda la
  * IP cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
- * la correlación histórica de IPs) sin tocar código; default razonable para
- * dev/self-host donde no hay uno configurado.
+ * la correlación histórica de IPs) sin tocar código. El default es un valor
+ * aleatorio fijo (no adivinable como lo era "uruleyes"): el repo es privado,
+ * así que sirve como salt real sin exigir configuración — pero OJO: cambiarlo
+ * (o setear FEEDBACK_SALT) después de tener votos/logs reales huérfana todos
+ * los ip_hash existentes (dedup y usuariosUnicos cuentan de cero).
  */
-const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "uruleyes";
+const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "a2d54c9ca2426cd4dd8f14a08feba21bf2c7c441ba52b790";
 
 /** IP real del cliente, priorizando el header de Cloudflare (ver trust proxy arriba). */
 function ipReal(req: express.Request): string {
   return (req.headers["cf-connecting-ip"] as string | undefined) ?? req.ip ?? "desconocida";
 }
 
-/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda. */
-function hashIp(ip: string): string {
+/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda.
+ * Exportada para que los tests de integración calculen hashes esperados sin
+ * duplicar el salt (única fuente de verdad acá). */
+export function hashIp(ip: string): string {
   return crypto.createHash("sha256").update(`${ip}${FEEDBACK_SALT}`).digest("hex");
 }
 
