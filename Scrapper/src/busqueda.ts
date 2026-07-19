@@ -89,6 +89,19 @@ export const SINONIMOS: Record<string, string[]> = {
   despidieron: ["despido"],
 };
 
+/**
+ * Alias coloquiales de leyes conocidas → número de ley. Se aplican ANTES
+ * del pre-parser de identificadores: el alias se reescribe como
+ * "ley <numero>" y entra por el camino de match exacto sobre numero_ley.
+ * No van en SINONIMOS porque no son conceptos FTS — "luc" no aparece en
+ * el texto de los artículos, es el apodo de un identificador.
+ * Curado a mano; crece con quejas reales de búsquedas fallidas.
+ */
+export const ALIAS_LEYES: Record<string, number> = {
+  "luc": 19889,
+  "ley de urgente consideracion": 19889,
+};
+
 export interface QueryInterpretada {
   /** Texto conceptual que queda después de extraer filtros. */
   textoConceptual: string;
@@ -128,6 +141,31 @@ export interface QueryInterpretada {
  * del corpus, la palabra más parecida por trigramas (si la hay).
  */
 export type CorrectorTypos = (tokens: string[]) => Promise<Record<string, string>>;
+
+/** Regex del alias: límites de palabra, tolerancia de tildes en vocales
+ * y espacios flexibles ("consideración" matchea "consideracion"). */
+function regexAlias(alias: string): RegExp {
+  const conTilde: Record<string, string> = { a: "[aá]", e: "[eé]", i: "[ií]", o: "[oó]", u: "[uú]" };
+  const cuerpo = alias
+    .split(" ")
+    .map(p => p.replace(/[aeiou]/g, v => conTilde[v]))
+    .join("\\s+");
+  return new RegExp(`\\b${cuerpo}\\b`, "i");
+}
+
+// Alias más largos primero, para que la forma frase gane sobre la sigla.
+const ALIAS_COMPILADOS = Object.entries(ALIAS_LEYES)
+  .sort(([a], [b]) => b.length - a.length)
+  .map(([alias, numero]) => ({ re: regexAlias(alias), numero }));
+
+/** Reescribe el primer alias conocido ("la luc") como "ley <numero>" para
+ * que lo capture extraerNumeroLey (una sola ley por query, igual que ahí). */
+function aplicarAliasLeyes(q: string): string {
+  for (const { re, numero } of ALIAS_COMPILADOS) {
+    if (re.test(q)) return q.replace(re, ` ley ${numero} `);
+  }
+  return q;
+}
 
 /** Extrae "ley 19.889" / "ley nº 19889" / q numérico puro. */
 function extraerNumeroLey(q: string): { resto: string; numero: number | null } {
@@ -354,7 +392,7 @@ function comillasTsquery(termino: string): string {
  * "" si no quedan tokens conceptuales (query solo de filtros/identificador).
  */
 export function normalizarParaFeedback(q: string): string {
-  const conNumero = extraerNumeroLey(q);
+  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
@@ -375,7 +413,7 @@ export function normalizarParaFeedback(q: string): string {
  * arrendatario).
  */
 export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
-  const conNumero = extraerNumeroLey(q);
+  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
