@@ -344,14 +344,15 @@ function comillasTsquery(termino: string): string {
 }
 
 /**
- * Normaliza una query a una clave estable para el log de búsquedas (y el
- * futuro feedback de relevancia — ver docs/decisiones-busqueda.md): los
- * tokens conceptuales del pre-parser (mismos que alimentan el tsquery —
- * sin identificadores exactos ni filtros de fecha), sin tildes, ORDENADOS
+ * Normaliza una query a una clave estable para el log de búsquedas y el
+ * feedback de relevancia (ver docs/decisiones-busqueda.md): los tokens
+ * conceptuales del pre-parser (mismos que alimentan el tsquery — sin
+ * identificadores exactos ni filtros de fecha), sin tildes, ORDENADOS
  * alfabéticamente y unidos por espacio. Ordenar hace que "despido
  * indirecto" y "indirecto despido" mapeen a la misma clave — la relevancia
  * es sobre el conjunto de conceptos, no el orden de las palabras. Devuelve
- * "" si no quedan tokens conceptuales (query solo de filtros/identificador).
+ * "" si no quedan tokens conceptuales (query solo de filtros/identificador),
+ * caso en el que ni el log ni el feedback aplican sobre texto.
  */
 export function normalizarParaFeedback(q: string): string {
   const conNumero = extraerNumeroLey(q);

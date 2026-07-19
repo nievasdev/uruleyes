@@ -50,6 +50,33 @@ const SQL_FTS_CONFIG = `
   $$;
 `;
 
+/**
+ * Autocuración de feedback_relevancia/feedback_votos: esta feature nunca
+ * llegó a producción (rama feat/feedback-y-log-busquedas, sin merge), así
+ * que no hay datos reales que preservar al pasar del modelo auto-aplicado
+ * (agregado por articulo_id) al moderado (agregado por fuente_id + estado).
+ * Si la tabla existe pero le falta la columna fuente_id (esquema viejo), se
+ * DROPea y se recrea abajo con CREATE TABLE IF NOT EXISTS — mismo patrón
+ * autocurativo que el de los tsv viejos más arriba. Debe correr ANTES de
+ * SQL_TABLAS para que el IF NOT EXISTS de ahí vuelva a crearlas.
+ */
+const SQL_FEEDBACK_AUTOCURA = `
+  DO $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'feedback_relevancia')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_name = 'feedback_relevancia' AND column_name = 'fuente_id') THEN
+      DROP TABLE feedback_relevancia CASCADE;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'feedback_votos')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_name = 'feedback_votos' AND column_name = 'fuente_id') THEN
+      DROP TABLE feedback_votos CASCADE;
+    END IF;
+  END
+  $$;
+`;
+
 const SQL_TABLAS = `
   CREATE TABLE IF NOT EXISTS raw_parlamento_leyes_promulgadas (
       id              SERIAL PRIMARY KEY,
@@ -245,8 +272,8 @@ const SQL_TABLAS = `
   -- Log de búsquedas (fire-and-forget desde server.ts, ver docs/decisiones-busqueda.md):
   -- una fila por request a /api/buscar/*, sin bloquear la respuesta al cliente.
   -- ip_hash: sha256(ip real + FEEDBACK_SALT), NUNCA la IP cruda. q_normalizada
-  -- es la clave estable de la query (normalizarParaFeedback en busqueda.ts) para
-  -- poder agrupar búsquedas equivalentes y cruzar con feedback futuro.
+  -- reusa el mismo pipeline que el boost de feedback (normalizarParaFeedback en
+  -- busqueda.ts) para poder cruzar ambas tablas por esa columna a futuro.
   CREATE TABLE IF NOT EXISTS busquedas_log (
       id              BIGSERIAL PRIMARY KEY,
       ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -259,6 +286,44 @@ const SQL_TABLAS = `
   );
 
   CREATE INDEX IF NOT EXISTS idx_busquedas_log_ts ON busquedas_log (ts);
+
+  -- Feedback de relevancia (POST /api/feedback): un lawyer propone que una
+  -- NORMA (fuente_id) es la respuesta correcta para una query; articulo_id
+  -- es opcional (granularidad futura, no usada aún para boostear). MODERADO:
+  -- el voto solo crea/engorda una propuesta 'pendiente' — únicamente boostea
+  -- el ranking si un admin la pasa a 'aprobada' (ver /api/admin/feedback en
+  -- admin.ts y buscarFactoresAprobados en server.ts). q guarda la query tal
+  -- cual la escribió el primer votante (para leerla en el panel); q_normalizada
+  -- es la clave de agregación real. Unicidad vía índice único con COALESCE
+  -- (no UNIQUE de tabla: necesita la expresión) porque articulo_id es NULLABLE
+  -- y NULL nunca es igual a NULL en una UNIQUE constraint normal.
+  CREATE TABLE IF NOT EXISTS feedback_relevancia (
+      id              BIGSERIAL PRIMARY KEY,
+      fuente_id       TEXT NOT NULL REFERENCES leyes(fuente_id) ON DELETE CASCADE,
+      articulo_id     INT REFERENCES leyes_articulos(id) ON DELETE CASCADE,
+      q               TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      estado          TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aprobada', 'rechazada')),
+      votos           INT NOT NULL DEFAULT 1,
+      primera_vez     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ultima_vez      TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_relevancia_clave
+      ON feedback_relevancia (q_normalizada, fuente_id, (COALESCE(articulo_id, 0)));
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_estado ON feedback_relevancia(estado);
+
+  -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
+  -- infle el contador de feedback_relevancia votando repetido la misma query
+  -- sobre la misma norma (independiente del articulo_id puntual).
+  CREATE TABLE IF NOT EXISTS feedback_votos (
+      ip_hash         TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      fuente_id       TEXT NOT NULL,
+      ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (ip_hash, q_normalizada, fuente_id)
+  );
 `;
 
 /**
@@ -283,10 +348,22 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_leyes_embedding
       ON leyes USING hnsw (embedding vector_cosine_ops);
+
+  -- Embedding de la query que originó cada feedback_relevancia, para el
+  -- boost de ranking cuando la query actual no matchea EXACTO ninguna
+  -- q_normalizada previa (ver /api/feedback en server.ts): similitud coseno
+  -- >= UMBRAL_SIM_FEEDBACK contra queries pasadas con votos. Igual criterio
+  -- de degradación que el resto: si pgvector no está, el boost solo usa
+  -- match exacto de q_normalizada.
+  ALTER TABLE feedback_relevancia ADD COLUMN IF NOT EXISTS q_embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
+      ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
 `;
 
 export async function ejecutarMigraciones(): Promise<void> {
   await pool.query(SQL_FTS_CONFIG);
+  await pool.query(SQL_FEEDBACK_AUTOCURA);
   await pool.query(SQL_TABLAS);
   try {
     await pool.query(SQL_VECTOR);

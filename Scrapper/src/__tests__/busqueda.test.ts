@@ -356,6 +356,14 @@ describe("normalizarParaFeedback", () => {
     expect(normalizarParaFeedback("ley 19.889")).toBe("");
     expect(normalizarParaFeedback("19889")).toBe("");
   });
+
+  it("una query con filtro + texto conceptual conserva solo el texto conceptual", () => {
+    expect(normalizarParaFeedback("ley 19.889 despido")).toBe(normalizarParaFeedback("despido"));
+  });
+
+  it("stopwords no dejan clave (queda vacía)", () => {
+    expect(normalizarParaFeedback("de la el")).toBe("");
+  });
 });
 
 describe("SINONIMOS", () => {

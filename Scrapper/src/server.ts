@@ -19,8 +19,9 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
-import { fusionarRRF } from "./ranking";
+import { fusionarRRF, factorBoost } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
+import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
 
 dotenv.config();
@@ -48,6 +49,10 @@ app.set("trust proxy", 1);
 // Se lee process.env.CLIENT_SECRET acá (no una vez al importar el módulo)
 // por consistencia con el resto del archivo; off por defecto sin la env var.
 app.use(crearVerificadorSecretCliente(process.env.CLIENT_SECRET));
+
+// Solo POST /api/feedback manda body JSON; un límite chico evita que un
+// cliente mande payloads gigantes a un endpoint pensado para {q, articuloId}.
+app.use(express.json({ limit: "10kb" }));
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
@@ -141,20 +146,25 @@ function parsePaginacion(query: express.Request["query"]): { page: number; pageS
 }
 
 /**
- * Salt para el hash de IPs del log de búsquedas: nunca se guarda la IP
- * cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
- * la correlación histórica de IPs) sin tocar código; default razonable para
- * dev/self-host donde no hay uno configurado.
+ * Salt para el hash de IPs (log de búsquedas + feedback): nunca se guarda la
+ * IP cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
+ * la correlación histórica de IPs) sin tocar código. El default es un valor
+ * aleatorio fijo (no adivinable como lo era "uruleyes"): el repo es privado,
+ * así que sirve como salt real sin exigir configuración — pero OJO: cambiarlo
+ * (o setear FEEDBACK_SALT) después de tener votos/logs reales huérfana todos
+ * los ip_hash existentes (dedup y usuariosUnicos cuentan de cero).
  */
-const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "uruleyes";
+const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "a2d54c9ca2426cd4dd8f14a08feba21bf2c7c441ba52b790";
 
 /** IP real del cliente, priorizando el header de Cloudflare (ver trust proxy arriba). */
 function ipReal(req: express.Request): string {
   return (req.headers["cf-connecting-ip"] as string | undefined) ?? req.ip ?? "desconocida";
 }
 
-/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda. */
-function hashIp(ip: string): string {
+/** sha256(ip + FEEDBACK_SALT) en hex — la IP cruda nunca se loguea ni se guarda.
+ * Exportada para que los tests de integración calculen hashes esperados sin
+ * duplicar el salt (única fuente de verdad acá). */
+export function hashIp(ip: string): string {
   return crypto.createHash("sha256").update(`${ip}${FEEDBACK_SALT}`).digest("hex");
 }
 
@@ -427,6 +437,66 @@ const PESO_RAMA_SEMANTICA = 0.5;
 const PENALIZACION_DEROGADA = 0.5;
 
 /**
+ * Boost por feedback de relevancia MODERADO (ver docs/decisiones-busqueda.md):
+ * espejo de PENALIZACION_DEROGADA pero en la dirección contraria, y solo para
+ * propuestas con estado='aprobada' (aprobadas a mano desde el panel interno,
+ * /api/admin/feedback en admin.ts — el voto de un usuario solo crea/engorda
+ * una propuesta 'pendiente', nunca boostea por sí solo). UMBRAL_SIM_FEEDBACK
+ * usa el mismo piso alto (0.92, más exigente que UMBRAL_SIM_SEMANTICA=0.85)
+ * porque acá el fallback es "match exacto de q_normalizada" — la rama
+ * semántica solo entra si no hubo exacto, y necesita más certeza para no
+ * promover una norma por una query apenas parecida. El factor de boost en sí
+ * (techo logarítmico + escala calibrada para poco tráfico) vive en
+ * `factorBoost()` (ranking.ts, el hogar de la lógica pura de ranking).
+ */
+const UMBRAL_SIM_FEEDBACK = 0.92;
+
+/**
+ * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
+ * cuya q_normalizada matchea la query actual (exacto primero; si no hay
+ * ninguno y hay embeddings operativos, cae a similitud coseno del embedding
+ * de la query >= UMBRAL_SIM_FEEDBACK). Reusado por /api/buscar/leyes y
+ * /api/buscar/articulos — cada handler decide cómo mapear fuente_id a su
+ * propia unidad de resultado (norma completa vs. artículos candidatos).
+ * Nunca rompe la búsqueda: cualquier error se atrapa y degrada a "sin boost".
+ */
+async function buscarFactoresAprobados(
+  qOriginal: string,
+  usarSemantica: boolean,
+  obtenerVecConsulta: () => Promise<number[]>
+): Promise<Map<string, number>> {
+  const factores = new Map<string, number>();
+  const qNormalizada = normalizarParaFeedback(qOriginal);
+  if (!qNormalizada) return factores;
+  try {
+    const exacto = await pool.query<{ fuente_id: string; votos: number }>(
+      `SELECT fuente_id, votos FROM feedback_relevancia WHERE q_normalizada = $1 AND estado = 'aprobada'`,
+      [qNormalizada]
+    );
+    let filas = exacto.rows;
+    if (filas.length === 0 && usarSemantica) {
+      const vec = await obtenerVecConsulta();
+      const sem = await pool.query<{ fuente_id: string; votos: number }>(
+        `SELECT fuente_id, votos FROM feedback_relevancia
+         WHERE estado = 'aprobada' AND q_embedding IS NOT NULL
+           AND 1 - (q_embedding <=> $1::vector) >= $2
+         ORDER BY q_embedding <=> $1::vector
+         LIMIT 20`,
+        [vectorALiteral(vec), UMBRAL_SIM_FEEDBACK]
+      );
+      filas = sem.rows;
+    }
+    for (const fila of filas) {
+      const factor = factorBoost(fila.votos);
+      factores.set(fila.fuente_id, Math.max(factores.get(fila.fuente_id) ?? 1, factor));
+    }
+  } catch (e) {
+    console.warn(`⚠ Boost de feedback omitido: ${(e as Error).message}`);
+  }
+  return factores;
+}
+
+/**
  * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
  * un embedding calculado). Cacheado 60s para no consultar por request.
  */
@@ -557,6 +627,21 @@ app.get("/api/buscar/leyes", async (req, res) => {
   let interp = await interpretarQuery(q, corregirTypos);
   let plan = planificarTsquery(interp);
 
+  // Boost por feedback aprobado: se calcula UNA sola vez, con la q ORIGINAL
+  // del usuario (la que efectivamente se votó) y la interpretación inicial —
+  // no se recalcula si la cascada "sin comillas" más abajo reinterpreta la
+  // query, a propósito (ver docs/decisiones-busqueda.md). Vacío en modo
+  // 'filtros' (sin texto conceptual, nada que boostear).
+  const usarSemanticaLeyes = await haySemantica();
+  let vecConsultaLeyes: number[] | null = null;
+  async function obtenerVecConsultaLeyes(): Promise<number[]> {
+    if (!vecConsultaLeyes) vecConsultaLeyes = await embeberConsulta(interp.textoConceptual);
+    return vecConsultaLeyes;
+  }
+  const factoresPorFuente = plan.texto
+    ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
+    : new Map<string, number>();
+
   /**
    * Arma el WHERE compartido (texto + numero_ley + fechas). `incluirTipo`
    * se apaga para el conteo por tipo_norma (`contarPorTipo`), que necesita
@@ -649,6 +734,11 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const { where, expr } = construirWhereBase(texto, params, true);
     if (where.length === 0) return null;
 
+    // Snapshot de params ANTES de agregar los arrays del boost: la query de
+    // conteo no necesita el JOIN de factores (no cambia cuántas filas matchean),
+    // así que usa este snapshot y no los params extra de abajo.
+    const paramsConteo = [...params];
+
     const whereSql = where.join(" AND ");
     // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
     // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
@@ -657,11 +747,28 @@ app.get("/api/buscar/leyes", async (req, res) => {
     // sigue siendo útil para casi todas las leyes (las grandes pierden el
     // resaltado solo si el término aparece muy profundo; el título pesa A).
     const HEADLINE_MAX_CHARS = 8000;
-    // El rank publicado ya incluye la penalización por derogación, así el
-    // orden que ve el cliente es exactamente el rank que se le informa.
+
+    // Boost por feedback aprobado: SOLO cuando hay expr (nunca en modo
+    // 'filtros'). Join paramétrico con arrays paralelos fuente_id/factor vía
+    // unnest — nada de interpolar strings. Si el mapa está vacío (no hubo
+    // match aprobado, o pgvector no disponible), el JOIN ni se agrega.
+    let joinFactor = "";
+    let factorExpr = "1";
+    if (expr && factoresPorFuente.size > 0) {
+      const fuentes = [...factoresPorFuente.keys()];
+      const factoresArr = fuentes.map(f => factoresPorFuente.get(f) as number);
+      params.push(fuentes, factoresArr);
+      joinFactor = `LEFT JOIN (SELECT * FROM unnest($${params.length - 1}::text[], $${params.length}::float[]) AS ff(fuente_id, factor)) ff ON ff.fuente_id = l.fuente_id`;
+      factorExpr = "COALESCE(ff.factor, 1)";
+    }
+
+    // El rank publicado ya incluye la penalización por derogación y el boost
+    // de feedback, así el orden que ve el cliente es exactamente el rank que
+    // se le informa.
     const columnas = expr
       ? `ts_rank(l.tsv, ${expr})
-           * CASE WHEN l.vigencia = 'derogada' THEN ${PENALIZACION_DEROGADA} ELSE 1 END AS rank,
+           * CASE WHEN l.vigencia = 'derogada' THEN ${PENALIZACION_DEROGADA} ELSE 1 END
+           * ${factorExpr} AS rank,
          ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
                      'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`
       : `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
@@ -673,12 +780,13 @@ app.get("/api/buscar/leyes", async (req, res) => {
                 l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
                 l.derogada_por, ${columnas}
          FROM leyes l
+         ${joinFactor}
          WHERE ${whereSql}
          ORDER BY ${orden}
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, pageSize, offset]
       ),
-      pool.query(`SELECT count(*)::int AS total FROM leyes l WHERE ${whereSql}`, params),
+      pool.query(`SELECT count(*)::int AS total FROM leyes l WHERE ${whereSql}`, paramsConteo),
     ]);
 
     return { filas: filasRes.rows, total: totalRes.rows[0].total as number };
@@ -942,9 +1050,18 @@ app.get("/api/buscar/articulos", async (req, res) => {
     return r.rows[0].total;
   }
 
+  // Embedding de la query: se computa una sola vez y se reusa tanto para la
+  // rama semántica como para el boost de feedback (buscarPromovidos), que
+  // solo lo necesita si no hubo match exacto de q_normalizada.
+  let vecConsulta: number[] | null = null;
+  async function obtenerVecConsulta(): Promise<number[]> {
+    if (!vecConsulta) vecConsulta = await embeberConsulta(interp.textoConceptual);
+    return vecConsulta;
+  }
+
   /** Ids candidatos por similitud coseno de embeddings. */
   async function idsSemantica(): Promise<number[]> {
-    const vec = await embeberConsulta(interp.textoConceptual);
+    const vec = await obtenerVecConsulta();
     const params: unknown[] = [vectorALiteral(vec)];
     const where = [
       "a.embedding IS NOT NULL",
@@ -981,6 +1098,35 @@ app.get("/api/buscar/articulos", async (req, res) => {
   }
 
   /**
+   * Boost por feedback de relevancia (norma → artículos candidatos): obtiene
+   * el mapa fuente_id → factor de propuestas APROBADAS (buscarFactoresAprobados
+   * arriba) y lo traduce a un Map<articulo_id, factor> — SOLO sobre los ids ya
+   * candidatos de esta búsqueda (ftsIds ∪ semIds), nunca sobre todos los
+   * artículos de la norma completa. Todo artículo candidato de una norma
+   * promovida recibe el mismo factor. Nunca se llama en modo 'filtros' (ya
+   * retornó antes). Cualquier error se atrapa y degrada a "sin boost".
+   */
+  async function buscarPromovidos(qOriginal: string, candidatosIds: number[]): Promise<Map<number, number>> {
+    const promovidos = new Map<number, number>();
+    if (candidatosIds.length === 0) return promovidos;
+    const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecConsulta);
+    if (factoresPorFuente.size === 0) return promovidos;
+    try {
+      const r = await pool.query<{ id: number; fuente_id: string }>(
+        `SELECT id, fuente_id FROM leyes_articulos WHERE id = ANY($1)`,
+        [candidatosIds]
+      );
+      for (const fila of r.rows) {
+        const factor = factoresPorFuente.get(fila.fuente_id);
+        if (factor !== undefined) promovidos.set(fila.id, factor);
+      }
+    } catch (e) {
+      console.warn(`⚠ Boost de feedback omitido (mapeo a artículos): ${(e as Error).message}`);
+    }
+    return promovidos;
+  }
+
+  /**
    * Corre la cascada FTS(AND→OR) + semántica + fusión RRF + paginación para
    * el plan/interp ACTUALES (lee `plan`/`interp`/`usarSemantica` del scope
    * externo, no por parámetro, para que la re-interpretación "sin comillas"
@@ -1013,7 +1159,11 @@ app.get("/api/buscar/articulos", async (req, res) => {
     const ftsVacio = ftsIds.length === 0;
 
     const semIds = usarSemantica ? await idsSemantica() : [];
-    const penalizados = await idsDerogados([...new Set([...ftsIds, ...semIds])]);
+    const candidatos = [...new Set([...ftsIds, ...semIds])];
+    const penalizados = await idsDerogados(candidatos);
+    // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
+    // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
+    const promovidos = await buscarPromovidos(q ?? "", candidatos);
 
     // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
     const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
@@ -1021,6 +1171,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
       pesoSemantica: PESO_RAMA_SEMANTICA,
       penalizados,
       factorPenalizacion: PENALIZACION_DEROGADA,
+      promovidos,
     });
 
     // `total` = tamaño de la lista fusionada: es navegable de punta a punta
@@ -1092,6 +1243,132 @@ app.get("/api/buscar/articulos", async (req, res) => {
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
   registrarBusqueda(req, "articulos", q, modo, resultado.total);
+});
+
+/**
+ * Cooldown de voto por IP: como mucho un voto cada VENTANA_FEEDBACK_MS,
+ * independientemente de la query o el artículo — evita que un cliente
+ * infle feedback_relevancia en ráfaga. Extraído a rate-limit.ts (puro,
+ * con reloj inyectable) para poder testearlo en unidad sin timers reales.
+ */
+const VENTANA_FEEDBACK_MS = 90_000;
+const limitadorFeedback = crearLimitadorCooldown(VENTANA_FEEDBACK_MS);
+
+/**
+ * POST /api/feedback { q, fuenteId, articuloId? }: un lawyer PROPONE que una
+ * norma (opcionalmente un artículo puntual, granularidad futura) es la
+ * respuesta correcta para esa búsqueda. El voto SOLO crea/engorda una
+ * propuesta 'pendiente' en feedback_relevancia — nunca boostea el ranking
+ * por sí solo; boostea recién cuando un admin la aprueba desde el panel
+ * (/api/admin/feedback/:id/aprobar en admin.ts, ver buscarFactoresAprobados
+ * en server.ts). Nunca confía en nada calculado del lado cliente (ni
+ * q_normalizada ni un eventual embedding): todo se recalcula server-side.
+ */
+app.post("/api/feedback", async (req, res) => {
+  const ipHash = hashIp(ipReal(req));
+
+  const cooldown = limitadorFeedback.intentar(ipHash);
+  if (!cooldown.permitido) {
+    res.set("Retry-After", String(Math.ceil(cooldown.esperaMs / 1000)));
+    res.status(429).json({ error: "Esperá un momento antes de votar de nuevo" });
+    return;
+  }
+
+  const q = typeof req.body?.q === "string" ? req.body.q.trim() : "";
+  const fuenteId = typeof req.body?.fuenteId === "string" ? req.body.fuenteId.trim() : "";
+  const articuloIdRaw = req.body?.articuloId;
+  const tieneArticuloId = articuloIdRaw !== undefined && articuloIdRaw !== null;
+  const articuloId = tieneArticuloId ? Number(articuloIdRaw) : null;
+
+  if (!q || q.length > 500) {
+    res.status(400).json({ error: "q inválido (no vacío, máximo 500 caracteres)" });
+    return;
+  }
+  if (!fuenteId) {
+    res.status(400).json({ error: "fuenteId inválido (no vacío)" });
+    return;
+  }
+  if (tieneArticuloId && (!Number.isInteger(articuloId) || (articuloId as number) <= 0)) {
+    res.status(400).json({ error: "articuloId inválido (entero positivo)" });
+    return;
+  }
+
+  const qNormalizada = normalizarParaFeedback(q);
+  if (!qNormalizada) {
+    res.status(400).json({
+      error: "El feedback no aplica a búsquedas por identificador exacto o sin términos conceptuales",
+    });
+    return;
+  }
+
+  const norma = await pool.query("SELECT 1 FROM leyes WHERE fuente_id = $1", [fuenteId]);
+  if (norma.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa norma" });
+    return;
+  }
+
+  if (tieneArticuloId) {
+    const articulo = await pool.query(
+      "SELECT 1 FROM leyes_articulos WHERE id = $1 AND fuente_id = $2",
+      [articuloId, fuenteId]
+    );
+    if (articulo.rows.length === 0) {
+      res.status(400).json({ error: "articuloId no existe o no pertenece a esa norma" });
+      return;
+    }
+  }
+
+  const votoPrevio = await pool.query(
+    `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT DO NOTHING
+     RETURNING 1`,
+    [ipHash, qNormalizada, fuenteId]
+  );
+  if (votoPrevio.rows.length === 0) {
+    // Ya había votado exactamente esto antes: no suma de nuevo.
+    const previo = await pool.query<{ votos: number }>(
+      `SELECT votos FROM feedback_relevancia
+       WHERE q_normalizada = $1 AND fuente_id = $2 AND COALESCE(articulo_id, 0) = COALESCE($3::int, 0)`,
+      [qNormalizada, fuenteId, articuloId]
+    );
+    res.status(200).json({ ok: true, yaVotado: true, votos: previo.rows[0]?.votos ?? 0 });
+    return;
+  }
+
+  // Voto nuevo: embedding server-side (nunca confiar en uno del cliente),
+  // solo si pgvector está operativo (degradación limpia si no).
+  let qEmbedding: number[] | null = null;
+  if (await semanticaDisponible()) {
+    try {
+      qEmbedding = await embeberConsulta(qNormalizada);
+    } catch (e) {
+      console.warn(`⚠ No se pudo embeber la query de feedback: ${(e as Error).message}`);
+    }
+  }
+
+  // q solo se guarda en el INSERT inicial (la query tal cual la escribió el
+  // primer votante, para leerla en el panel) — el DO UPDATE no la toca. El
+  // estado tampoco se toca acá: una propuesta rechazada que recibe más votos
+  // sigue rechazada; una aprobada sigue aprobada y su factor de boost crece.
+  const resultado = await pool.query<{ votos: number }>(
+    qEmbedding
+      ? `INSERT INTO feedback_relevancia (fuente_id, articulo_id, q, q_normalizada, votos, q_embedding)
+         VALUES ($1, $2, $3, $4, 1, $5::vector)
+         ON CONFLICT (q_normalizada, fuente_id, (COALESCE(articulo_id, 0)))
+         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now(), q_embedding = $5::vector
+         RETURNING votos`
+      : `INSERT INTO feedback_relevancia (fuente_id, articulo_id, q, q_normalizada, votos)
+         VALUES ($1, $2, $3, $4, 1)
+         ON CONFLICT (q_normalizada, fuente_id, (COALESCE(articulo_id, 0)))
+         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now()
+         RETURNING votos`,
+    qEmbedding
+      ? [fuenteId, articuloId, q, qNormalizada, vectorALiteral(qEmbedding)]
+      : [fuenteId, articuloId, q, qNormalizada]
+  );
+
+  res.status(201).json({ ok: true, votos: resultado.rows[0].votos });
 });
 
 /**

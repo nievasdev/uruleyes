@@ -3,7 +3,7 @@
  * la búsqueda de artículos. Puro: no toca DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { fusionarRRF, totalCoincidencias } from "../ranking";
+import { fusionarRRF, totalCoincidencias, factorBoost } from "../ranking";
 
 const OPTS = { k: 60, pesoSemantica: 0.5 };
 
@@ -82,6 +82,94 @@ describe("fusionarRRF", () => {
       factorPenalizacion: 0.5,
     });
     expect(ordenados[0]).toBe(1);
+  });
+});
+
+describe("fusionarRRF — promovidos (boost por feedback)", () => {
+  it("un id promovido sube por encima de uno mejor rankeado en FTS", () => {
+    // 2 está en la posición 1 de FTS (score 1/61), 1 en la 0 (score 1/60).
+    // Con factor 1.5 sobre 2: 1.5/61 > 1/60? 1.5/61=0.0246, 1/60=0.0167 → sube.
+    const { ordenados } = fusionarRRF([1, 2, 3], [], {
+      ...OPTS,
+      promovidos: new Map([[2, 1.5]]),
+    });
+    expect(ordenados[0]).toBe(2);
+  });
+
+  it("respeta el techo: factores enormes no rompen el orden más allá de lo esperado", () => {
+    const { ordenados: base } = fusionarRRF([1, 2], [], OPTS);
+    const { ordenados: boosteado } = fusionarRRF([1, 2], [], {
+      ...OPTS,
+      promovidos: new Map([[2, 1.5]]), // factor máximo real (1 + 0.5)
+    });
+    expect(base).toEqual([1, 2]);
+    expect(boosteado).toEqual([2, 1]);
+  });
+
+  it("factor <= 1 no promueve nada", () => {
+    const { ordenados } = fusionarRRF([1, 2, 3], [], {
+      ...OPTS,
+      promovidos: new Map([[2, 1]]),
+    });
+    expect(ordenados).toEqual([1, 2, 3]);
+  });
+
+  it("interactúa con penalizados: un id penalizado Y promovido aplica ambos factores", () => {
+    // 1 está penalizado (0.5x) y promovido (1.5x): score neto *0.75, cae debajo de 2.
+    const { ordenados } = fusionarRRF([1, 2, 3], [], {
+      ...OPTS,
+      penalizados: new Set([1]),
+      factorPenalizacion: 0.5,
+      promovidos: new Map([[1, 1.5]]),
+    });
+    expect(ordenados[0]).toBe(2);
+  });
+
+  it("promovido que no aparece en ninguna rama no se agrega a la lista", () => {
+    const { ordenados } = fusionarRRF([1, 2], [], {
+      ...OPTS,
+      promovidos: new Map([[999, 2]]),
+    });
+    expect(ordenados).toEqual([1, 2]);
+  });
+
+  it("sin promovidos el orden queda intacto", () => {
+    expect(fusionarRRF([1, 2, 3], [], OPTS).ordenados).toEqual([1, 2, 3]);
+  });
+});
+
+describe("factorBoost", () => {
+  // Fija la calibración de FACTOR_BOOST_MAX/ESCALA (server.ts): el techo
+  // anti-dominación (×1.5) y la escala pensada para poco tráfico, donde un
+  // solo voto aprobado ya debe mover el ranking de forma visible.
+
+  it("0 votos → sin boost (factor 1 exacto)", () => {
+    expect(factorBoost(0)).toBe(1);
+  });
+
+  it("1 voto → ≈1.2426 (un solo voto aprobado ya mueve el ranking visiblemente)", () => {
+    expect(factorBoost(1)).toBeCloseTo(1.2426, 3);
+  });
+
+  it("3 votos → ≈1.485 (todavía no llegó al techo)", () => {
+    expect(factorBoost(3)).toBeCloseTo(1.485, 3);
+  });
+
+  it("4 votos → 1.5 exacto (el techo ya capea: log(5)*0.35 ≈ 0.563 > 0.5)", () => {
+    expect(factorBoost(4)).toBe(1.5);
+  });
+
+  it("100 votos → 1.5 (el techo aguanta aunque el tráfico sea enorme)", () => {
+    expect(factorBoost(100)).toBe(1.5);
+  });
+
+  it("es no-decreciente entre 0 y 10 votos", () => {
+    let anterior = -Infinity;
+    for (let v = 0; v <= 10; v++) {
+      const actual = factorBoost(v);
+      expect(actual).toBeGreaterThanOrEqual(anterior);
+      anterior = actual;
+    }
   });
 });
 

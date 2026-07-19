@@ -164,19 +164,78 @@ CPU, sin LLM generativo ni API externa):
   compila desde el fuente (no está en los repos de Arch):
   `git clone https://github.com/pgvector/pgvector && make && sudo make install`.
 
-## Log de búsquedas
+## Log de búsquedas + feedback de relevancia MODERADO (boost)
 
-Cada request a `/api/buscar/*` deja una fila en `busquedas_log` — la materia
-prima para engordar `SINONIMOS` con búsquedas reales fallidas (punto 1 de la
-hoja de ruta) y, a futuro, para feedback de relevancia:
+Espejo, en la dirección contraria, de la penalización por derogación
+(`PENALIZACION_DEROGADA`, `promovidos` en `ranking.ts` es simétrico a
+`penalizados`): en vez de hundir artículos de normas derogadas, sube
+normas que usuarios reales propusieron como la respuesta correcta para
+una query (`POST /api/feedback`) — pero MODERADO: el voto de un usuario
+solo crea/engorda una PROPUESTA `pendiente`; el boost real solo se activa
+cuando un admin la aprueba desde el panel interno (`/api/admin/feedback`).
 
-- Fire-and-forget, después de `res.json()`: un INSERT lento o fallido jamás
-  afecta la respuesta al cliente (el catch solo hace `console.warn`).
-- Nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)` (salt rotable por env).
-- `q_normalizada` (`normalizarParaFeedback()` en `busqueda.ts`) reusa el mismo
-  pre-parser que alimenta el `tsquery`, así que la clave es estable frente a
-  orden de palabras y tildes, y vacía para queries de solo-identificador —
-  permite agrupar búsquedas conceptualmente equivalentes.
+**Por qué moderado y no auto-aplicado** (como en la primera versión de esta
+feature, nunca llegó a producción): sin cuentas de usuario ni ningún costo
+por votar, un boost auto-aplicado es trivialmente gameable — cualquiera
+puede inflar `votos` para un artículo/norma que no es la respuesta correcta
+(spam, competencia entre estudios, broma). La moderación agrega una
+revisión humana barata (un admin ve `q`, cuántas veces se buscó esa query
+en `busquedas_log`, y la norma propuesta, y aprueba/rechaza) sin necesitar
+cuentas ni CAPTCHAs — el control de calidad se mueve del momento del voto
+al momento de la aprobación, que es mucho más barato de asegurar (un solo
+admin de confianza) que intentar detectar votos falsos en el momento.
+
+- Cada `/api/buscar/*` loguea (fire-and-forget, después de `res.json()`) en
+  `busquedas_log`: nunca la IP cruda, solo `sha256(ip + FEEDBACK_SALT)`. El log
+  es además la materia prima para engordar `SINONIMOS` con búsquedas reales
+  fallidas (punto 1 de la hoja de ruta) y para que el admin vea cuántas veces
+  se buscó una query al moderar una propuesta.
+- El feedback se agrega por norma (`fuente_id`), no por artículo puntual ni
+  por usuario (no hay cuentas en este producto): `articulo_id` es opcional,
+  pensado para granularidad futura, pero hoy el boost es siempre a nivel
+  norma completa. La clave de agregación es
+  `(q_normalizada, fuente_id, COALESCE(articulo_id, 0))` — un índice único
+  con expresión (no una `UNIQUE` de tabla, que no puede referenciar
+  `COALESCE`) porque `articulo_id` es NULLABLE y `NULL` nunca es igual a sí
+  mismo en una `UNIQUE` normal. `normalizarParaFeedback()` en `busqueda.ts`
+  reusa el mismo pre-parser que alimenta el `tsquery`, así que la clave es
+  estable frente a orden de palabras y tildes, y vacía para queries de
+  solo-identificador (no tiene sentido "votar" un lookup exacto por número
+  de ley).
+- `estado` ∈ `pendiente | aprobada | rechazada` (default `pendiente`). Votar
+  de nuevo sobre una propuesta ya moderada NO le toca el `estado` — solo
+  suma `votos`: una rechazada que sigue recibiendo votos sigue rechazada
+  (visible para el admin como señal de que tal vez merece revisarse de
+  nuevo), una aprobada sigue aprobada y su factor de boost sigue creciendo
+  con el logaritmo de los votos.
+- `buscarFactoresAprobados()` en `server.ts` (compartida por ambos
+  endpoints de búsqueda) solo mira `estado = 'aprobada'`: match exacto de
+  `q_normalizada` primero; solo si no hay ninguno y hay pgvector operativo,
+  cae a similitud coseno del embedding de la query
+  (`UMBRAL_SIM_FEEDBACK = 0.92`, más exigente que `UMBRAL_SIM_SEMANTICA`
+  porque acá no hay una rama FTS de respaldo si el embedding se equivoca).
+- Techo logarítmico (`factorBoost()` en `ranking.ts`: `1 + min(0.5, log(1+votos)*0.35)`
+  — escala calibrada para poco tráfico: un voto aprobado ya mueve ×1.24, techo con ~3):
+  una norma no puede volverse indestructible a fuerza de votos, solo subir hasta 1.5x.
+- Nunca aplica en modo `'filtros'`. En `/api/buscar/articulos` el mapa
+  `fuente_id → factor` se traduce a `Map<articulo_id, factor>` acotado a
+  los ids YA candidatos de esa búsqueda (unión de los pools FTS y
+  semántico) — nunca se traen todos los artículos de la norma completa,
+  para no pagar esa query sobre normas grandes. En `/api/buscar/leyes` el
+  mapa se calcula UNA sola vez con la `q` ORIGINAL del usuario (la que
+  efectivamente se votó, no la reinterpretación "sin comillas" de la
+  cascada de abajo) y se inyecta en la query de ranking con un
+  `unnest($fuentes::text[], $factores::float[])` parametrizado (nunca
+  interpolando strings), multiplicando el `rank` publicado.
+- Rate limit de un voto por IP cada 90s (`rate-limit.ts`, cooldown puro con
+  reloj inyectable) — más simple que el rate limit por ventana fija de
+  `middleware.ts`, porque acá alcanza con "no votes de nuevo tan rápido".
+- Moderación: `GET /api/admin/feedback?estado=` lista propuestas (con
+  `titulo`/`numero_ley` de la norma y `busquedas` = cuántas veces se
+  buscó esa `q_normalizada`, señal para decidir); `POST
+  /api/admin/feedback/:id/aprobar|rechazar` cambia el `estado` —
+  idempotente y reversible (aprobar una rechazada, o viceversa, revierte
+  el efecto sobre el ranking en el próximo request).
 
 ## Hoja de ruta
 
