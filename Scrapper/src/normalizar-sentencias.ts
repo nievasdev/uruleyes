@@ -59,7 +59,11 @@ async function guardarSentencia(fuenteId: string, html: string): Promise<"ok" | 
   const ficha = parsearFicha(html);
   if (!ficha || !ficha.numero) return "sin_ficha";
 
-  const { anio } = normalizarNumero(ficha.numero);
+  const { numero, anio, prefijo } = normalizarNumero(ficha.numero);
+  // El año ya va en su propia columna: `numero` guarda solo el número (con el
+  // prefijo "i"/"SEF" si lo trae). Si el formato no parsea (anio === null) se
+  // guarda el crudo para no perder el dato.
+  const numeroLimpio = anio === null ? ficha.numero : `${prefijo}${numero}`;
   const citas = extraerCitas(ficha.texto);
 
   const cliente = await pool.connect();
@@ -86,7 +90,7 @@ async function guardarSentencia(fuenteId: string, html: string): Promise<"ok" | 
       `,
       [
         fuenteId,
-        ficha.numero,
+        numeroLimpio,
         anio,
         ficha.sede,
         ficha.tipo || null,

@@ -36,7 +36,7 @@ interface SentenciaSeed {
 const SENTENCIAS: SentenciaSeed[] = [
   {
     fuenteId: "test-bjn-1",
-    numero: "10/2020",
+    numero: "10",
     anio: 2020,
     sede: "Tribunal Apelaciones Civil 1ºTº",
     tipo: "DEFINITIVA",
@@ -50,7 +50,7 @@ const SENTENCIAS: SentenciaSeed[] = [
   },
   {
     fuenteId: "test-bjn-2",
-    numero: "20/2021",
+    numero: "20",
     anio: 2021,
     sede: "Suprema Corte de Justicia",
     tipo: "DEFINITIVA",
@@ -62,7 +62,7 @@ const SENTENCIAS: SentenciaSeed[] = [
   },
   {
     fuenteId: "test-bjn-3",
-    numero: "5/2019",
+    numero: "5",
     anio: 2019,
     sede: "Tribunal Apelaciones Familia 1 T",
     tipo: "INTERLOCUTORIA",
