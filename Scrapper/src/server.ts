@@ -578,7 +578,7 @@ function planificarTsquery(interp: QueryInterpretada): {
 function metaBusqueda(
   q: string,
   interp: QueryInterpretada,
-  modo: "and" | "or" | "filtros" | "sin_comillas",
+  modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
   fraseExacta: boolean,
   tipo?: TipoNorma
 ) {
@@ -1337,11 +1337,20 @@ app.get("/api/sentencias", async (req, res) => {
   }
 });
 
+/** Columnas de detalle de sentencia: excluye `tsv` (redundante) y sobre todo
+ * `embedding` (vector(384), ~7-8 KB de floats serializados, invisible para el
+ * cliente) — nunca usar `s.*` acá. */
+const CAMPOS_SENTENCIA_DETALLE = `
+  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
+  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.firmantes,
+  s.redactores, s.descriptores, s.descriptores_texto, s.resumen, s.texto,
+  length(s.texto) AS texto_length, s.fecha_normalizacion`;
+
 /** Una sentencia completa (texto incluido) + sus citas normativas. */
 app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
   try {
     const r = await pool.query(
-      `SELECT s.*, NULL AS tsv FROM sentencias s WHERE s.fuente_id = $1`,
+      `SELECT ${CAMPOS_SENTENCIA_DETALLE} FROM sentencias s WHERE s.fuente_id = $1`,
       [req.params.fuenteId]
     );
     if (r.rows.length === 0) {
@@ -1349,7 +1358,6 @@ app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
       return;
     }
     const sentencia = r.rows[0] as Record<string, unknown>;
-    delete sentencia.tsv;
     const citas = await pool.query(
       `
       SELECT c.tipo_norma, c.numero_norma, c.anio_norma, c.codigo, c.articulo, c.cita_texto
@@ -1359,6 +1367,7 @@ app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
       `,
       [sentencia.id]
     );
+    res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
     res.json({ ...sentencia, citas: citas.rows });
   } catch (err) {
     console.error(err);
@@ -1400,12 +1409,12 @@ app.get("/api/buscar/sentencias", async (req, res) => {
     }
 
     const responder = (
-      modo: string,
+      modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
       total: number,
       data: unknown[]
     ) => {
       res.json({
-        ...metaBusqueda(q, interp, modo as "and", false),
+        ...metaBusqueda(q, interp, modo, false),
         data,
         page,
         pageSize,
@@ -1439,10 +1448,16 @@ app.get("/api/buscar/sentencias", async (req, res) => {
       params.push(pageSize, (page - 1) * pageSize);
       const filas = await pool.query(
         `
-        SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
-        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
-        WHERE ${citaWhere} AND ${where}
-        ORDER BY s.id DESC, c.articulo NULLS LAST
+        -- DISTINCT ON (s.id) exige que el ORDER BY interno arranque por s.id,
+        -- así que el orden real (importancia/fecha) se aplica afuera, en subquery.
+        SELECT * FROM (
+          SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
+          FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+          WHERE ${citaWhere} AND ${where}
+          ORDER BY s.id DESC, c.articulo NULLS LAST
+        ) t
+        ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
+                 t.fecha_sentencia DESC NULLS LAST
         LIMIT $${params.length - 1} OFFSET $${params.length}
         `,
         params
@@ -1503,7 +1518,7 @@ app.get("/api/buscar/sentencias", async (req, res) => {
       return { n, filas: filas.rows };
     };
 
-    let modo = "and";
+    let modo: "and" | "or" = "and";
     let resultado = await ejecutarFts(plan.texto);
     if (resultado.n === 0 && plan.textoOr) {
       modo = "or";
@@ -1519,7 +1534,9 @@ app.get("/api/buscar/sentencias", async (req, res) => {
 /**
  * Jurisprudencia que cita una norma dada (para la ficha de la ley en el
  * frontend): resuelve la norma por fuente_id y junta las citas por
- * (tipo, número[, año]). Ordena por importancia curada y fecha.
+ * (tipo, número[, año]). El orden por importancia curada y fecha se aplica
+ * en el SQL, ANTES de recortar a 50 — así una norma muy citada no pierde
+ * las sentencias ALTA en favor del orden arbitrario de scraping.
  */
 app.get("/api/leyes/:fuenteId/sentencias", limitarSentencia, async (req, res) => {
   try {
@@ -1544,21 +1561,19 @@ app.get("/api/leyes/:fuenteId/sentencias", limitarSentencia, async (req, res) =>
 
     const filas = await pool.query(
       `
-      SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
-      FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
-      WHERE ${citaWhere}
-      ORDER BY s.id DESC
+      SELECT * FROM (
+        SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
+        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+        WHERE ${citaWhere}
+        ORDER BY s.id DESC, c.articulo NULLS LAST
+      ) t
+      ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
+               t.fecha_sentencia DESC NULLS LAST
       LIMIT 50
       `,
       params
     );
-    const orden = { ALTA: 0, MEDIA: 1, BAJA: 2 } as Record<string, number>;
-    const data = [...filas.rows].sort(
-      (a, b) =>
-        (orden[a.importancia as string] ?? 3) - (orden[b.importancia as string] ?? 3) ||
-        String(b.fecha_sentencia ?? "").localeCompare(String(a.fecha_sentencia ?? ""))
-    );
-    res.json({ fuenteId: req.params.fuenteId, total: data.length, data });
+    res.json({ fuenteId: req.params.fuenteId, total: filas.rows.length, data: filas.rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Error consultando jurisprudencia de la norma" });
