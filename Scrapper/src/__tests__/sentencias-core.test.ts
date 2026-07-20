@@ -147,6 +147,77 @@ describe("extraerCitas", () => {
     expect(citas[0].citaTexto).toContain("64");
     expect(citas[0].citaTexto).toContain("19.315");
   });
+
+  it("texto con varias citas de distinto tipo devuelve las 4, en orden de aparición", () => {
+    const texto =
+      "Conforme al art. 3 de la ley 19.889, decreto 324/007, el Código Civil y la Constitución de la República establecen lo pertinente.";
+    const citas = extraerCitas(texto);
+    expect(citas).toHaveLength(4);
+    expect(citas.map(c => c.tipoNorma)).toEqual(["ley", "decreto", "codigo", "constitucion"]);
+    expect(citas[0]).toMatchObject({ tipoNorma: "ley", numeroNorma: 19889, articulo: "3" });
+    expect(citas[1]).toMatchObject({ tipoNorma: "decreto", numeroNorma: 324, anioNorma: 2007 });
+    expect(citas[2]).toMatchObject({ tipoNorma: "codigo", codigo: "codigo-civil" });
+    expect(citas[3]).toMatchObject({ tipoNorma: "constitucion", numeroNorma: null });
+  });
+
+  it("dos artículos distintos de la misma ley generan dos citas (la clave de dedup incluye el artículo)", () => {
+    const texto = "el art. 64 de la ley 19.315 dispone X, mientras que el art. 130 de la ley 19.315 dispone Y.";
+    const citas = extraerCitas(texto);
+    const deLaLey = citas.filter(c => c.tipoNorma === "ley" && c.numeroNorma === 19315);
+    expect(deLaLey).toHaveLength(2);
+    expect(deLaLey.map(c => c.articulo)).toEqual(["64", "130"]);
+  });
+
+  it("'C.P.P.' y 'código del proceso penal' se reconocen como codigo-del-proceso-penal", () => {
+    const c1 = extraerCitas("conforme al C.P.P. vigente");
+    expect(c1).toHaveLength(1);
+    expect(c1[0]).toMatchObject({ tipoNorma: "codigo", codigo: "codigo-del-proceso-penal" });
+
+    const c2 = extraerCitas("conforme al código del proceso penal");
+    expect(c2).toHaveLength(1);
+    expect(c2[0]).toMatchObject({ tipoNorma: "codigo", codigo: "codigo-del-proceso-penal" });
+  });
+
+  it("'código de la niñez y adolescencia' se reconoce como codigo-de-la-ninez-y-adolescencia", () => {
+    const citas = extraerCitas("conforme al código de la niñez y adolescencia");
+    expect(citas).toHaveLength(1);
+    expect(citas[0]).toMatchObject({ tipoNorma: "codigo", codigo: "codigo-de-la-ninez-y-adolescencia" });
+  });
+
+  it("citaTexto nunca supera 160 caracteres, incluso con una cita muy larga", () => {
+    const numeroLargo = "1".repeat(300);
+    const texto =
+      "Prefacio largo de relleno. ".repeat(5) +
+      `art. ${numeroLargo} de la ley 19.315` +
+      " Epílogo largo de relleno.".repeat(5);
+    const citas = extraerCitas(texto);
+    expect(citas.length).toBeGreaterThan(0);
+    for (const c of citas) {
+      expect(c.citaTexto.length).toBeLessThanOrEqual(160);
+    }
+  });
+
+  it("'decreto ley 14.219' (con espacio) → tipoNorma decreto_ley y no aparece también como ley", () => {
+    const citas = extraerCitas("conforme al decreto ley 14.219 y sus modificativas");
+    expect(citas).toHaveLength(1);
+    expect(citas[0]).toMatchObject({
+      tipoNorma: "decreto_ley",
+      numeroNorma: 14219,
+      articulo: null,
+    });
+    expect(citas.some(c => c.tipoNorma === "ley" && c.numeroNorma === 14219)).toBe(false);
+  });
+
+  it("'decreto  ley 14.219' (con doble espacio) → tipoNorma decreto_ley y no aparece también como ley (lookbehind de ancho variable)", () => {
+    const citas = extraerCitas("conforme al decreto  ley 14.219 y sus modificativas");
+    expect(citas).toHaveLength(1);
+    expect(citas[0]).toMatchObject({
+      tipoNorma: "decreto_ley",
+      numeroNorma: 14219,
+      articulo: null,
+    });
+    expect(citas.some(c => c.tipoNorma === "ley" && c.numeroNorma === 14219)).toBe(false);
+  });
 });
 
 describe("expandirAnioCorto", () => {
@@ -176,5 +247,9 @@ describe("expandirAnioCorto", () => {
 
   it("'garbage' → null", () => {
     expect(expandirAnioCorto("garbage")).toBeNull();
+  });
+
+  it("'150' → null (el rango 100-899 no es un año expandible válido)", () => {
+    expect(expandirAnioCorto("150")).toBeNull();
   });
 });

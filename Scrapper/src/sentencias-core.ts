@@ -122,7 +122,11 @@ export function extraerCitas(texto: string): CitaNormativa[] {
 
   // ── "ley N" a secas (sin artículo) ──
   // Si la misma ley ya entró con artículo, la mención pelada es redundante.
-  const reLey = /(?<!decreto[\s-])ley\s*(?:n[°ºo]?[.:]?\s*|nro[.:]?\s*)?([\d.]{4,7})\b/gi;
+  // Lookbehind de ancho VARIABLE ([\s-]+, no [\s-]): "decreto  ley" con dos o
+  // más espacios también debe excluirse — si no, además de la cita correcta
+  // de decreto_ley se cuela una cita fantasma de "ley" que contamina el
+  // cruce jurisprudencia↔legislación.
+  const reLey = /(?<!decreto[\s-]+)ley\s*(?:n[°ºo]?[.:]?\s*|nro[.:]?\s*)?([\d.]{4,7})\b/gi;
   for (const m of texto.matchAll(reLey)) {
     const numero = parsearNumeroNorma(m[1]);
     if (numero === null) continue;
