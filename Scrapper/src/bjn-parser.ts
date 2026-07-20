@@ -252,10 +252,17 @@ export function fechaAIso(fecha: string): string | null {
 
 /**
  * fuente_id determinístico y único por sentencia:
- * `bjn-<sede slug>-<prefijo><numero>-<anio>` +, si hace falta
- * desambiguar (misma sede reutiliza números entre definitivas e
- * interlocutorias), el tipo abreviado.
- * Ej: "bjn-tribunal-apelaciones-civil-1t-67-2018".
+ * `bjn-<sede slug>-<prefijo->-<numero>-<anio>` (el prefijo, si existe, va
+ * separado por guion — NO pegado al número) +, si hace falta desambiguar
+ * (misma sede reutiliza números entre definitivas e interlocutorias), el
+ * tipo abreviado.
+ * Ej sin prefijo: "bjn-tribunal-apelaciones-civil-1t-67-2018".
+ * Ej con prefijo: "i147/2009" → "bjn-tribunal-apelaciones-civil-1t-i-147-2009".
+ *
+ * FORMATO CONGELADO: es la clave estable ya escrita en `raw_bjn_sentencias`
+ * y `sentencias` (hay tests que la fijan). NO cambiar esta función sin un
+ * plan de migración — cambiar el formato huerfanaría todas las filas
+ * existentes (fuente_id ya no matchearía nada).
  */
 export function construirFuenteId(ficha: Pick<FichaSentencia, "sede" | "numero" | "tipo" | "fecha">): string {
   const sede = ficha.sede

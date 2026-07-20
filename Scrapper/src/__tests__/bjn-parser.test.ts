@@ -13,7 +13,12 @@ import {
   fechaAIso,
   construirFuenteId,
 } from "../bjn-parser";
-import { periodoDe, ultimoDiaDelMes, debeSaltearPeriodo } from "../sentencias-bjn";
+import {
+  periodoDe,
+  ultimoDiaDelMes,
+  debeSaltearPeriodo,
+  debeAbortarPorErrores,
+} from "../sentencias-bjn";
 
 const FIXTURES = join(__dirname, "fixtures/bjn");
 const leerFixture = (nombre: string) => readFileSync(join(FIXTURES, nombre), "utf-8");
@@ -120,6 +125,10 @@ describe("normalizarNumero", () => {
   it("string sin el formato esperado devuelve el crudo tal cual, sin año", () => {
     expect(normalizarNumero("garbage")).toEqual({ numero: "garbage", anio: null, prefijo: "" });
   });
+
+  it("formato sede-numero con prefijo alfabético y ceros a la izquierda ('SEF-0011-000123/2020')", () => {
+    expect(normalizarNumero("SEF-0011-000123/2020")).toEqual({ numero: "11-123", anio: 2020, prefijo: "SEF" });
+  });
 });
 
 describe("fechaAIso", () => {
@@ -161,6 +170,24 @@ describe("construirFuenteId", () => {
       fecha: "12/10/2011",
     });
     expect(id).toMatch(/^[a-z0-9-]+$/);
+  });
+
+  it("misma sede y mismo número, una DEFINITIVA y otra INTERLOCUTORIA, generan fuente_ids distintos", () => {
+    const base = { sede: "Tribunal Apelaciones Civil 1ºTº", numero: "50/2015", fecha: "01/01/2015" };
+    const idDefinitiva = construirFuenteId({ ...base, tipo: "DEFINITIVA" });
+    const idInterlocutoria = construirFuenteId({ ...base, tipo: "INTERLOCUTORIA" });
+    expect(idDefinitiva).not.toBe(idInterlocutoria);
+    expect(idInterlocutoria).toBe(`${idDefinitiva}-int`);
+  });
+
+  it("un número con prefijo 'i' (interlocutorias de numeración vieja) conserva el prefijo en el id", () => {
+    const id = construirFuenteId({
+      sede: "Tribunal Apelaciones Civil 1ºTº",
+      numero: "i147/2009",
+      tipo: "DEFINITIVA",
+      fecha: "01/01/2009",
+    });
+    expect(id).toBe("bjn-tribunal-apelaciones-civil-1t-i-147-2009");
   });
 });
 
@@ -206,5 +233,23 @@ describe("debeSaltearPeriodo", () => {
   it("un período no completado nunca se saltea", () => {
     const completados = new Set<number>();
     expect(debeSaltearPeriodo(202001, periodoActual, periodoAnterior, completados)).toBe(false);
+  });
+});
+
+describe("debeAbortarPorErrores", () => {
+  it("por debajo del máximo no aborta", () => {
+    expect(debeAbortarPorErrores(4, 5)).toBe(false);
+  });
+
+  it("justo en el máximo aborta", () => {
+    expect(debeAbortarPorErrores(5, 5)).toBe(true);
+  });
+
+  it("por encima del máximo aborta", () => {
+    expect(debeAbortarPorErrores(6, 5)).toBe(true);
+  });
+
+  it("cero errores consecutivos no aborta", () => {
+    expect(debeAbortarPorErrores(0, 5)).toBe(false);
   });
 });

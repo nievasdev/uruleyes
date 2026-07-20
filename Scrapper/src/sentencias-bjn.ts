@@ -66,6 +66,15 @@ export const MAX_REINTENTOS = 3;
 export const BACKOFF_BASE_MS = 2000;
 /** Filas por página que devuelve la BJN (fijo en la app). */
 export const FILAS_POR_PAGINA = 10;
+/**
+ * Circuit breaker: si algo SISTEMÁTICO se rompe (cambia un j_id del form
+ * JSF, cambia el manejo de sesión, la BJN empieza a bloquear) todos los
+ * meses fallan en cadena — sin este corte, el backfill se pasaría ~1.5h
+ * golpeando infraestructura estatal para terminar con el corpus entero
+ * marcado en error. 5 meses consecutivos es margen de sobra para un
+ * bache real (mes raro, hueco de red puntual) sin tapar un fallo real.
+ */
+export const MAX_MESES_ERROR_CONSECUTIVOS = 5;
 
 /** año*100+mes → clave de partición en scraper_estado.año (INTEGER). */
 export function periodoDe(anio: number, mes: number): number {
@@ -298,6 +307,17 @@ export function debeSaltearPeriodo(
   return true;
 }
 
+/**
+ * Circuit breaker del backfill: true si hay que ABORTAR el loop de meses
+ * porque se acumularon demasiados meses seguidos en error (ver comentario
+ * de MAX_MESES_ERROR_CONSECUTIVOS). Un solo mes en error es normal y se
+ * reintenta solo en la próxima corrida; una RACHA es la señal de que algo
+ * sistemático se rompió y seguir insistiendo solo maltrata la BJN.
+ */
+export function debeAbortarPorErrores(erroresConsecutivos: number, max: number): boolean {
+  return erroresConsecutivos >= max;
+}
+
 interface ResultadoMes {
   guardadas: number;
   errores: number;
@@ -428,6 +448,10 @@ export async function sentenciasBjn(opts: SentenciasBjnOpts): Promise<number> {
 
   const t0 = Date.now();
   let totalGuardadas = 0;
+  // Racha de meses consecutivos terminados en error (se resetea a 0 en
+  // cada mes OK). Alimenta el circuit breaker: ver MAX_MESES_ERROR_CONSECUTIVOS.
+  let erroresConsecutivos = 0;
+  let ultimoError: string | null = null;
 
   for (const [anio, mes] of periodos) {
     const periodo = periodoDe(anio, mes);
@@ -437,15 +461,24 @@ export async function sentenciasBjn(opts: SentenciasBjnOpts): Promise<number> {
       const r = await procesarMes(anio, mes, dryRun, limite, totalGuardadas);
       totalGuardadas += r.guardadas;
       const cortoLimite = limite !== undefined && totalGuardadas >= limite;
+      const mesOk = r.errores === 0 && !cortoLimite;
       // Con errores o corte por límite el mes queda 'error' para
       // reintentarse entero en la próxima corrida (reanudar es barato).
       if (!dryRun) {
         await marcarPeriodo(
           periodo,
-          r.errores === 0 && !cortoLimite ? "completado" : "error",
+          mesOk ? "completado" : "error",
           r.guardadas + r.saltadas,
           r.errores > 0 ? `${r.errores} fichas con error` : cortoLimite ? "corte por --limite" : null
         );
+      }
+      if (mesOk) {
+        erroresConsecutivos = 0;
+      } else if (r.errores > 0) {
+        // El corte por --limite no cuenta como error sistemático: es
+        // el debug cortando adrede, no la BJN rompiéndose.
+        erroresConsecutivos++;
+        ultimoError = `${r.errores} fichas con error en ${anio}-${String(mes).padStart(2, "0")}`;
       }
       if (cortoLimite) {
         console.log(`\n  ⏸ Corte por --limite=${limite}.`);
@@ -455,6 +488,17 @@ export async function sentenciasBjn(opts: SentenciasBjnOpts): Promise<number> {
       const msg = err instanceof Error ? err.message : String(err);
       if (!dryRun) await marcarPeriodo(periodo, "error", 0, msg);
       console.log(`    ✗ ${anio}-${String(mes).padStart(2, "0")} falló: ${msg}`);
+      erroresConsecutivos++;
+      ultimoError = msg;
+    }
+
+    if (debeAbortarPorErrores(erroresConsecutivos, MAX_MESES_ERROR_CONSECUTIVOS)) {
+      throw new Error(
+        `Circuit breaker: ${erroresConsecutivos} meses consecutivos en error ` +
+          `(máx ${MAX_MESES_ERROR_CONSECUTIVOS}). Último error: ${ultimoError}. ` +
+          `Probable fallo sistemático (form JSF, sesión, o bloqueo de la BJN) — se corta ` +
+          `para no seguir golpeando infraestructura estatal.`
+      );
     }
   }
 

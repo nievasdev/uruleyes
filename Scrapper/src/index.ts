@@ -27,6 +27,11 @@
  *                          sentencias_citas (incremental; --full reprocesa)
  *   --embeddings-sentencias  calcula embeddings de sentencias (chunkeadas,
  *                          modelo local, resumible)
+ *   --reporte-sentencias    manda por mail el progreso acumulado del
+ *                          backfill de jurisprudencia (fichas bajadas,
+ *                          normalizadas, embebidas, meses); lo usa el
+ *                          orquestador desatendido (scripts/sentencias-
+ *                          backfill.sh) después de cada tanda
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
@@ -47,6 +52,7 @@ import { constitucion } from "./constitucion";
 import { leyesHistoricas } from "./leyes-historicas";
 import { sentenciasBjn } from "./sentencias-bjn";
 import { normalizarSentencias } from "./normalizar-sentencias";
+import { enviarReporteSentencias } from "./reporte-sentencias";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
@@ -68,6 +74,7 @@ async function main() {
   const modoNormalizar = args.includes("--normalizar");
   const modoEmbeddings = args.includes("--embeddings");
   const modoEmbeddingsSentencias = args.includes("--embeddings-sentencias");
+  const modoReporteSentencias = args.includes("--reporte-sentencias");
   const full = args.includes("--full");
   const soloVacios = args.includes("--solo-vacios");
   const dryRun = args.includes("--dry-run");
@@ -89,6 +96,8 @@ async function main() {
     await generarEmbeddings({ dryRun, limite });
   } else if (modoEmbeddingsSentencias) {
     await generarEmbeddingsSentencias({ dryRun, limite });
+  } else if (modoReporteSentencias) {
+    await enviarReporteSentencias();
   } else if (modoDecretos) {
     await decretos({ dryRun, soloAño });
   } else if (modoConstitucion) {
