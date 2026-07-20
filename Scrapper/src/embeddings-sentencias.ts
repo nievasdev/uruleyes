@@ -38,6 +38,7 @@ const CHARS_FALLBACK_RESUMEN = 500;
 interface Pendiente {
   id: number;
   numero: string;
+  anio: number | null;
   sede: string;
   resumen: string | null;
   texto: string;
@@ -63,7 +64,7 @@ async function columnaEmbeddingExiste(tabla: string): Promise<boolean> {
 async function obtenerPendientes(lote: number, desdeId: number): Promise<Pendiente[]> {
   const r = await pool.query<Pendiente>(
     `
-    SELECT s.id, s.numero, s.sede, s.resumen, s.texto
+    SELECT s.id, s.numero, s.anio, s.sede, s.resumen, s.texto
     FROM sentencias s
     LEFT JOIN (
       SELECT sentencia_id, MIN(fecha_calculo) AS min_fecha
@@ -83,7 +84,9 @@ async function obtenerPendientes(lote: number, desdeId: number): Promise<Pendien
 /** Texto a embeber para el vector de sentencia (nivel documento). */
 function textoResumenSentencia(fila: Pendiente): string {
   const cuerpo = fila.resumen ?? fila.texto.slice(0, CHARS_FALLBACK_RESUMEN);
-  return `Sentencia ${fila.numero} ${fila.sede}: ${cuerpo}`;
+  return fila.anio !== null
+    ? `Sentencia ${fila.numero}/${fila.anio} ${fila.sede}: ${cuerpo}`
+    : `Sentencia ${fila.numero} ${fila.sede}: ${cuerpo}`;
 }
 
 async function procesarSentencia(fila: Pendiente, dryRun: boolean): Promise<number> {
@@ -162,15 +165,15 @@ export async function generarEmbeddingsSentencias(opts: EmbeddingsSentenciasOpts
       try {
         chunksGenerados += await procesarSentencia(fila, dryRun);
         procesadas++;
+        if (procesadas % 100 === 0) {
+          const seg = (Date.now() - t0) / 1000;
+          const ritmo = procesadas / Math.max(seg, 1);
+          console.log(`  … ${procesadas} sentencias embebidas (${chunksGenerados} chunks, ${ritmo.toFixed(1)}/s)`);
+        }
       } catch (err) {
         errores++;
         const msg = err instanceof Error ? err.message : String(err);
         console.log(`    ✗ sentencia ${fila.id} (${fila.numero} ${fila.sede}): ${msg}`);
-      }
-      if (procesadas % 100 === 0) {
-        const seg = (Date.now() - t0) / 1000;
-        const ritmo = procesadas / Math.max(seg, 1);
-        console.log(`  … ${procesadas} sentencias embebidas (${chunksGenerados} chunks, ${ritmo.toFixed(1)}/s)`);
       }
     }
   }
