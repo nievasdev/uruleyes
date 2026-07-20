@@ -17,7 +17,7 @@
 
 import { pool } from "./db";
 import { enviarMail } from "./mailer";
-import { AÑO_INICIO } from "./sentencias-bjn";
+import { AÑO_INICIO } from "./sentencias-bjn-core";
 
 interface EstadoConteo {
   estado: string;
