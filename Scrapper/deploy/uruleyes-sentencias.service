@@ -1,0 +1,70 @@
+# uruleyes-sentencias.service
+# ──────────────────────────────────────────────────────────
+# Backfill DESATENDIDO de jurisprudencia (~100k sentencias, ~2.5-3 días).
+# Este archivo se agrega al repo pero NO se instala automáticamente — ver
+# docs/runbook-jurisprudencia.md para los pasos manuales (sudo cp + daemon-
+# reload + enable --now), a correr por el usuario en el server.
+#
+# Requisito duro: pase lo que pase acá, la API de búsqueda de normativa
+# (que corre en Docker en la misma máquina) NO puede morir. El server tiene
+# 4 núcleos / 15 GB RAM (6.5 GB disponibles) / swap zram de 4 GB — SIN
+# límites, si el pipeline de sentencias (o el modelo local de embeddings, o
+# una consulta pesada) presiona la memoria, el OOM killer del kernel entra
+# a elegir víctima por heurística de tamaño de proceso — y el proceso más
+# grande de la máquina es Postgres. Es decir: sin MemoryMax, un problema en
+# ESTE pipeline secundario terminaría matando la búsqueda de normativa, el
+# producto real. Con MemoryMax, el cgroup de este servicio mata AL PROPIO
+# pipeline (que Restart=on-failure reinicia solo) mucho antes de que el
+# sistema entero sienta presión — la API nunca se entera.
+#
+#   CPUQuota=200%      tope de 2 núcleos (de 4) para este pipeline
+#                      secundario; deja los otros 2 libres para la API y
+#                      Postgres bajo tráfico real.
+#   MemoryMax=3G       techo DURO: al tocarlo, el cgroup mata este
+#                      servicio (nunca al resto de la máquina). 3G deja
+#                      margen amplio sobre los 6.5G disponibles para
+#                      Postgres + la API + el resto del sistema.
+#   MemoryHigh=2.5G    umbral BLANDO por debajo del techo: el kernel
+#                      empieza a throttlear/reclamar memoria de este
+#                      cgroup antes de llegar al kill de MemoryMax —
+#                      degradación gradual en vez de un corte seco.
+#   IOWeight=50        prioridad de I/O por debajo de la default (100):
+#                      el scraping/normalizado/embeddings no debe competir
+#                      por disco con las escrituras de Postgres de la API.
+#   Nice=10            prioridad de CPU baja: si los 2 núcleos del
+#                      CPUQuota igual entran en contención, el scheduler
+#                      favorece a los procesos de la API por sobre este.
+#   Restart=on-failure el circuit breaker de sentencias-bjn.ts (o el script
+#                      orquestador) salen con código != 0 ante un fallo
+#                      grave — systemd reintenta solo, sin intervención.
+#   RestartSec=300     espera 5 min antes de reintentar: si el fallo fue
+#                      sistemático (ej. la BJN cambió el form), reintentar
+#                      cada segundo solo mete más carga contra un servicio
+#                      estatal que ya está fallando. Reanudar es barato
+#                      (scraper_estado/raw_bjn_sentencias son resumibles),
+#                      así que no hay apuro.
+# ──────────────────────────────────────────────────────────
+
+[Unit]
+Description=Uruleyes - Backfill de jurisprudencia (BJN), desatendido
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mauro
+WorkingDirectory=/opt/deploy/uruleyes/Scrapper
+Environment=TZ=America/Montevideo
+ExecStart=/opt/deploy/uruleyes/Scrapper/scripts/sentencias-backfill.sh
+
+CPUQuota=200%
+MemoryMax=3G
+MemoryHigh=2.5G
+IOWeight=50
+Nice=10
+
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=multi-user.target

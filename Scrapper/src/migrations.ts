@@ -136,6 +136,111 @@ const SQL_TABLAS = `
   CREATE INDEX IF NOT EXISTS idx_raw_decretos_anio
       ON raw_impo_decretos(anio);
 
+  -- Jurisprudencia cruda de la BJN (sentencias-bjn.ts): ficha HTML completa
+  -- de hojaInsumo2.seam tal cual (metadata curada + texto de la sentencia).
+  -- periodo = año*100+mes de la partición mensual que la bajó (ver
+  -- scraper_estado con scraper_nombre='sentencias-bjn'). numero/sede/tipo/
+  -- fecha_sentencia se copian de la grilla para poder reanudar y auditar
+  -- sin parsear html; la normalización real va a la tabla sentencias.
+  CREATE TABLE IF NOT EXISTS raw_bjn_sentencias (
+      id              SERIAL PRIMARY KEY,
+      fuente_id       TEXT UNIQUE NOT NULL,
+      numero          TEXT NOT NULL,
+      sede            TEXT NOT NULL,
+      tipo            TEXT,
+      fecha_sentencia DATE,
+      periodo         INT,
+      estado          TEXT NOT NULL,
+      html            TEXT,
+      error_msg       TEXT,
+      fecha_scraping  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_raw_bjn_estado
+      ON raw_bjn_sentencias(estado);
+  CREATE INDEX IF NOT EXISTS idx_raw_bjn_periodo
+      ON raw_bjn_sentencias(periodo);
+
+  -- Jurisprudencia normalizada (normalizar-sentencias.ts, desde
+  -- raw_bjn_sentencias). Tabla SEPARADA de leyes: otra fuente, otro ciclo
+  -- de vida, otra granularidad de resultado. resumen/descriptores vienen
+  -- CURADOS por el Depto. de Jurisprudencia del PJ (no hay LLM acá).
+  -- descriptores_texto es la copia plana para el tsv (array_to_string no
+  -- es IMMUTABLE — mismo patrón que leyes.temas_texto).
+  CREATE TABLE IF NOT EXISTS sentencias (
+      id                  SERIAL PRIMARY KEY,
+      fuente_id           TEXT UNIQUE NOT NULL,
+      numero              TEXT NOT NULL,
+      anio                INT,
+      sede                TEXT NOT NULL,
+      tipo                TEXT,
+      importancia         TEXT,
+      fecha_sentencia     DATE,
+      iue                 TEXT,
+      procedimiento       TEXT,
+      materias            TEXT[] NOT NULL DEFAULT '{}',
+      firmantes           TEXT[] NOT NULL DEFAULT '{}',
+      redactores          TEXT[] NOT NULL DEFAULT '{}',
+      descriptores        TEXT[] NOT NULL DEFAULT '{}',
+      descriptores_texto  TEXT,
+      resumen             TEXT,
+      texto               TEXT,
+      fecha_normalizacion TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      tsv tsvector GENERATED ALWAYS AS (
+          setweight(to_tsvector('spanish_unaccent', coalesce(resumen, '')), 'A') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(descriptores_texto, '')), 'A') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(procedimiento, '')), 'B') ||
+          setweight(to_tsvector('spanish_unaccent', coalesce(texto, '')), 'C')
+      ) STORED
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_tsv ON sentencias USING GIN (tsv);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_fecha ON sentencias(fecha_sentencia);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_sede ON sentencias(sede);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_importancia ON sentencias(importancia);
+
+  -- Citas normativas extraídas del texto de cada sentencia ("ley 19.889",
+  -- "decreto 324/007", "art. 1595 del Código Civil"): el puente
+  -- jurisprudencia ↔ legislación. numero_norma es NULL para normas sin
+  -- número (códigos, constitución); articulo solo si la cita lo adjunta.
+  CREATE TABLE IF NOT EXISTS sentencias_citas (
+      id            SERIAL PRIMARY KEY,
+      sentencia_id  INT NOT NULL REFERENCES sentencias(id) ON DELETE CASCADE,
+      tipo_norma    TEXT NOT NULL,
+      numero_norma  INT,
+      anio_norma    INT,
+      codigo        TEXT,
+      articulo      TEXT,
+      cita_texto    TEXT
+  );
+
+  -- La unicidad se garantiza en el normalizador (delete+insert por
+  -- sentencia, citas deduplicadas en memoria): un UNIQUE con columnas
+  -- NULLables no deduplica en Postgres (NULL != NULL).
+  CREATE INDEX IF NOT EXISTS idx_sentencias_citas_norma
+      ON sentencias_citas(tipo_norma, numero_norma);
+  CREATE INDEX IF NOT EXISTS idx_sentencias_citas_sentencia
+      ON sentencias_citas(sentencia_id);
+
+  -- Chunks de texto de cada sentencia (embeddings-sentencias.ts): a
+  -- diferencia de los articulos de ley, las sentencias son documentos
+  -- largos (2k-30k chars) que no entran en la ventana del modelo de
+  -- embeddings, asi que se parten con partirEnChunks (chunking.ts) y se
+  -- embebe cada chunk por separado. ordinal = posicion del chunk dentro
+  -- de la sentencia (0-based). Se regeneran con delete+insert por
+  -- sentencia cuando el texto cambia (ver embeddings-sentencias.ts).
+  CREATE TABLE IF NOT EXISTS sentencias_chunks (
+      id              SERIAL PRIMARY KEY,
+      sentencia_id    INT NOT NULL REFERENCES sentencias(id) ON DELETE CASCADE,
+      ordinal         INT NOT NULL,
+      texto           TEXT NOT NULL,
+      fecha_calculo   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (sentencia_id, ordinal)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_chunks_sentencia
+      ON sentencias_chunks(sentencia_id);
+
   -- Bookkeeping del barrido número→año de leyes pre-1985 (leyes-historicas.ts).
   -- estado: 'completado' (html guardado) | 'no_existe' (no se halló en la ventana).
   -- Las 'completado' también se puentean a raw_parlamento_leyes_promulgadas +
@@ -359,6 +464,21 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
       ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
+
+  -- Embeddings de jurisprudencia (embeddings-sentencias.ts): uno por chunk
+  -- (busqueda semantica fina dentro de sentencias largas) y uno a nivel
+  -- sentencia completa (embebiendo "Sentencia N sede: resumen", para
+  -- busqueda semantica de la sentencia como unidad, igual criterio que
+  -- leyes.embedding).
+  ALTER TABLE sentencias_chunks ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_chunks_embedding
+      ON sentencias_chunks USING hnsw (embedding vector_cosine_ops);
+
+  ALTER TABLE sentencias ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_sentencias_embedding
+      ON sentencias USING hnsw (embedding vector_cosine_ops);
 `;
 
 export async function ejecutarMigraciones(): Promise<void> {

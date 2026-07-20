@@ -176,7 +176,7 @@ export function hashIp(ip: string): string {
  */
 function registrarBusqueda(
   req: express.Request,
-  endpoint: "leyes" | "articulos",
+  endpoint: "leyes" | "articulos" | "sentencias",
   q: string,
   modo: string | undefined,
   total: number | undefined
@@ -578,7 +578,7 @@ function planificarTsquery(interp: QueryInterpretada): {
 function metaBusqueda(
   q: string,
   interp: QueryInterpretada,
-  modo: "and" | "or" | "filtros" | "sin_comillas",
+  modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
   fraseExacta: boolean,
   tipo?: TipoNorma
 ) {
@@ -1243,6 +1243,341 @@ app.get("/api/buscar/articulos", async (req, res) => {
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
   registrarBusqueda(req, "articulos", q, modo, resultado.total);
+});
+
+// ────────────────────────────────────────────────────────────
+// Jurisprudencia (sentencias BJN: SCJ + Tribunales de Apelaciones)
+// ────────────────────────────────────────────────────────────
+
+const limitarSentencia = crearLimitador(MAX_INFLIGHT_LEY);
+
+/** Columnas de listado de sentencias: nunca el texto entero (2k-30k chars). */
+const CAMPOS_SENTENCIA_LISTA = `
+  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
+  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.redactores,
+  s.descriptores, s.resumen, length(s.texto) AS texto_length`;
+
+const IMPORTANCIAS_VALIDAS = ["ALTA", "MEDIA", "BAJA"];
+const TIPOS_SENTENCIA_VALIDOS = ["DEFINITIVA", "INTERLOCUTORIA"];
+
+/**
+ * Filtros comunes de sentencias por query param: sede (contiene,
+ * case-insensitive — los nombres de sede son largos y nadie los tipea
+ * exactos), importancia y tipo (valores cerrados → 400 si no validan).
+ * Devuelve null si respondió un 400.
+ */
+function filtrosSentencias(
+  req: express.Request,
+  res: express.Response,
+  params: unknown[]
+): string[] | null {
+  const clausulas: string[] = [];
+  if (req.query.sede !== undefined) {
+    params.push(`%${String(req.query.sede).replace(/[%_]/g, "\\$&")}%`);
+    clausulas.push(`s.sede ILIKE $${params.length}`);
+  }
+  if (req.query.importancia !== undefined) {
+    const imp = String(req.query.importancia).toUpperCase();
+    if (!IMPORTANCIAS_VALIDAS.includes(imp)) {
+      res.status(400).json({ error: `Parámetro importancia inválido (usar: ${IMPORTANCIAS_VALIDAS.join("|")})` });
+      return null;
+    }
+    params.push(imp);
+    clausulas.push(`s.importancia = $${params.length}`);
+  }
+  if (req.query.tipo !== undefined) {
+    const tipo = String(req.query.tipo).toUpperCase();
+    if (!TIPOS_SENTENCIA_VALIDOS.includes(tipo)) {
+      res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_SENTENCIA_VALIDOS.join("|")})` });
+      return null;
+    }
+    params.push(tipo);
+    clausulas.push(`s.tipo = $${params.length}`);
+  }
+  return clausulas;
+}
+
+/** Listado paginado de sentencias normalizadas, más reciente primero. */
+app.get("/api/sentencias", async (req, res) => {
+  const { page, pageSize } = parsePaginacion(req.query);
+  try {
+    const params: unknown[] = [];
+    const clausulas = filtrosSentencias(req, res, params);
+    if (clausulas === null) return;
+    if (req.query.anio !== undefined) {
+      const anio = parseInt(String(req.query.anio), 10);
+      if (!Number.isInteger(anio)) {
+        res.status(400).json({ error: "Parámetro anio inválido" });
+        return;
+      }
+      params.push(anio);
+      clausulas.push(`s.anio = $${params.length}`);
+    }
+    const where = clausulas.length > 0 ? `WHERE ${clausulas.join(" AND ")}` : "";
+
+    const total = await pool.query<{ n: string }>(
+      `SELECT count(*) AS n FROM sentencias s ${where}`,
+      params
+    );
+    params.push(pageSize, (page - 1) * pageSize);
+    const filas = await pool.query(
+      `
+      SELECT ${CAMPOS_SENTENCIA_LISTA}
+      FROM sentencias s ${where}
+      ORDER BY s.fecha_sentencia DESC NULLS LAST, s.id DESC
+      LIMIT $${params.length - 1} OFFSET $${params.length}
+      `,
+      params
+    );
+    const n = parseInt(total.rows[0].n, 10);
+    res.json({ data: filas.rows, page, pageSize, total: n, totalPages: Math.ceil(n / pageSize) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Error consultando sentencias" });
+  }
+});
+
+/** Columnas de detalle de sentencia: excluye `tsv` (redundante) y sobre todo
+ * `embedding` (vector(384), ~7-8 KB de floats serializados, invisible para el
+ * cliente) — nunca usar `s.*` acá. */
+const CAMPOS_SENTENCIA_DETALLE = `
+  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
+  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.firmantes,
+  s.redactores, s.descriptores, s.descriptores_texto, s.resumen, s.texto,
+  length(s.texto) AS texto_length, s.fecha_normalizacion`;
+
+/** Una sentencia completa (texto incluido) + sus citas normativas. */
+app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT ${CAMPOS_SENTENCIA_DETALLE} FROM sentencias s WHERE s.fuente_id = $1`,
+      [req.params.fuenteId]
+    );
+    if (r.rows.length === 0) {
+      res.status(404).json({ error: "Sentencia no encontrada" });
+      return;
+    }
+    const sentencia = r.rows[0] as Record<string, unknown>;
+    const citas = await pool.query(
+      `
+      SELECT c.tipo_norma, c.numero_norma, c.anio_norma, c.codigo, c.articulo, c.cita_texto
+      FROM sentencias_citas c
+      WHERE c.sentencia_id = $1
+      ORDER BY c.id
+      `,
+      [sentencia.id]
+    );
+    res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
+    res.json({ ...sentencia, citas: citas.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Error consultando la sentencia" });
+  }
+});
+
+/**
+ * Búsqueda de jurisprudencia. Determinista, sobre sentencias.tsv
+ * (resumen y descriptores curados en peso A, procedimiento B, texto C):
+ *   - pasa por el mismo intérprete de query que las leyes (fechas
+ *     relativas, sinónimos coloquial→legal, corrección de typos);
+ *   - "ley 19.889" o q numérico puro NO se busca como texto: devuelve
+ *     las sentencias que CITAN esa norma (sentencias_citas) — modo='citas';
+ *   - texto conceptual: cascada AND→OR igual que /api/buscar/leyes;
+ *   - el rank multiplica por la importancia curada de la BJN
+ *     (ALTA ×1.15, BAJA ×0.9) — señal editorial, no mágica.
+ * Filtros extra por query param: sede, importancia, tipo, y los de
+ * fecha que el intérprete saque de la q ("después de 2020"...).
+ */
+app.get("/api/buscar/sentencias", async (req, res) => {
+  const q = parseQ(req, res);
+  if (q === null) return;
+  const { page, pageSize } = parsePaginacion(req.query);
+
+  try {
+    const interp = await interpretarQuery(q, corregirTypos);
+    const params: unknown[] = [];
+    const clausulas = filtrosSentencias(req, res, params);
+    if (clausulas === null) return;
+
+    if (interp.fechaDesde) {
+      params.push(interp.fechaDesde);
+      clausulas.push(`s.fecha_sentencia >= $${params.length}`);
+    }
+    if (interp.fechaHasta) {
+      params.push(interp.fechaHasta);
+      clausulas.push(`s.fecha_sentencia <= $${params.length}`);
+    }
+
+    const responder = (
+      modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
+      total: number,
+      data: unknown[]
+    ) => {
+      res.json({
+        ...metaBusqueda(q, interp, modo, false),
+        data,
+        page,
+        pageSize,
+        total,
+        totalPages: Math.ceil(total / pageSize),
+      });
+      registrarBusqueda(req, "sentencias", q, modo, total);
+    };
+
+    // ── Identificador de norma → sentencias que la citan ──
+    if (interp.numeroLey !== null || (interp.numeroDecreto !== null && interp.anioDecreto !== null)) {
+      const esLey = interp.numeroLey !== null;
+      params.push(esLey ? interp.numeroLey : interp.numeroDecreto);
+      const idxNum = params.length;
+      let citaWhere: string;
+      if (esLey) {
+        citaWhere = `c.tipo_norma IN ('ley', 'decreto_ley') AND c.numero_norma = $${idxNum}`;
+      } else {
+        params.push(interp.anioDecreto);
+        citaWhere = `c.tipo_norma = 'decreto' AND c.numero_norma = $${idxNum} AND c.anio_norma = $${params.length}`;
+      }
+      const where = ["TRUE", ...clausulas].join(" AND ");
+      const total = await pool.query<{ n: string }>(
+        `
+        SELECT count(DISTINCT s.id) AS n
+        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+        WHERE ${citaWhere} AND ${where}
+        `,
+        params
+      );
+      params.push(pageSize, (page - 1) * pageSize);
+      const filas = await pool.query(
+        `
+        -- DISTINCT ON (s.id) exige que el ORDER BY interno arranque por s.id,
+        -- así que el orden real (importancia/fecha) se aplica afuera, en subquery.
+        SELECT * FROM (
+          SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
+          FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+          WHERE ${citaWhere} AND ${where}
+          ORDER BY s.id DESC, c.articulo NULLS LAST
+        ) t
+        ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
+                 t.fecha_sentencia DESC NULLS LAST
+        LIMIT $${params.length - 1} OFFSET $${params.length}
+        `,
+        params
+      );
+      responder("citas", parseInt(total.rows[0].n, 10), filas.rows);
+      return;
+    }
+
+    // ── Texto conceptual → FTS con cascada AND→OR ──
+    const plan = planificarTsquery(interp);
+    if (!plan.fn || !plan.texto) {
+      // Solo filtros (fechas/sede): listado ordenado por fecha.
+      const where = clausulas.length > 0 ? `WHERE ${clausulas.join(" AND ")}` : "";
+      const total = await pool.query<{ n: string }>(
+        `SELECT count(*) AS n FROM sentencias s ${where}`,
+        params
+      );
+      params.push(pageSize, (page - 1) * pageSize);
+      const filas = await pool.query(
+        `
+        SELECT ${CAMPOS_SENTENCIA_LISTA}
+        FROM sentencias s ${where}
+        ORDER BY s.fecha_sentencia DESC NULLS LAST, s.id DESC
+        LIMIT $${params.length - 1} OFFSET $${params.length}
+        `,
+        params
+      );
+      responder("filtros", parseInt(total.rows[0].n, 10), filas.rows);
+      return;
+    }
+
+    const ejecutarFts = async (texto: string) => {
+      const paramsFts = [...params, texto];
+      const idxTsq = paramsFts.length;
+      const where = [`s.tsv @@ ${plan.fn}('spanish_unaccent', $${idxTsq})`, ...clausulas].join(" AND ");
+      const total = await pool.query<{ n: string }>(
+        `SELECT count(*) AS n FROM sentencias s WHERE ${where}`,
+        paramsFts
+      );
+      const n = parseInt(total.rows[0].n, 10);
+      if (n === 0) return { n, filas: [] as unknown[] };
+      paramsFts.push(pageSize, (page - 1) * pageSize);
+      const filas = await pool.query(
+        `
+        SELECT ${CAMPOS_SENTENCIA_LISTA},
+               ts_rank(s.tsv, ${plan.fn}('spanish_unaccent', $${idxTsq})) *
+                 CASE s.importancia WHEN 'ALTA' THEN 1.15 WHEN 'BAJA' THEN 0.9 ELSE 1.0 END AS rank,
+               ts_headline('spanish_unaccent', left(coalesce(s.texto, s.resumen, ''), 15000),
+                           ${plan.fn}('spanish_unaccent', $${idxTsq}),
+                           'MaxFragments=2, MaxWords=25, MinWords=10') AS fragmento
+        FROM sentencias s
+        WHERE ${where}
+        ORDER BY rank DESC, s.fecha_sentencia DESC NULLS LAST
+        LIMIT $${paramsFts.length - 1} OFFSET $${paramsFts.length}
+        `,
+        paramsFts
+      );
+      return { n, filas: filas.rows };
+    };
+
+    let modo: "and" | "or" = "and";
+    let resultado = await ejecutarFts(plan.texto);
+    if (resultado.n === 0 && plan.textoOr) {
+      modo = "or";
+      resultado = await ejecutarFts(plan.textoOr);
+    }
+    responder(modo, resultado.n, resultado.filas);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Error buscando sentencias" });
+  }
+});
+
+/**
+ * Jurisprudencia que cita una norma dada (para la ficha de la ley en el
+ * frontend): resuelve la norma por fuente_id y junta las citas por
+ * (tipo, número[, año]). El orden por importancia curada y fecha se aplica
+ * en el SQL, ANTES de recortar a 50 — así una norma muy citada no pierde
+ * las sentencias ALTA en favor del orden arbitrario de scraping.
+ */
+app.get("/api/leyes/:fuenteId/sentencias", limitarSentencia, async (req, res) => {
+  try {
+    const norma = await pool.query<{ numero_ley: number; tipo_norma: string; anio_norma: number | null }>(
+      `SELECT numero_ley, tipo_norma, anio_norma FROM leyes WHERE fuente_id = $1`,
+      [req.params.fuenteId]
+    );
+    if (norma.rows.length === 0) {
+      res.status(404).json({ error: "Norma no encontrada" });
+      return;
+    }
+    const { numero_ley, tipo_norma, anio_norma } = norma.rows[0];
+
+    let citaWhere: string;
+    const params: unknown[] = [numero_ley];
+    if (tipo_norma === "decreto" && anio_norma !== null) {
+      params.push(anio_norma);
+      citaWhere = `c.tipo_norma = 'decreto' AND c.numero_norma = $1 AND c.anio_norma = $2`;
+    } else {
+      citaWhere = `c.tipo_norma IN ('ley', 'decreto_ley') AND c.numero_norma = $1`;
+    }
+
+    const filas = await pool.query(
+      `
+      SELECT * FROM (
+        SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
+        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+        WHERE ${citaWhere}
+        ORDER BY s.id DESC, c.articulo NULLS LAST
+      ) t
+      ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
+               t.fecha_sentencia DESC NULLS LAST
+      LIMIT 50
+      `,
+      params
+    );
+    res.json({ fuenteId: req.params.fuenteId, total: filas.rows.length, data: filas.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Error consultando jurisprudencia de la norma" });
+  }
 });
 
 /**

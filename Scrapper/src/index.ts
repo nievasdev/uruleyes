@@ -20,6 +20,18 @@
  *   --constitucion          baja la Constitución (documento único de IMPO,
  *                          no hay nada que enumerar); standalone, no se
  *                          encadena a --diario
+ *   --sentencias           jurisprudencia desde la BJN (SCJ + Tribunales de
+ *                          Apelaciones), enumerada mes a mes, resumible;
+ *                          acepta --solo-mes=YYYY-MM y --limite=N
+ *   --normalizar-sentencias  parsea raw_bjn_sentencias → sentencias +
+ *                          sentencias_citas (incremental; --full reprocesa)
+ *   --embeddings-sentencias  calcula embeddings de sentencias (chunkeadas,
+ *                          modelo local, resumible)
+ *   --reporte-sentencias    manda por mail el progreso acumulado del
+ *                          backfill de jurisprudencia (fichas bajadas,
+ *                          normalizadas, embebidas, meses); lo usa el
+ *                          orquestador desatendido (scripts/sentencias-
+ *                          backfill.sh) después de cada tanda
  *   --dry-run              no escribe en la base
  *   --solo-año=YYYY        limita el backfill/decretos a un solo año
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
@@ -38,9 +50,13 @@ import { textosOriginales } from "./textos-originales";
 import { decretos } from "./decretos";
 import { constitucion } from "./constitucion";
 import { leyesHistoricas } from "./leyes-historicas";
+import { sentenciasBjn } from "./sentencias-bjn";
+import { normalizarSentencias } from "./normalizar-sentencias";
+import { enviarReporteSentencias } from "./reporte-sentencias";
 import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "./embeddings";
+import { generarEmbeddingsSentencias } from "./embeddings-sentencias";
 import { pool } from "./db";
 
 async function main() {
@@ -52,9 +68,13 @@ async function main() {
   const modoDecretos = args.includes("--decretos");
   const modoConstitucion = args.includes("--constitucion");
   const modoLeyesHistoricas = args.includes("--leyes-historicas");
+  const modoSentencias = args.includes("--sentencias");
+  const modoNormalizarSentencias = args.includes("--normalizar-sentencias");
   const modoResumenes = args.includes("--resumenes");
   const modoNormalizar = args.includes("--normalizar");
   const modoEmbeddings = args.includes("--embeddings");
+  const modoEmbeddingsSentencias = args.includes("--embeddings-sentencias");
+  const modoReporteSentencias = args.includes("--reporte-sentencias");
   const full = args.includes("--full");
   const soloVacios = args.includes("--solo-vacios");
   const dryRun = args.includes("--dry-run");
@@ -63,6 +83,8 @@ async function main() {
   const soloAño = argSoloAño ? parseInt(argSoloAño.split("=")[1], 10) : undefined;
   const argLimite = args.find(a => a.startsWith("--limite="));
   const limite = argLimite ? parseInt(argLimite.split("=")[1], 10) : undefined;
+  const argSoloMes = args.find(a => a.startsWith("--solo-mes="));
+  const soloMes = argSoloMes ? argSoloMes.split("=")[1] : undefined;
   // --minutos=N: ventana de tiempo para --resumenes (modo ollama). El cron
   // nocturno lo usa para correr solo 00:00-07:00 y frenar solo.
   const argMinutos = args.find(a => a.startsWith("--minutos="));
@@ -72,12 +94,20 @@ async function main() {
 
   if (modoEmbeddings) {
     await generarEmbeddings({ dryRun, limite });
+  } else if (modoEmbeddingsSentencias) {
+    await generarEmbeddingsSentencias({ dryRun, limite });
+  } else if (modoReporteSentencias) {
+    await enviarReporteSentencias();
   } else if (modoDecretos) {
     await decretos({ dryRun, soloAño });
   } else if (modoConstitucion) {
     await constitucion({ dryRun });
   } else if (modoLeyesHistoricas) {
     await leyesHistoricas({ dryRun, limite });
+  } else if (modoNormalizarSentencias) {
+    await normalizarSentencias({ dryRun, full, limite });
+  } else if (modoSentencias) {
+    await sentenciasBjn({ dryRun, soloMes, limite });
   } else if (modoResumenes) {
     // Cadena nocturna: resumir con Gemini → embeber (vectorizar) los
     // resúmenes nuevos → avisar por mail. El mail va solo en corrida

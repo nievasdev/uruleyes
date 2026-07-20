@@ -31,6 +31,10 @@ npx tsx src/index.ts --normalizar --full           # reprocess everything (e.g. 
 npx tsx src/index.ts --resumenes                   # Gemini: plain-language resumen + temas per law (needs GEMINI_API_KEY)
 npx tsx src/index.ts --resumenes --limite=20       # cap how many laws to summarize (debug / test the key)
 npx tsx src/index.ts --embeddings                  # compute missing article embeddings (local model, resumable)
+npx tsx src/index.ts --sentencias                  # scrape jurisprudencia from BJN (month-partitioned, resumable, ~2.5-3 days full)
+npx tsx src/index.ts --sentencias --solo-mes=2020-06 --limite=5   # single month / cap fichas (debug)
+npx tsx src/index.ts --normalizar-sentencias       # parse raw BJN fichas -> sentencias + sentencias_citas (incremental; --full reprocesses)
+npx tsx src/index.ts --embeddings-sentencias       # chunked sentencia embeddings (local model, resumable)
 
 npx tsx src/server.ts                              # Express API on PORT (default 4000)
 
@@ -144,6 +148,41 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     into `--diario` — raw storage first, per design decision 1. **Next step:** normalize
     `raw_impo_decretos` into `decretos`/`decretos_articulos` (reuse the cheerio parser),
     add embeddings + a search endpoint.
+
+9b2. **Jurisprudencia from the BJN** (`sentencias-bjn.ts` + `bjn-parser.ts`, `--sentencias`):
+    sentencias of the SCJ and Tribunales de Apelaciones from the Base de Jurisprudencia
+    Nacional Pública (bjn.poderjudicial.gub.uy/BJNPUBLICA) — a 2008 JSF/Seam app with NO
+    API. Everything is a RichFaces AJAX POST against `busquedaSelectiva.seam` with a
+    JSESSIONID cookie; three empirically-verified facts make plain `fetch` viable:
+    (1) `javax.faces.ViewState` is the CONSTANT `"j_id1"` (no rotating CSRF token);
+    (2) a selective search with NO text and a date range enumerates the whole corpus →
+    partitioned by month (`periodo = year*100+month` in `scraper_estado`,
+    scraper_nombre `sentencias-bjn`); (3) opening a ficha is a row-select POST (server-side
+    session state) + GET `hojaInsumo2.seam?cid=<seam conversation>` — hence detail fetching
+    is SEQUENTIAL within a session (1 req/s, full backfill ~2.5-3 days). GOTCHAS: the form's
+    default-checked checkboxes ("todos los tipos", "todas las importancias") must ALWAYS be
+    sent (an absent checkbox = unchecked and filters almost everything out); January months
+    yield ~3 sentencias and that's REAL (feria judicial), not a bug; the `cid` can change
+    between result pages (always re-extract). The ficha HTML is stored raw in
+    `raw_bjn_sentencias` (fuente_id `bjn-<sede-slug>-<numero>-<anio>[-int]`); it carries
+    metadata CURATED by the PJ's Departamento de Jurisprudencia: número/sede/importancia
+    (ALTA|MEDIA|BAJA)/tipo/fecha/IUE/procedimiento/materias, firmantes/redactores,
+    hierarchical thesaurus descriptores ("DERECHO CIVIL->ARRENDAMIENTO->DESALOJO") and a
+    human-written resumen — so NO LLM summarization stage is needed for sentencias.
+    Pure parsers live in `bjn-parser.ts` with real HTML fixtures under
+    `__tests__/fixtures/bjn/`. The current and previous month are never skipped when
+    resuming (sentencias are uploaded weeks late).
+
+9b3. **Sentencia normalization + citas** (`normalizar-sentencias.ts` + `sentencias-core.ts`,
+    `--normalizar-sentencias`): parses raw fichas into `sentencias` (own table, own tsv:
+    curated resumen+descriptores weight A, procedimiento B, texto C) and extracts
+    normative citations from the sentencia text (`extraerCitas`: leyes with/without
+    artículo, decretos N/año incl. short IMPO years like 324/007, decretos-leyes, códigos,
+    Constitución — conservative regex, deduplicated) into `sentencias_citas`, the
+    jurisprudencia↔legislación bridge. Incremental via keyset pagination; `--full`
+    reprocesses after parser changes; citas are regenerated transactionally
+    (delete+insert per sentencia). `--embeddings-sentencias` then chunks the texto
+    (`chunking.ts`) and embeds chunks + a sentencia-level resumen embedding.
 
 9c. **Textos originales from IMPO** (`textos-originales.ts`, `--textos-originales`):
     articles that were repealed/superseded show up in the "actualizado" HTML (the one
