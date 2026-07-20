@@ -105,4 +105,28 @@ describe("partirEnChunks", () => {
     expect(chunks.length).toBeGreaterThan(0);
     for (const c of chunks) expect(c.trim().length).toBeGreaterThan(0);
   });
+
+  it("si la cola chica no entra fusionada con el penúltimo chunk (casi lleno), queda como chunk propio y ningún chunk supera maxChars", () => {
+    const maxChars = 1200;
+    const parrafoCasiLleno = "Y".repeat(1150);
+    const colaChica = "Z".repeat(100); // 1150 + 1 + 100 = 1251 > maxChars: no puede fusionarse
+    const texto = `${parrafoCasiLleno}\n${colaChica}`;
+    const chunks = partirEnChunks(texto, maxChars);
+
+    expect(chunks).toHaveLength(2);
+    expect(chunks[1].trim()).toBe(colaChica);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(maxChars);
+  });
+
+  it("un chunk chico intermedio (no el último) no se fusiona con sus vecinos", () => {
+    const maxChars = 1200;
+    const grande1 = "A".repeat(1150);
+    const chico = "B".repeat(50);
+    const grande2 = "C".repeat(1150);
+    const texto = `${grande1}\n${chico}\n${grande2}`;
+    const chunks = partirEnChunks(texto, maxChars);
+
+    expect(chunks).toHaveLength(3);
+    expect(chunks[1].trim()).toBe(chico);
+  });
 });
