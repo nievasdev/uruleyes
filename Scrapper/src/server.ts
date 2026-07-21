@@ -19,7 +19,7 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback, debeAplicarSemantica } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
-import { fusionarRRF, factorBoost } from "./ranking";
+import { fusionarRRF, factorBoost, totalCoincidencias } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
@@ -960,6 +960,195 @@ app.get("/api/buscar/leyes", async (req, res) => {
     return 0;
   }
 
+  /**
+   * Filtros estructurados para el JOIN leyes_articulos↔leyes (mismos
+   * campos que construirFiltrosBase, pero sobre los alias `a`/`l` de
+   * /api/buscar/articulos en vez de solo `l`) — building block del conteo
+   * de ARTÍCULOS de un tipo puntual (ver más abajo). `tipoOverride` fuerza
+   * `l.tipo_norma`, igual que en construirFiltrosBase.
+   */
+  function construirFiltrosArticuloEscopado(
+    tipoNorma: TipoNorma,
+    interpArg: QueryInterpretada,
+    params: unknown[]
+  ): string[] {
+    const where: string[] = [];
+    params.push(tipoNorma);
+    where.push(`l.tipo_norma = $${params.length}`);
+    if (interpArg.numeroLey !== null) {
+      params.push(interpArg.numeroLey);
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
+    }
+    if (interpArg.numeroArticulo !== null) {
+      params.push(String(interpArg.numeroArticulo));
+      where.push(`a.numero = $${params.length}`);
+    }
+    if (interpArg.numeroDecreto !== null) {
+      params.push(interpArg.numeroDecreto);
+      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'decreto'`);
+      if (interpArg.anioDecreto !== null) {
+        params.push(interpArg.anioDecreto);
+        where.push(`l.anio_norma = $${params.length}`);
+      }
+    }
+    if (interpArg.soloConstitucion) {
+      where.push(`l.tipo_norma = 'constitucion'`);
+    }
+    if (interpArg.fechaDesde) {
+      params.push(interpArg.fechaDesde);
+      where.push(`l.fecha_promulgacion >= $${params.length}`);
+    }
+    if (interpArg.fechaHasta) {
+      params.push(interpArg.fechaHasta);
+      where.push(`l.fecha_promulgacion <= $${params.length}`);
+    }
+    return where;
+  }
+
+  /** Ids de artículos de un tipo puntual que matchean por FTS — misma ventana/orden que idsFts() de /api/buscar/articulos. */
+  async function idsArticulosFtsTipo(
+    tipoNorma: TipoNorma,
+    texto: string,
+    fn: "to_tsquery" | "websearch_to_tsquery",
+    interpArg: QueryInterpretada
+  ): Promise<number[]> {
+    const params: unknown[] = [texto];
+    const expr = `${fn}('spanish_unaccent', $1)`;
+    const where = [`a.tsv @@ ${expr}`, ...construirFiltrosArticuloEscopado(tipoNorma, interpArg, params)];
+    const r = await pool.query<{ id: number }>(
+      `SELECT a.id FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY ts_rank(a.tsv, ${expr}) DESC, l.numero_ley DESC, a.ordinal
+       LIMIT ${CANDIDATOS_FTS}`,
+      params
+    );
+    return r.rows.map(f => f.id);
+  }
+
+  /** Conteo EXACTO de artículos de un tipo puntual que matchean por FTS — igual que contarFts() de /api/buscar/articulos. */
+  async function contarArticulosFtsTipo(
+    tipoNorma: TipoNorma,
+    texto: string,
+    fn: "to_tsquery" | "websearch_to_tsquery",
+    interpArg: QueryInterpretada
+  ): Promise<number> {
+    const params: unknown[] = [texto];
+    const expr = `${fn}('spanish_unaccent', $1)`;
+    const where = [`a.tsv @@ ${expr}`, ...construirFiltrosArticuloEscopado(tipoNorma, interpArg, params)];
+    const r = await pool.query<{ total: number }>(
+      `SELECT count(*)::int AS total FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}`,
+      params
+    );
+    return r.rows[0]?.total ?? 0;
+  }
+
+  /** Ids de artículos de un tipo puntual por similitud semántica — igual que idsSemantica() de /api/buscar/articulos. */
+  async function idsArticulosSemanticaTipo(
+    tipoNorma: TipoNorma,
+    vec: number[],
+    interpArg: QueryInterpretada
+  ): Promise<number[]> {
+    const params: unknown[] = [vectorALiteral(vec)];
+    const where = [
+      "a.embedding IS NOT NULL",
+      `a.embedding <=> $1::vector <= ${1 - UMBRAL_SIM_SEMANTICA}`,
+      ...construirFiltrosArticuloEscopado(tipoNorma, interpArg, params),
+    ];
+    const r = await pool.query<{ id: number }>(
+      `SELECT a.id FROM leyes_articulos a
+       JOIN leyes l ON l.fuente_id = a.fuente_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY a.embedding <=> $1::vector
+       LIMIT ${CANDIDATOS_SEMANTICA}`,
+      params
+    );
+    return r.rows.map(f => f.id);
+  }
+
+  /**
+   * Total de ARTÍCULOS de un tipo puntual que /api/buscar/articulos?tipo=T
+   * reportaría como `totalCoincidencias` para esta misma query (FTS+
+   * semántica, cascada and→or→sin_comillas, mismo criterio/umbrales/
+   * constantes que ese endpoint — CANDIDATOS_FTS/CANDIDATOS_SEMANTICA/
+   * UMBRAL_SIM_SEMANTICA/debeAplicarSemantica/totalCoincidencias, ninguno
+   * duplicado). Usado SOLO para conteos.constitucion (ver más abajo): esa
+   * pestaña del frontend lista ARTÍCULOS, a diferencia de ley/decreto que
+   * listan NORMAS (Buscador.tsx, uruleyes-frontend) — necesita esta unidad
+   * distinta, no la de recontarTipoEscopado (que cuenta NORMAS).
+   */
+  async function totalArticulosTipoEscopado(tipoNorma: TipoNorma): Promise<number> {
+    /** Un nivel de la cascada FTS(and→or)+semántica, mismo criterio que computarResultados() de /api/buscar/articulos. */
+    async function nivel(
+      textoAnd: string,
+      textoOr: string | null,
+      fn: "to_tsquery" | "websearch_to_tsquery",
+      interpArg: QueryInterpretada
+    ): Promise<{ ftsVacio: boolean; total: number }> {
+      let textoUsado = textoAnd;
+      let ftsIds = await idsArticulosFtsTipo(tipoNorma, textoAnd, fn, interpArg);
+      if (ftsIds.length === 0 && textoOr) {
+        ftsIds = await idsArticulosFtsTipo(tipoNorma, textoOr, fn, interpArg);
+        textoUsado = textoOr;
+      }
+      const ftsVacio = ftsIds.length === 0;
+
+      const vec = debeAplicarSemantica(textoAnd, usarSemanticaLeyes)
+        ? await embeberConsulta(interpArg.textoConceptual)
+        : null;
+      const semIds = vec ? await idsArticulosSemanticaTipo(tipoNorma, vec, interpArg) : [];
+
+      const ftsSet = new Set(ftsIds);
+      const soloSemantica = semIds.filter(id => !ftsSet.has(id)).length;
+      const ftsCount =
+        ftsIds.length < CANDIDATOS_FTS ? ftsIds.length : await contarArticulosFtsTipo(tipoNorma, textoUsado, fn, interpArg);
+
+      return { ftsVacio, total: totalCoincidencias(ftsCount, soloSemantica) };
+    }
+
+    if (!planOriginal.texto || !planOriginal.fn) return 0;
+    let resultado = await nivel(planOriginal.texto, planOriginal.textoOr, planOriginal.fn, interpOriginal);
+
+    // Fallback "sin comillas", mismo disparador que /api/buscar/articulos:
+    // ftsVacio (no total===0 — con semántica activa puede haber candidatos
+    // puramente semánticos con la frase entre comillas).
+    if (fraseExactaOriginal && resultado.ftsVacio) {
+      const interpSinComillas = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
+      const planSinComillas = planificarTsquery(interpSinComillas);
+      if (planSinComillas.texto && planSinComillas.fn) {
+        resultado = await nivel(planSinComillas.texto, planSinComillas.textoOr, planSinComillas.fn, interpSinComillas);
+      }
+      // Sin comillas no quedó texto (puras stopwords): se mantiene el
+      // resultado de la vía con comillas, mismo criterio que el resto del
+      // handler.
+    }
+
+    return resultado.total;
+  }
+
+  /**
+   * conteos.constitucion en unidad ARTÍCULOS (ver totalArticulosTipoEscopado):
+   * cubre tanto el camino con texto conceptual (cascada FTS+semántica) como
+   * el camino "solo filtros" (sin plan.texto: cuenta exacto, igual que la
+   * rama sin-texto-conceptual de /api/buscar/articulos).
+   */
+  async function contarArticulosConstitucion(): Promise<number> {
+    if (!planOriginal.texto) {
+      const params: unknown[] = [];
+      const where = construirFiltrosArticuloEscopado("constitucion", interpOriginal, params);
+      const r = await pool.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM leyes_articulos a
+         JOIN leyes l ON l.fuente_id = a.fuente_id
+         WHERE ${where.join(" AND ")}`,
+        params
+      );
+      return r.rows[0]?.total ?? 0;
+    }
+    return totalArticulosTipoEscopado("constitucion");
+  }
+
   let modo: "and" | "or" | "filtros" | "sin_comillas" = plan.texto ? "and" : "filtros";
   let textoUsado = plan.texto;
   let resultado = await ejecutar(plan.texto);
@@ -1021,19 +1210,30 @@ app.get("/api/buscar/leyes", async (req, res) => {
   const vecConteo = aplicarSemanticaConteo ? await embeberConsulta(interp.textoConceptual) : null;
   const conteos = await contarPorTipo(textoUsado, vecConteo);
 
-  // Reconteo acotado por tipo (ver recontarTipoEscopado más arriba): la
-  // cascada de arriba se resuelve GLOBALMENTE sobre el corpus completo, así
-  // que un tipo que quedó en 0 puede necesitar un nivel más profundo de esa
-  // MISMA cascada acotado a sí mismo — exactamente lo que traería su pestaña
-  // al abrirse. Si no hay texto conceptual (modo 'filtros'), no hay cascada
-  // que profundizar: los tres tipos comparten el mismo filtro estructural.
+  // Reconteo acotado por tipo — SOLO ley/decreto (ver recontarTipoEscopado
+  // más arriba): la cascada de arriba se resuelve GLOBALMENTE sobre el
+  // corpus completo, así que un tipo que quedó en 0 puede necesitar un
+  // nivel más profundo de esa MISMA cascada acotado a sí mismo —
+  // exactamente lo que traería su pestaña al abrirse. Si no hay texto
+  // conceptual (modo 'filtros'), no hay cascada que profundizar: los tres
+  // tipos comparten el mismo filtro estructural.
   if (planOriginal.texto !== null) {
-    for (const tipoNorma of ["ley", "decreto", "constitucion"] as const) {
+    for (const tipoNorma of ["ley", "decreto"] as const) {
       if (conteos[tipoNorma] === 0) {
         conteos[tipoNorma] = await recontarTipoEscopado(tipoNorma);
       }
     }
   }
+
+  // conteos.constitucion es un caso aparte: a diferencia de ley/decreto (que
+  // listan NORMAS en su pestaña), la pestaña Constitución del frontend lista
+  // ARTÍCULOS (Buscador.tsx: /api/buscar/articulos?tipo=constitucion — una
+  // "norma" con 1 resultado sería inútil para buscar dentro de ella). Por
+  // eso este conteo SIEMPRE se recalcula en esa unidad distinta —contando
+  // artículos, no la norma "Constitución" (que es una sola fila en
+  // `leyes`)—, para que coincida con lo que el usuario ve al abrir esa
+  // pestaña, sea cual sea el valor que dejó el conteo a nivel norma arriba.
+  conteos.constitucion = await contarArticulosConstitucion();
 
   res.json({
     ...metaBusqueda(q, interp, modo, modo === "sin_comillas" ? false : fraseExacta, tipo),

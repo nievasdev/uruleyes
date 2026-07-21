@@ -177,6 +177,13 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
    * por la rama semántica (embeberConsulta mockeado siempre devuelve el
    * mismo vector fijo, así que cualquier query la matchea semánticamente
    * con distancia coseno 0).
+   *
+   * Nota (ajuste posterior de unidad): conteos.constitucion ya NO cuenta
+   * la norma (contarArticulosConstitucion, server.ts) — cuenta ARTÍCULOS,
+   * porque esa pestaña del frontend lista artículos, no normas. Con un
+   * solo artículo sembrado para esta norma, ambos valores coinciden acá
+   * (>0 / ==1); el test de invariante de más abajo lo verifica con la
+   * unidad real (comparando contra /articulos?tipo=constitucion).
    */
   it("query conceptual sin comillas ('inquilino que no paga el alquiler'): si /articulos?tipo=constitucion trae resultados, conteos.constitucion de /leyes debe ser > 0", async () => {
     const q = "inquilino que no paga el alquiler";
@@ -194,15 +201,27 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     expect(leyes.body.conteos.constitucion).toBeGreaterThan(0);
   });
 
-  it("la norma sembrada matchea por FTS Y por semántica a la vez, pero conteos.constitucion no la cuenta dos veces", async () => {
-    // "Disposición constitucional" está en el propio texto de la norma
-    // sembrada Y su embedding coincide (mock): las dos ramas del OR
-    // matchean la misma fila. Un GROUP BY sobre un solo WHERE con OR
-    // (no una unión de dos conteos independientes) nunca duplica.
+  it("el único artículo sembrado matchea por FTS Y por semántica a la vez, pero conteos.constitucion (unidad artículos) no lo cuenta dos veces", async () => {
+    // "Disposición constitucional" está en el propio texto del artículo
+    // sembrado Y su embedding coincide (mock): las dos ramas matchean el
+    // mismo id. contarArticulosConstitucion (server.ts) dedupe vía
+    // Set/ftsSet antes de sumar ftsCount + soloSemantica (mismo criterio
+    // que totalCoincidencias de /api/buscar/articulos) — nunca duplica.
     const leyes = await request(app).get(
       "/api/buscar/leyes?q=" + encodeURIComponent("disposicion constitucional"),
     );
     expect(leyes.status).toBe(200);
     expect(leyes.body.conteos.constitucion).toBe(1);
+  });
+
+  it("invariante de unidad con semántica activa: conteos.constitucion de /leyes == totalCoincidencias de /articulos?tipo=constitucion", async () => {
+    const q = "inquilino que no paga el alquiler";
+    const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    const articulos = await request(app).get(
+      "/api/buscar/articulos?tipo=constitucion&q=" + encodeURIComponent(q),
+    );
+    expect(leyes.status).toBe(200);
+    expect(articulos.status).toBe(200);
+    expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
   });
 });

@@ -1349,19 +1349,25 @@ suite("API de integración (/api/*)", () => {
   });
 
   /**
-   * Reconteo acotado por tipo (server.ts, recontarTipoEscopado): la cascada
-   * and→or de /api/buscar/leyes se decide GLOBALMENTE sobre el corpus
-   * completo — si el AND ya matchea algo (acá, el decreto sembrado abajo,
-   * que tiene AMBOS términos), el fallback a OR nunca se dispara y
-   * contarPorTipo cuenta con ese texto AND para los tres tipos. Un tipo
-   * minoritario (Constitución, con una sola norma en el corpus real) puede
-   * necesitar el nivel OR de esa misma cascada, ACOTADO a sí mismo —
-   * exactamente lo que traería /api/buscar/articulos?tipo=constitucion al
-   * abrir esa pestaña. Sin el reconteo, conteos.constitucion queda en 0
-   * aunque esa pestaña traiga resultados: el bug reportado por el usuario
-   * (ver docs/decisiones-busqueda.md / mensaje del fix).
+   * Reconteo por tipo en /api/buscar/leyes.
+   *
+   * Ley/decreto (recontarTipoEscopado): la cascada and→or de
+   * /api/buscar/leyes se decide GLOBALMENTE sobre el corpus completo — si
+   * el AND ya matchea algo (acá, el decreto sembrado abajo, que tiene AMBOS
+   * términos), el fallback a OR nunca se dispara y contarPorTipo cuenta con
+   * ese texto AND para los tres tipos.
+   *
+   * Constitución (contarArticulosConstitucion): la pestaña Constitución del
+   * frontend lista ARTÍCULOS, no normas (Buscador.tsx —
+   * /api/buscar/articulos?tipo=constitucion), así que su conteo tiene que
+   * estar en esa unidad. Sembramos 3 artículos: dos matchean cada uno UN
+   * solo término de la query (ninguno tiene los dos, así que el AND
+   * acotado a Constitución falla y hace falta el nivel OR) y un tercero no
+   * matchea nada — así se puede verificar tanto el nivel de cascada
+   * correcto como que el conteo cuenta ARTÍCULOS (2), no la norma (1 sola
+   * fila en `leyes`).
    */
-  describe("Reconteo acotado por tipo en /api/buscar/leyes (AND global vs OR por tipo)", () => {
+  describe("Reconteo por tipo en /api/buscar/leyes (AND global vs OR acotado; unidad ARTÍCULOS en Constitución)", () => {
     beforeAll(async () => {
       // Términos frescos, sin solapar con el resto del corpus sembrado
       // arriba (evita romper invariantes de otros tests, ej.
@@ -1371,17 +1377,20 @@ suite("API de integración (/api/*)", () => {
          VALUES ('impo-decreto-200-2020', 200, 'Reglamento notarial', 'decreto', '2020-01-01',
                  'El escribano debe llevar un protocolo notarial actualizado.', 'completo')`,
       );
-      // La Constitución es una única norma en el corpus real: acá solo tiene
-      // UNO de los dos términos ("escribano", no "notarial") — el AND
-      // acotado a este tipo falla, pero el OR acotado sí matchea.
       await pool.query(
         `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, anio_norma, fecha_promulgacion, texto_completo, acceso)
          VALUES ('constitucion-test', 1967, 'Constitución de la República', 'constitucion', 1967, '1967-01-01',
-                 'El escribano público ejerce función pública.', 'completo')`,
+                 'Texto de la Constitución de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('constitucion-test', 1, '1', 'El escribano público ejerce función pública.'),
+         ('constitucion-test', 2, '2', 'El registro notarial de propiedades es público.'),
+         ('constitucion-test', 3, '3', 'Disposición sin relación alguna con el tema de prueba.')`,
       );
     });
 
-    it("q='escribano notarial': el decreto matchea en AND global, pero conteos.constitucion > 0 (recontado en su propio OR)", async () => {
+    it("q='escribano notarial': el decreto matchea en AND global; ningún artículo de la Constitución tiene AMBOS términos (AND acotado falla), pero conteos.constitucion cuenta 2 (los dos artículos que matchean en el OR acotado)", async () => {
       const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("escribano notarial"));
       expect(r.status).toBe(200);
       // Precondición: el AND matcheó globalmente (el decreto sembrado tiene
@@ -1389,16 +1398,31 @@ suite("API de integración (/api/*)", () => {
       // prueba lo que se propone probar.
       expect(r.body.modo).toBe("and");
       expect(r.body.conteos.decreto).toBeGreaterThanOrEqual(1);
-      // El bug: sin el reconteo, esto daría 0 (la Constitución no tiene
-      // "notarial", así que el AND global no la incluye).
-      expect(r.body.conteos.constitucion).toBeGreaterThanOrEqual(1);
+      // El bug: sin el reconteo, esto daría 0 (ningún artículo de la
+      // Constitución tiene los dos términos, así que el AND global no
+      // incluye la norma). Con el fix, cuenta ARTÍCULOS (2), no la norma (1).
+      expect(r.body.conteos.constitucion).toBe(2);
     });
 
-    it("q='notarial' (un solo término, sin cascada posible): conteos.constitucion sigue en 0 — el reconteo no inventa matches", async () => {
-      // Control: la Constitución no tiene "notarial" bajo ningún modo (ni
-      // AND ni OR, porque con un solo término son la misma condición) — el
-      // reconteo no debe convertir un 0 legítimo en un falso positivo.
+    it("invariante de unidad: conteos.constitucion de /leyes == total de /articulos?tipo=constitucion para la misma query", async () => {
+      const q = "escribano notarial";
+      const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+      const articulos = await request(app).get(
+        "/api/buscar/articulos?tipo=constitucion&q=" + encodeURIComponent(q),
+      );
+      expect(leyes.status).toBe(200);
+      expect(articulos.status).toBe(200);
+      expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+    });
+
+    it("q='notarial' (un solo término): conteos.constitucion cuenta el único artículo con ese término (1), no los dos", async () => {
       const r = await request(app).get("/api/buscar/leyes?q=notarial");
+      expect(r.status).toBe(200);
+      expect(r.body.conteos.constitucion).toBe(1);
+    });
+
+    it("q='inexistente-total-xyz' (ningún término matchea): conteos.constitucion en 0 — no inventa falsos positivos", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=inexistentetotalxyz");
       expect(r.status).toBe(200);
       expect(r.body.conteos.constitucion).toBe(0);
     });
