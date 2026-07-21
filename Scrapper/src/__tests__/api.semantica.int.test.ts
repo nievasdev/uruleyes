@@ -67,6 +67,36 @@ async function sembrar(): Promise<void> {
              'El trabajador despedido tiene derecho a indemnización por despido.', $1)`,
     [vectorALiteral(VECTOR_FIJO)],
   );
+
+  // Norma de tipo_norma='constitucion' SIN ningún solapamiento textual con
+  // "inquilino que no paga el alquiler" (ni con ningún otro término de estos
+  // tests) pero con leyes.embedding = VECTOR_FIJO: el mock de embeberConsulta
+  // devuelve siempre ese mismo vector, así que cualquier query "matchea"
+  // semánticamente por diseño — lo que importa acá no es la similitud real
+  // (eso lo cubre el modelo real, fuera del alcance de este test) sino que
+  // el WHERE de contarPorTipo() sume la rama semántica y NO deje
+  // conteos.constitucion en 0 cuando /api/buscar/articulos sí devuelve esta
+  // norma como candidato semántico puro (regresión del bug de conteos
+  // puramente-FTS, ver server.ts contarPorTipo/debeAplicarSemantica).
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, anio_norma,
+                         fecha_promulgacion, texto_completo, acceso, embedding)
+     VALUES ('constitucion-100', 100, 'Constitución de la República', 'constitucion', 1967,
+             '1967-01-01', 'Disposición constitucional sin relación textual con inquilinos ni alquileres.',
+             'completo', $1)`,
+    [vectorALiteral(VECTOR_FIJO)],
+  );
+  // También su artículo, con el mismo vector fijo: /api/buscar/articulos
+  // trabaja sobre leyes_articulos, no sobre leyes — sin esta fila la
+  // invariante cruzada (si /articulos trae resultados de un tipo,
+  // /leyes debe contarlo > 0) no tendría nada que comparar del lado de
+  // /articulos.
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, embedding)
+     VALUES ('constitucion-100', 1, '100',
+             'Disposición constitucional sin relación textual con inquilinos ni alquileres.', $1)`,
+    [vectorALiteral(VECTOR_FIJO)],
+  );
 }
 
 suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () => {
@@ -132,5 +162,47 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     expect(r.body.total).toBeGreaterThan(0);
     expect(r.body.frase_exacta).toBe(true);
     expect(r.body.modo).toBe("and");
+  });
+
+  /**
+   * Invariante cruzada del fix de conteos semánticos (server.ts,
+   * contarPorTipo()/debeAplicarSemantica): antes del fix, /api/buscar/leyes
+   * calculaba `conteos` con FTS puro, así que una paráfrasis que solo
+   * matchea por embedding (candidato puramente semántico en
+   * /api/buscar/articulos) dejaba conteos[tipo] en 0 mientras esa misma
+   * pestaña, si el usuario la visitaba, mostraba resultados igual — la
+   * pestaña "Constitución" parecía vacía en el contador pero traía
+   * artículos. La norma "constitucion-100" sembrada arriba no tiene NINGÚN
+   * solapamiento textual con esta query (por diseño): solo puede aparecer
+   * por la rama semántica (embeberConsulta mockeado siempre devuelve el
+   * mismo vector fijo, así que cualquier query la matchea semánticamente
+   * con distancia coseno 0).
+   */
+  it("query conceptual sin comillas ('inquilino que no paga el alquiler'): si /articulos?tipo=constitucion trae resultados, conteos.constitucion de /leyes debe ser > 0", async () => {
+    const q = "inquilino que no paga el alquiler";
+    const articulos = await request(app).get(
+      "/api/buscar/articulos?tipo=constitucion&q=" + encodeURIComponent(q),
+    );
+    expect(articulos.status).toBe(200);
+    // Precondición del test: la norma sembrada debe aparecer como candidato
+    // puramente semántico (si esto fallara, el resto del test no prueba nada).
+    expect(articulos.body.total).toBeGreaterThan(0);
+
+    const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    expect(leyes.status).toBe(200);
+    expect(leyes.body.semantica).toBe(true);
+    expect(leyes.body.conteos.constitucion).toBeGreaterThan(0);
+  });
+
+  it("la norma sembrada matchea por FTS Y por semántica a la vez, pero conteos.constitucion no la cuenta dos veces", async () => {
+    // "Disposición constitucional" está en el propio texto de la norma
+    // sembrada Y su embedding coincide (mock): las dos ramas del OR
+    // matchean la misma fila. Un GROUP BY sobre un solo WHERE con OR
+    // (no una unión de dos conteos independientes) nunca duplica.
+    const leyes = await request(app).get(
+      "/api/buscar/leyes?q=" + encodeURIComponent("disposicion constitucional"),
+    );
+    expect(leyes.status).toBe(200);
+    expect(leyes.body.conteos.constitucion).toBe(1);
   });
 });

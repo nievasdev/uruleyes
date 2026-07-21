@@ -17,7 +17,7 @@ import * as dotenv from "dotenv";
 import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
-import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
+import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback, debeAplicarSemantica } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
@@ -643,20 +643,16 @@ app.get("/api/buscar/leyes", async (req, res) => {
     : new Map<string, number>();
 
   /**
-   * Arma el WHERE compartido (texto + numero_ley + fechas). `incluirTipo`
-   * se apaga para el conteo por tipo_norma (`contarPorTipo`), que necesita
-   * el mismo filtro de texto/fecha pero SIN restringir por tipo — si no,
-   * la pestaña inactiva siempre contaría 0.
+   * Filtros estructurados compartidos (numero_ley/artículo/decreto/
+   * constitución/fechas/tipo) SIN el filtro de texto — separado de
+   * construirWhereBase para que contarPorTipo pueda combinar el texto con
+   * la rama semántica en un OR en vez de un AND (ver más abajo).
+   * `incluirTipo` se apaga para el conteo por tipo_norma, que necesita el
+   * mismo filtro de fecha/identificador pero SIN restringir por tipo — si
+   * no, la pestaña inactiva siempre contaría 0.
    */
-  function construirWhereBase(texto: string | null, params: unknown[], incluirTipo: boolean) {
+  function construirFiltrosBase(params: unknown[], incluirTipo: boolean): string[] {
     const where: string[] = [];
-    let expr: string | null = null;
-
-    if (texto && plan.fn) {
-      params.push(texto);
-      expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
-      where.push(`l.tsv @@ ${expr}`);
-    }
     // Si la query trae un identificador que ya impone el tipo (numero_ley,
     // numero_decreto, constitución), ese identificador gana: un ?tipo=
     // contradictorio del cliente se ignora en vez de generar un WHERE
@@ -706,19 +702,57 @@ app.get("/api/buscar/leyes", async (req, res) => {
       params.push(interp.fechaHasta);
       where.push(`l.fecha_promulgacion <= $${params.length}`);
     }
+    return where;
+  }
+
+  /** Arma el WHERE compartido (texto + filtros). Usado por `ejecutar()`. */
+  function construirWhereBase(texto: string | null, params: unknown[], incluirTipo: boolean) {
+    const where: string[] = [];
+    let expr: string | null = null;
+
+    if (texto && plan.fn) {
+      params.push(texto);
+      expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
+      where.push(`l.tsv @@ ${expr}`);
+    }
+    where.push(...construirFiltrosBase(params, incluirTipo));
     return { where, expr };
   }
 
   /**
    * Conteo de resultados por tipo_norma (para los contadores de las
-   * pestañas Todos/Leyes/Decretos del frontend, sin que el usuario tenga
-   * que visitar cada una). Un solo GROUP BY, no tres queries separadas.
+   * pestañas Todos/Leyes/Decretos/Constitución del frontend, sin que el
+   * usuario tenga que visitar cada una). Un solo GROUP BY, no varias
+   * queries separadas.
+   *
+   * `vecConsulta` (opcional): si viene no-null, además de la condición FTS
+   * se suma una condición de similitud semántica (mismo umbral que
+   * /api/buscar/articulos, `UMBRAL_SIM_SEMANTICA`) sobre `leyes.embedding`,
+   * unidas por OR (no se cuenta dos veces la misma norma: es un solo WHERE
+   * con OR, no una unión de dos conteos separados). Si es null, el
+   * comportamiento es el de siempre (solo FTS) — el llamador decide cuándo
+   * corresponde pasar el vector vía `debeAplicarSemantica()`.
    */
   async function contarPorTipo(
-    texto: string | null
+    texto: string | null,
+    vecConsulta: number[] | null = null
   ): Promise<{ ley: number; decreto: number; constitucion: number }> {
     const params: unknown[] = [];
-    const { where } = construirWhereBase(texto, params, false);
+    const where = construirFiltrosBase(params, false);
+
+    const ramas: string[] = [];
+    if (texto && plan.fn) {
+      params.push(texto);
+      ramas.push(`l.tsv @@ ${plan.fn}('spanish_unaccent', $${params.length})`);
+    }
+    if (vecConsulta) {
+      params.push(vectorALiteral(vecConsulta));
+      ramas.push(
+        `(l.embedding IS NOT NULL AND l.embedding <=> $${params.length}::vector <= ${1 - UMBRAL_SIM_SEMANTICA})`
+      );
+    }
+    if (ramas.length > 0) where.push(`(${ramas.join(" OR ")})`);
+
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const r = await pool.query<{ tipo_norma: TipoNorma; total: number }>(
       `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
@@ -847,10 +881,21 @@ app.get("/api/buscar/leyes", async (req, res) => {
     }
   }
 
-  const conteos = await contarPorTipo(textoUsado);
+  // Rama semántica del conteo: mismo criterio que /api/buscar/articulos
+  // (debeAplicarSemantica, busqueda.ts) — hace falta texto conceptual
+  // (textoUsado, ya resuelto tras la cascada and→or→sin_comillas de arriba)
+  // y que la búsqueda semántica esté operativa. El vector se recalcula acá
+  // (no se reusa vecConsultaLeyes, que puede haber quedado cacheado con el
+  // textoConceptual de ANTES de la cascada sin_comillas si buscarFactoresAprobados
+  // ya lo disparó) para que el conteo semantice exactamente la interpretación
+  // final, igual que la búsqueda que ve el usuario.
+  const aplicarSemanticaConteo = debeAplicarSemantica(textoUsado, usarSemanticaLeyes);
+  const vecConteo = aplicarSemanticaConteo ? await embeberConsulta(interp.textoConceptual) : null;
+  const conteos = await contarPorTipo(textoUsado, vecConteo);
 
   res.json({
     ...metaBusqueda(q, interp, modo, modo === "sin_comillas" ? false : fraseExacta, tipo),
+    semantica: modo === "filtros" ? false : usarSemanticaLeyes,
     conteos,
     data: resultado.filas,
     page,
