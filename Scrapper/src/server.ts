@@ -650,56 +650,72 @@ app.get("/api/buscar/leyes", async (req, res) => {
    * `incluirTipo` se apaga para el conteo por tipo_norma, que necesita el
    * mismo filtro de fecha/identificador pero SIN restringir por tipo — si
    * no, la pestaña inactiva siempre contaría 0.
+   *
+   * `opts.tipoOverride` fuerza `l.tipo_norma` a un valor específico
+   * (ignorando el `?tipo=` de la query) y `opts.interpArg` permite pasar
+   * una interpretación distinta a la del cierre (`interp`) — ambos los usa
+   * `recontarTipoEscopado()` para recontar UN tipo puntual con la
+   * interpretación ORIGINAL de la query, no la que ganó a nivel de corpus
+   * completo (ver comentario ahí).
    */
-  function construirFiltrosBase(params: unknown[], incluirTipo: boolean): string[] {
+  function construirFiltrosBase(
+    params: unknown[],
+    incluirTipo: boolean,
+    opts?: { interpArg?: QueryInterpretada; tipoOverride?: TipoNorma }
+  ): string[] {
+    const ia = opts?.interpArg ?? interp;
     const where: string[] = [];
-    // Si la query trae un identificador que ya impone el tipo (numero_ley,
-    // numero_decreto, constitución), ese identificador gana: un ?tipo=
-    // contradictorio del cliente se ignora en vez de generar un WHERE
-    // imposible (l.tipo_norma = 'ley' AND l.tipo_norma = 'decreto').
-    const tipoImpuestoPorIdentificador =
-      interp.numeroLey !== null || interp.numeroDecreto !== null || interp.soloConstitucion;
-    if (incluirTipo && tipo && !tipoImpuestoPorIdentificador) {
-      params.push(tipo);
+    if (opts?.tipoOverride) {
+      params.push(opts.tipoOverride);
       where.push(`l.tipo_norma = $${params.length}`);
+    } else {
+      // Si la query trae un identificador que ya impone el tipo
+      // (numero_ley, numero_decreto, constitución), ese identificador gana:
+      // un ?tipo= contradictorio del cliente se ignora en vez de generar un
+      // WHERE imposible (l.tipo_norma = 'ley' AND l.tipo_norma = 'decreto').
+      const tipoImpuestoPorIdentificador = ia.numeroLey !== null || ia.numeroDecreto !== null || ia.soloConstitucion;
+      if (incluirTipo && tipo && !tipoImpuestoPorIdentificador) {
+        params.push(tipo);
+        where.push(`l.tipo_norma = $${params.length}`);
+      }
     }
-    if (interp.numeroLey !== null) {
-      params.push(interp.numeroLey);
+    if (ia.numeroLey !== null) {
+      params.push(ia.numeroLey);
       // numero_ley no es global para decretos (la numeración reinicia cada
       // año), así que una búsqueda por número de ley nunca debe matchear
       // decretos con ese mismo número.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
     }
-    if (interp.numeroArticulo !== null) {
+    if (ia.numeroArticulo !== null) {
       // "ley N artículo M" combina ambos filtros: la ley debe tener ese
       // artículo. Identificador exacto (leyes_articulos.numero es TEXT),
       // nunca fuzzy.
-      params.push(String(interp.numeroArticulo));
+      params.push(String(ia.numeroArticulo));
       where.push(
         `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
       );
     }
-    if (interp.numeroDecreto !== null) {
-      params.push(interp.numeroDecreto);
+    if (ia.numeroDecreto !== null) {
+      params.push(ia.numeroDecreto);
       // Igual que numero_ley: el identificador de decreto ya impone el
       // tipo, incondicionalmente (no se apaga con incluirTipo, mismo
       // criterio que solo_constitucion) — el filtro de decreto gana aunque
       // el cliente haya mandado ?tipo= contradictorio.
       where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'decreto'`);
-      if (interp.anioDecreto !== null) {
-        params.push(interp.anioDecreto);
+      if (ia.anioDecreto !== null) {
+        params.push(ia.anioDecreto);
         where.push(`l.anio_norma = $${params.length}`);
       }
     }
-    if (interp.soloConstitucion) {
+    if (ia.soloConstitucion) {
       where.push(`l.tipo_norma = 'constitucion'`);
     }
-    if (interp.fechaDesde) {
-      params.push(interp.fechaDesde);
+    if (ia.fechaDesde) {
+      params.push(ia.fechaDesde);
       where.push(`l.fecha_promulgacion >= $${params.length}`);
     }
-    if (interp.fechaHasta) {
-      params.push(interp.fechaHasta);
+    if (ia.fechaHasta) {
+      params.push(ia.fechaHasta);
       where.push(`l.fecha_promulgacion <= $${params.length}`);
     }
     return where;
@@ -761,6 +777,43 @@ app.get("/api/buscar/leyes", async (req, res) => {
     const conteos = { ley: 0, decreto: 0, constitucion: 0 };
     for (const fila of r.rows) conteos[fila.tipo_norma] = fila.total;
     return conteos;
+  }
+
+  /**
+   * Cuenta normas de UN tipo_norma puntual (forzado, nunca el `?tipo=` de
+   * la query) con un texto/función/vector arbitrarios y una interpretación
+   * arbitraria (`interpArg`) — building block de `recontarTipoEscopado()`,
+   * que necesita recontar con la interpretación ORIGINAL de la query, no
+   * la que ganó a nivel de corpus completo (`interp`/`plan` del cierre).
+   * Misma combinación FTS OR semántica que `contarPorTipo`, pero acotada a
+   * un solo tipo en vez de agrupar los tres.
+   */
+  async function contarUnTipo(
+    tipoNorma: TipoNorma,
+    texto: string | null,
+    fn: "to_tsquery" | "websearch_to_tsquery" | null,
+    vecConsulta: number[] | null,
+    interpArg: QueryInterpretada
+  ): Promise<number> {
+    const params: unknown[] = [];
+    const where = construirFiltrosBase(params, false, { interpArg, tipoOverride: tipoNorma });
+
+    const ramas: string[] = [];
+    if (texto && fn) {
+      params.push(texto);
+      ramas.push(`l.tsv @@ ${fn}('spanish_unaccent', $${params.length})`);
+    }
+    if (vecConsulta) {
+      params.push(vectorALiteral(vecConsulta));
+      ramas.push(
+        `(l.embedding IS NOT NULL AND l.embedding <=> $${params.length}::vector <= ${1 - UMBRAL_SIM_SEMANTICA})`
+      );
+    }
+    if (ramas.length > 0) where.push(`(${ramas.join(" OR ")})`);
+
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const r = await pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM leyes l ${whereSql}`, params);
+    return r.rows[0]?.total ?? 0;
   }
 
   async function ejecutar(texto: string | null) {
@@ -832,6 +885,81 @@ app.get("/api/buscar/leyes", async (req, res) => {
   // problema al de una frase que no aparece tal cual).
   const fraseExacta = interp.usarWebsearch && interp.textoConceptual.includes('"');
 
+  // Snapshot de la interpretación/plan ORIGINALES, ANTES de que la cascada
+  // global de abajo los mute (reinterpretación "sin comillas"): el reconteo
+  // acotado por tipo (recontarTipoEscopado, más abajo) tiene que arrancar
+  // siempre desde acá, no desde el resultado de la cascada global.
+  const interpOriginal = interp;
+  const planOriginal = plan;
+  const fraseExactaOriginal = fraseExacta;
+
+  /**
+   * Reconteo acotado a UN tipo_norma: replica la cascada and→or(→sin
+   * comillas) que correría /api/buscar/articulos?tipo=T al abrir esa
+   * pestaña — arrancando SIEMPRE desde la interpretación ORIGINAL de la
+   * query (interpOriginal/planOriginal/fraseExactaOriginal de arriba), no
+   * desde la que ganó a nivel de corpus completo.
+   *
+   * Por qué hace falta: la cascada de /api/buscar/leyes (arriba y abajo)
+   * se decide GLOBALMENTE sobre el corpus entero — si el AND ya matchea
+   * leyes o decretos, el fallback a OR/sin_comillas nunca se dispara, y
+   * `contarPorTipo` cuenta con ese texto AND para los tres tipos. Pero un
+   * tipo minoritario (típicamente Constitución, una sola norma) puede
+   * necesitar un nivel más profundo de la MISMA cascada: si el usuario
+   * entra a esa pestaña, /api/buscar/articulos?tipo=constitucion corre su
+   * propia cascada ACOTADA a ese tipo, donde el AND sí puede dar 0 y caer a
+   * OR con resultados — dejando el contador global en 0 mientras la
+   * pestaña trae artículos. Solo se invoca para los tipos que el conteo
+   * global dejó en 0 (a lo sumo 3 queries extra, aceptable).
+   */
+  async function recontarTipoEscopado(tipoNorma: TipoNorma): Promise<number> {
+    // Nivel 1: AND con la interpretación original.
+    const vecOriginal = debeAplicarSemantica(planOriginal.texto, usarSemanticaLeyes)
+      ? await embeberConsulta(interpOriginal.textoConceptual)
+      : null;
+    let total = await contarUnTipo(tipoNorma, planOriginal.texto, planOriginal.fn, vecOriginal, interpOriginal);
+    if (total > 0) return total;
+
+    // Nivel 2: OR (mismo texto conceptual, no hace falta un vector nuevo).
+    if (planOriginal.textoOr) {
+      total = await contarUnTipo(tipoNorma, planOriginal.textoOr, planOriginal.fn, vecOriginal, interpOriginal);
+      if (total > 0) return total;
+    }
+
+    // Nivel 3: sin comillas — solo si la query original traía una frase
+    // entre comillas (mismo gate que la cascada global de abajo).
+    if (fraseExactaOriginal) {
+      // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
+      // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
+      const interpSinComillas = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
+      const planSinComillas = planificarTsquery(interpSinComillas);
+      if (planSinComillas.texto) {
+        const vecSinComillas = debeAplicarSemantica(planSinComillas.texto, usarSemanticaLeyes)
+          ? await embeberConsulta(interpSinComillas.textoConceptual)
+          : null;
+        total = await contarUnTipo(
+          tipoNorma,
+          planSinComillas.texto,
+          planSinComillas.fn,
+          vecSinComillas,
+          interpSinComillas
+        );
+        if (total > 0) return total;
+        if (planSinComillas.textoOr) {
+          total = await contarUnTipo(
+            tipoNorma,
+            planSinComillas.textoOr,
+            planSinComillas.fn,
+            vecSinComillas,
+            interpSinComillas
+          );
+          if (total > 0) return total;
+        }
+      }
+    }
+    return 0;
+  }
+
   let modo: "and" | "or" | "filtros" | "sin_comillas" = plan.texto ? "and" : "filtros";
   let textoUsado = plan.texto;
   let resultado = await ejecutar(plan.texto);
@@ -892,6 +1020,20 @@ app.get("/api/buscar/leyes", async (req, res) => {
   const aplicarSemanticaConteo = debeAplicarSemantica(textoUsado, usarSemanticaLeyes);
   const vecConteo = aplicarSemanticaConteo ? await embeberConsulta(interp.textoConceptual) : null;
   const conteos = await contarPorTipo(textoUsado, vecConteo);
+
+  // Reconteo acotado por tipo (ver recontarTipoEscopado más arriba): la
+  // cascada de arriba se resuelve GLOBALMENTE sobre el corpus completo, así
+  // que un tipo que quedó en 0 puede necesitar un nivel más profundo de esa
+  // MISMA cascada acotado a sí mismo — exactamente lo que traería su pestaña
+  // al abrirse. Si no hay texto conceptual (modo 'filtros'), no hay cascada
+  // que profundizar: los tres tipos comparten el mismo filtro estructural.
+  if (planOriginal.texto !== null) {
+    for (const tipoNorma of ["ley", "decreto", "constitucion"] as const) {
+      if (conteos[tipoNorma] === 0) {
+        conteos[tipoNorma] = await recontarTipoEscopado(tipoNorma);
+      }
+    }
+  }
 
   res.json({
     ...metaBusqueda(q, interp, modo, modo === "sin_comillas" ? false : fraseExacta, tipo),

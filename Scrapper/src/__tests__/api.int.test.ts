@@ -1347,6 +1347,62 @@ suite("API de integración (/api/*)", () => {
       expect(r.body.topSinResultados).toEqual([]);
     });
   });
+
+  /**
+   * Reconteo acotado por tipo (server.ts, recontarTipoEscopado): la cascada
+   * and→or de /api/buscar/leyes se decide GLOBALMENTE sobre el corpus
+   * completo — si el AND ya matchea algo (acá, el decreto sembrado abajo,
+   * que tiene AMBOS términos), el fallback a OR nunca se dispara y
+   * contarPorTipo cuenta con ese texto AND para los tres tipos. Un tipo
+   * minoritario (Constitución, con una sola norma en el corpus real) puede
+   * necesitar el nivel OR de esa misma cascada, ACOTADO a sí mismo —
+   * exactamente lo que traería /api/buscar/articulos?tipo=constitucion al
+   * abrir esa pestaña. Sin el reconteo, conteos.constitucion queda en 0
+   * aunque esa pestaña traiga resultados: el bug reportado por el usuario
+   * (ver docs/decisiones-busqueda.md / mensaje del fix).
+   */
+  describe("Reconteo acotado por tipo en /api/buscar/leyes (AND global vs OR por tipo)", () => {
+    beforeAll(async () => {
+      // Términos frescos, sin solapar con el resto del corpus sembrado
+      // arriba (evita romper invariantes de otros tests, ej.
+      // conteos.ley + conteos.decreto === total para q=despido).
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('impo-decreto-200-2020', 200, 'Reglamento notarial', 'decreto', '2020-01-01',
+                 'El escribano debe llevar un protocolo notarial actualizado.', 'completo')`,
+      );
+      // La Constitución es una única norma en el corpus real: acá solo tiene
+      // UNO de los dos términos ("escribano", no "notarial") — el AND
+      // acotado a este tipo falla, pero el OR acotado sí matchea.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, anio_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('constitucion-test', 1967, 'Constitución de la República', 'constitucion', 1967, '1967-01-01',
+                 'El escribano público ejerce función pública.', 'completo')`,
+      );
+    });
+
+    it("q='escribano notarial': el decreto matchea en AND global, pero conteos.constitucion > 0 (recontado en su propio OR)", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("escribano notarial"));
+      expect(r.status).toBe(200);
+      // Precondición: el AND matcheó globalmente (el decreto sembrado tiene
+      // los dos términos) — si esto no fuera 'and', el resto del test no
+      // prueba lo que se propone probar.
+      expect(r.body.modo).toBe("and");
+      expect(r.body.conteos.decreto).toBeGreaterThanOrEqual(1);
+      // El bug: sin el reconteo, esto daría 0 (la Constitución no tiene
+      // "notarial", así que el AND global no la incluye).
+      expect(r.body.conteos.constitucion).toBeGreaterThanOrEqual(1);
+    });
+
+    it("q='notarial' (un solo término, sin cascada posible): conteos.constitucion sigue en 0 — el reconteo no inventa matches", async () => {
+      // Control: la Constitución no tiene "notarial" bajo ningún modo (ni
+      // AND ni OR, porque con un solo término son la misma condición) — el
+      // reconteo no debe convertir un 0 legítimo en un falso positivo.
+      const r = await request(app).get("/api/buscar/leyes?q=notarial");
+      expect(r.status).toBe(200);
+      expect(r.body.conteos.constitucion).toBe(0);
+    });
+  });
 });
 
 /**
