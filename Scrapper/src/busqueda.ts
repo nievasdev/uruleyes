@@ -404,6 +404,23 @@ export function normalizarParaFeedback(q: string): string {
 }
 
 /**
+ * ¿Corresponde activar la rama semántica para esta búsqueda? Mismo criterio
+ * que usa /api/buscar/articulos (server.ts, computarResultados): hace falta
+ * texto conceptual (`plan.texto`/`textoUsado` — en modo 'filtros' no hay
+ * nada que embeber) Y que la búsqueda semántica esté operativa (pgvector +
+ * al menos un embedding calculado, `haySemantica()`). No se apaga por frase
+ * entre comillas ni por filtros de numero_ley/decreto/artículo combinados
+ * con texto — /api/buscar/articulos tampoco los usa para desactivarla,
+ * corre la rama semántica igual mientras quede texto conceptual. Extraída acá
+ * (pura, sin DB) para que /api/buscar/leyes replique exactamente el mismo
+ * criterio al decidir si su conteo por tipo_norma suma la rama semántica, y
+ * para poder testearla en unidad.
+ */
+export function debeAplicarSemantica(texto: string | null, semanticaOperativa: boolean): boolean {
+  return Boolean(texto) && semanticaOperativa;
+}
+
+/**
  * Interpreta la query completa del usuario. Punto de entrada del módulo.
  *
  * Cascada por token (ver docs/decisiones-busqueda.md): sinónimo →
