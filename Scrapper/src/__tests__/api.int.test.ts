@@ -1426,6 +1426,45 @@ suite("API de integración (/api/*)", () => {
       expect(r.status).toBe(200);
       expect(r.body.conteos.constitucion).toBe(0);
     });
+
+    /**
+     * Incidencia 2 del review: la precedencia del identificador sobre
+     * `?tipo=` (server.ts, construirFiltrosArticulos en articulos-matching.ts)
+     * tiene que aplicarse TAMBIÉN al conteo de Constitución. Si
+     * contarArticulosConstitucion forzara `tipo_norma='constitucion'`
+     * incondicionalmente (como hacía antes de compartir el código con
+     * /api/buscar/articulos), un WHERE `tipo_norma='constitucion' AND
+     * numero_ley=20000 AND tipo_norma='ley'` es imposible → conteos.
+     * constitucion=0, mientras /api/buscar/articulos?tipo=constitucion
+     * ignora el `tipo=constitucion` contradictorio (el identificador de la
+     * query gana) y devuelve los artículos de esa ley/decreto con total>0.
+     */
+    it("q='ley 20000' (identificador de LEY): conteos.constitucion == /articulos?tipo=constitucion.total (el identificador manda sobre tipo=constitucion, ambos ignoran el tipo)", async () => {
+      const q = "ley 20000";
+      const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+      const articulos = await request(app).get(
+        "/api/buscar/articulos?tipo=constitucion&q=" + encodeURIComponent(q),
+      );
+      expect(leyes.status).toBe(200);
+      expect(articulos.status).toBe(200);
+      // Precondición: el identificador de ley devuelve resultados reales (los
+      // 2 artículos de la ley 20000 sembrados arriba) — si esto fuera 0, el
+      // resto del test no prueba la precedencia.
+      expect(articulos.body.total).toBeGreaterThan(0);
+      expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+    });
+
+    it("q='decreto 86/2025' (identificador de DECRETO): conteos.constitucion == /articulos?tipo=constitucion.total", async () => {
+      const q = "decreto 86/2025";
+      const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+      const articulos = await request(app).get(
+        "/api/buscar/articulos?tipo=constitucion&q=" + encodeURIComponent(q),
+      );
+      expect(leyes.status).toBe(200);
+      expect(articulos.status).toBe(200);
+      expect(articulos.body.total).toBeGreaterThan(0);
+      expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+    });
   });
 });
 

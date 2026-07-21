@@ -197,7 +197,11 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
 
     const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
     expect(leyes.status).toBe(200);
-    expect(leyes.body.semantica).toBe(true);
+    // /api/buscar/leyes ya NO expone `semantica` (incidencia 6 del review):
+    // ese campo prometía que `data` había pasado por la rama semántica, pero
+    // el listado de leyes siempre fue FTS puro — solo conteos.constitucion
+    // usa semántica, y en unidad artículos.
+    expect(leyes.body.semantica).toBeUndefined();
     expect(leyes.body.conteos.constitucion).toBeGreaterThan(0);
   });
 
@@ -223,5 +227,51 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     expect(leyes.status).toBe(200);
     expect(articulos.status).toBe(200);
     expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+  });
+
+  /**
+   * Incidencia 1 del review (crítica, regresión real de 64d218f):
+   * conteos.ley/decreto de /api/buscar/leyes NO deben incluir la rama
+   * semántica — esas pestañas listan resultados de ejecutar()/
+   * construirWhereBase, que es FTS puro y siempre lo fue (CLAUDE.md de
+   * Scrapper: "/api/buscar/leyes ... is still pure FTS"). El commit
+   * original agregó `leyes.embedding` como rama OR en contarPorTipo, así
+   * que una ley que matcheaba SOLO por embedding (no por FTS) inflaba el
+   * contador por encima de lo que la pestaña realmente lista — el
+   * síntoma reportado: "el contador dice N y la pestaña lista menos".
+   * Este test siembra exactamente ese caso (ley sin ningún solapamiento
+   * textual con la query, pero con `leyes.embedding` = VECTOR_FIJO, que el
+   * mock de embeberConsulta matchea siempre) y verifica el invariante
+   * real: conteos.ley tiene que coincidir con el total que efectivamente
+   * lista /api/buscar/leyes?tipo=ley — no más, no menos.
+   */
+  it("invariante inverso: una ley que matchea SOLO por embedding (no por FTS) no infla conteos.ley — /api/buscar/leyes?tipo=ley tampoco la devolvería", async () => {
+    // OJO: nada de "inquilino"/"alquiler" (ni variantes) en el texto — el
+    // stemmer de spanish_unaccent los emparentaría con la query por FTS
+    // real, arruinando la precondición del test (tiene que matchear SOLO
+    // por el embedding mockeado, nunca por texto).
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, embedding)
+       VALUES ('parlamento-ley-30000', 30000, 'Ley sin relación textual con la query', '2022-01-01',
+               'Disposición administrativa sobre trámites de exportación de mercaderías perecederas.', 'completo', $1)`,
+      [vectorALiteral(VECTOR_FIJO)],
+    );
+
+    const q = "inquilino que no paga el alquiler";
+    const soloLey = await request(app).get("/api/buscar/leyes?tipo=ley&q=" + encodeURIComponent(q));
+    const sinTipo = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    expect(soloLey.status).toBe(200);
+    expect(sinTipo.status).toBe(200);
+
+    // La ley sembrada NUNCA debe aparecer en el listado: /api/buscar/leyes es
+    // FTS puro y no tiene ningún término en común con la query.
+    expect(
+      soloLey.body.data.some((l: { fuente_id: string }) => l.fuente_id === "parlamento-ley-30000"),
+    ).toBe(false);
+
+    // El conteo tiene que coincidir EXACTAMENTE con lo que esa pestaña lista.
+    // Con el bug de incidencia 1 (contarPorTipo sumando `leyes.embedding` en
+    // un OR), conteos.ley habría sido mayor a soloLey.body.total.
+    expect(sinTipo.body.conteos.ley).toBe(soloLey.body.total);
   });
 });
