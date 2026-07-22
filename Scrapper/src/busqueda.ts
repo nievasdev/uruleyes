@@ -307,9 +307,21 @@ function quitarTildes(s: string): string {
  * sin acento) encuentre la entrada "jubilación". El lado del texto lo
  * resuelve la config FTS 'spanish_unaccent' en Postgres.
  */
-const SINONIMOS_SIN_TILDES: Record<string, string[]> = Object.fromEntries(
-  Object.entries(SINONIMOS).map(([k, v]) => [quitarTildes(k), v])
-);
+function indexarSinTildes(mapa: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(mapa).map(([k, v]) => [quitarTildes(k), v]));
+}
+
+let SINONIMOS_SIN_TILDES: Record<string, string[]> = indexarSinTildes(SINONIMOS);
+
+/**
+ * Reemplaza el diccionario de sinónimos activo (por defecto, el SINONIMOS
+ * hardcodeado de arriba, que queda como semilla/fallback). Lo llama
+ * sinonimos-db.ts al cargar la tabla `sinonimos` (editable desde el panel
+ * interno) al arrancar el server y tras cada mutación de /api/admin/sinonimos.
+ */
+export function setSinonimos(mapa: Record<string, string[]>): void {
+  SINONIMOS_SIN_TILDES = indexarSinTildes(mapa);
+}
 
 /**
  * Stopwords de dominio: en este corpus TODO es una ley, así que

@@ -20,6 +20,7 @@ import express from "express";
 import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { crearRateLimitPorIp } from "./middleware";
+import { recargarSinonimos } from "./sinonimos-db";
 
 export const routerAdmin = express.Router();
 
@@ -450,6 +451,81 @@ routerAdmin.post("/feedback/:id/aprobar", async (req, res) => {
     return;
   }
   res.json({ ok: true, estado: r.rows[0].estado });
+});
+
+const TERMINO_MAX = 60;
+const SINONIMOS_MAX = 10;
+
+/**
+ * Valida y normaliza un término del diccionario: lowercase, trim, sin
+ * comillas (comillasTsquery igual las quita, pero mejor no guardarlas),
+ * 2..TERMINO_MAX caracteres. Devuelve null si no sirve.
+ */
+function normalizarTermino(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim().toLowerCase().replace(/'/g, "");
+  return t.length >= 2 && t.length <= TERMINO_MAX ? t : null;
+}
+
+/**
+ * GET /api/admin/sinonimos — diccionario completo (es chico, sin paginar),
+ * ordenado alfabéticamente. La tabla se siembra desde el mapa hardcodeado
+ * de busqueda.ts en el primer arranque (ver sinonimos-db.ts).
+ */
+routerAdmin.get("/sinonimos", async (_req, res) => {
+  const { rows } = await pool.query(
+    `SELECT termino, sinonimos, actualizado FROM sinonimos ORDER BY termino`
+  );
+  res.json({ data: rows });
+});
+
+/**
+ * PUT /api/admin/sinonimos/:termino — crea o reemplaza la entrada (upsert)
+ * con body { sinonimos: string[] } (1..10, cada uno 2..60 chars). Tras
+ * escribir, recarga el diccionario en memoria del buscador (mismo proceso).
+ */
+routerAdmin.put("/sinonimos/:termino", async (req, res) => {
+  const termino = normalizarTermino(req.params.termino);
+  if (!termino) {
+    res.status(400).json({ error: `Término inválido (2..${TERMINO_MAX} caracteres)` });
+    return;
+  }
+  const crudos = (req.body as { sinonimos?: unknown })?.sinonimos;
+  if (!Array.isArray(crudos) || crudos.length === 0 || crudos.length > SINONIMOS_MAX) {
+    res.status(400).json({ error: `Body inválido: se espera { sinonimos: string[] } con 1..${SINONIMOS_MAX} entradas` });
+    return;
+  }
+  const sinonimos = [...new Set(crudos.map(normalizarTermino))].filter((s): s is string => s !== null && s !== termino);
+  if (sinonimos.length === 0) {
+    res.status(400).json({ error: "Ningún sinónimo válido (2..60 caracteres, distinto del término)" });
+    return;
+  }
+  await pool.query(
+    `INSERT INTO sinonimos (termino, sinonimos) VALUES ($1, $2)
+     ON CONFLICT (termino) DO UPDATE SET sinonimos = EXCLUDED.sinonimos, actualizado = now()`,
+    [termino, sinonimos]
+  );
+  await recargarSinonimos();
+  res.json({ ok: true, termino, sinonimos });
+});
+
+/**
+ * DELETE /api/admin/sinonimos/:termino — elimina la entrada y recarga el
+ * diccionario en memoria. 404 si no existe.
+ */
+routerAdmin.delete("/sinonimos/:termino", async (req, res) => {
+  const termino = normalizarTermino(req.params.termino);
+  if (!termino) {
+    res.status(400).json({ error: `Término inválido (2..${TERMINO_MAX} caracteres)` });
+    return;
+  }
+  const r = await pool.query(`DELETE FROM sinonimos WHERE termino = $1`, [termino]);
+  if (r.rowCount === 0) {
+    res.status(404).json({ error: "No existe ese término" });
+    return;
+  }
+  await recargarSinonimos();
+  res.json({ ok: true, termino });
 });
 
 /**

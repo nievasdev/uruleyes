@@ -8,6 +8,7 @@ import {
   normalizarParaFeedback,
   debeAplicarSemantica,
   SINONIMOS,
+  setSinonimos,
   type CorrectorTypos,
 } from "../busqueda";
 
@@ -319,6 +320,18 @@ describe("interpretarQuery — sinónimos coloquial→jurídico", () => {
     expect(r.usarWebsearch).toBe(true);
     expect(r.tsquery).toBeNull();
     expect(Object.keys(r.sinonimosAplicados)).toHaveLength(0);
+  });
+
+  it("setSinonimos reemplaza el diccionario activo (config desde el panel)", async () => {
+    setSinonimos({ bici: ["bicicleta"] });
+    try {
+      const r = await interpretarQuery("bici");
+      expect(r.sinonimosAplicados.bici).toContain("bicicleta");
+      const r2 = await interpretarQuery("inquilino");
+      expect(Object.keys(r2.sinonimosAplicados)).toHaveLength(0);
+    } finally {
+      setSinonimos(SINONIMOS);
+    }
   });
 
   it("expande 'estafaron' con sus sinónimos jurídicos", async () => {

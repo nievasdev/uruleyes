@@ -444,6 +444,17 @@ const SQL_TABLAS = `
 
   CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_estado ON feedback_relevancia(estado);
 
+  -- Diccionario de sinónimos coloquial→jurídico editable desde el panel
+  -- interno (/api/admin/sinonimos). Se siembra desde el mapa hardcodeado de
+  -- busqueda.ts la primera vez que el server lo carga vacío (sinonimos-db.ts);
+  -- desde entonces la tabla es la fuente de verdad en query-time. Solo la usa
+  -- el server (búsqueda) — el pipeline del scraper no la toca.
+  CREATE TABLE IF NOT EXISTS sinonimos (
+      termino     TEXT PRIMARY KEY,
+      sinonimos   TEXT[] NOT NULL,
+      actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
   -- infle el contador de feedback_relevancia votando repetido la misma query
   -- sobre la misma norma (independiente del articulo_id puntual).

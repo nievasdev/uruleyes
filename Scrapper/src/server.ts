@@ -17,6 +17,7 @@ import * as dotenv from "dotenv";
 import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
+import { recargarSinonimosSeguro } from "./sinonimos-db";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
@@ -2029,6 +2030,7 @@ export function iniciarServidor(port = PORT) {
 // en ese entorno, así que una DB nueva (prep/prod) se auto-provisiona al arrancar.
 if (require.main === module) {
   ejecutarMigraciones()
+    .then(() => recargarSinonimosSeguro())
     .then(() => iniciarServidor())
     .catch(e => {
       console.error("Error fatal corriendo migraciones:", e);
