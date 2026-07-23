@@ -1176,6 +1176,110 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("búsqueda interna (/api/admin/buscar)", () => {
+    const ADMIN_KEY = "clave-test-buscar-admin-7b3c1";
+
+    beforeAll(() => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+    });
+
+    afterAll(() => {
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("paridad: /api/admin/buscar/leyes y /api/buscar/leyes devuelven el mismo envelope", async () => {
+      // Admin PRIMERO (no loguea) y recién después la pública (sí loguea) —
+      // así el orden de las llamadas no contamina el test de "no contamina"
+      // de más abajo ni ningún conteo de busquedas_log de otros tests.
+      const admin = await request(app)
+        .get("/api/admin/buscar/leyes?q=despido")
+        .set("X-Admin-Key", ADMIN_KEY);
+      const publico = await request(app).get("/api/buscar/leyes?q=despido");
+
+      expect(admin.status).toBe(200);
+      expect(publico.status).toBe(200);
+
+      const idsAdmin = admin.body.data.map((l: { fuente_id: string }) => l.fuente_id).sort();
+      const idsPublico = publico.body.data.map((l: { fuente_id: string }) => l.fuente_id).sort();
+      expect(idsAdmin).toEqual(idsPublico);
+
+      for (const campo of ["q", "page", "pageSize", "total", "modo"] as const) {
+        expect(admin.body[campo]).toEqual(publico.body[campo]);
+      }
+    });
+
+    it("no contamina busquedas_log: una búsqueda por el canal admin no inserta fila", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+
+      // pageSize propio para no pegarle a cacheBusquedaMw con una URL ya
+      // pedida (un HIT de caché tampoco pasaría por registrarBusqueda, pero
+      // así el test no depende de ese detalle de implementación).
+      await request(app)
+        .get("/api/admin/buscar/leyes?q=despido&pageSize=13")
+        .set("X-Admin-Key", ADMIN_KEY);
+
+      // Fire-and-forget invertido: en vez de esperar a que el count SUBA
+      // (como el resto de la suite "log de búsquedas"), acá esperamos un
+      // rato prudencial y confirmamos que NO subió — si registrarBusqueda
+      // se llamara igual, el INSERT ya habría entrado en esta ventana.
+      await new Promise(r => setTimeout(r, 400));
+      const despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      expect(despues).toBe(antes);
+    });
+
+    it("sin X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/buscar/leyes?q=despido");
+      expect(r.status).toBe(401);
+    });
+
+    it("con X-Admin-Key inválida → 401", async () => {
+      const r = await request(app)
+        .get("/api/admin/buscar/leyes?q=despido")
+        .set("X-Admin-Key", "clave-incorrecta");
+      expect(r.status).toBe(401);
+    });
+
+    it("los 3 endpoints (leyes/articulos/sentencias) responden 200 con envelope correcto", async () => {
+      const rLeyes = await request(app)
+        .get("/api/admin/buscar/leyes?q=despido")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(rLeyes.status).toBe(200);
+      expect(Array.isArray(rLeyes.body.data)).toBe(true);
+
+      const rArticulos = await request(app)
+        .get("/api/admin/buscar/articulos?q=despido")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(rArticulos.status).toBe(200);
+      expect(Array.isArray(rArticulos.body.data)).toBe(true);
+
+      const rSentencias = await request(app)
+        .get("/api/admin/buscar/sentencias?q=despido")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(rSentencias.status).toBe(200);
+      expect(Array.isArray(rSentencias.body.data)).toBe(true);
+    });
+
+    it("q vacía/ausente por el canal admin → 400 (validación compartida)", async () => {
+      const sinQ = await request(app).get("/api/admin/buscar/leyes").set("X-Admin-Key", ADMIN_KEY);
+      expect(sinQ.status).toBe(400);
+
+      const qVacia = await request(app)
+        .get("/api/admin/buscar/leyes?q=")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(qVacia.status).toBe(400);
+    });
+
+    it("pageSize/page respetados por el canal admin (paginación compartida)", async () => {
+      const r = await request(app)
+        .get("/api/admin/buscar/articulos?q=despido&page=1&pageSize=1")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeLessThanOrEqual(1);
+      expect(r.body.page).toBe(1);
+      expect(r.body.pageSize).toBe(1);
+    });
+  });
+
   describe("admin: /api/admin/busquedas* (panel interno)", () => {
     const ADMIN_KEY = "clave-test-admin-9f8e7d";
     // Rango de fechas 2024-01-0X, ajeno al `now()` que usan las demás filas de
