@@ -60,7 +60,10 @@ function initPool(): WorkerHandle[] | null {
   try {
     const archivo = path.join(__dirname, "embeddings-worker.ts");
     workers = Array.from({ length: Math.max(1, EMBED_WORKERS) }, () => {
-      const worker = new Worker(archivo);
+      // El worker es un .ts: sin execArgv el thread no hereda el loader de tsx
+      // y falla con "Cannot use import statement outside a module" (visto en el
+      // container), cayendo siempre al fallback en proceso que infla la memoria.
+      const worker = new Worker(archivo, { execArgv: ["--import", "tsx"] });
       const h: WorkerHandle = { worker, enVuelo: 0 };
       worker.on("message", (m: { id: number; vectors?: number[][]; error?: string }) => {
         const p = pendientes.get(m.id);

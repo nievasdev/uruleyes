@@ -231,6 +231,9 @@ function registrarEvento(req: express.Request, evento: EventoValidado): void {
 }
 
 app.get("/health", (_req, res) => {
+  // no-store: que Cloudflare (u otro proxy) jamás cachee el healthcheck —
+  // un edge cacheado respondería 200 aunque el tunnel/origin esté caído.
+  res.set("Cache-Control", "no-store");
   res.json({ ok: true });
 });
 
