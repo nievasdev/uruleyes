@@ -153,6 +153,7 @@ suite("API de integración (/api/*)", () => {
     const r = await request(app).get("/health");
     expect(r.status).toBe(200);
     expect(r.body).toEqual({ ok: true });
+    expect(r.headers["cache-control"]).toBe("no-store");
   });
 
   it("GET /api/raw/parlamento-leyes-promulgadas → envelope paginado", async () => {
