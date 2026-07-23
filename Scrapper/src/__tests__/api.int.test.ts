@@ -1348,6 +1348,203 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("POST /api/eventos (eventos_navegacion)", () => {
+    it("click válido → 204 y fila fire-and-forget con q_normalizada del server", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      const r = await request(app)
+        .post("/api/eventos")
+        .set("CF-Connecting-IP", "203.0.113.50")
+        .send({
+          tipo: "click",
+          q: "Despido indirecto",
+          endpoint: "articulos",
+          fuenteId: "parlamento-ley-20000",
+          articuloId: 3,
+          posicion: 2,
+        });
+      expect(r.status).toBe(204);
+
+      // Fire-and-forget: el INSERT corre después del 204.
+      let despues = antes;
+      for (let i = 0; i < 40 && despues <= antes; i++) {
+        await new Promise(re => setTimeout(re, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThan(antes);
+
+      const fila = (
+        await pool.query(`SELECT * FROM eventos_navegacion ORDER BY id DESC LIMIT 1`)
+      ).rows[0];
+      expect(fila.tipo).toBe("click");
+      expect(fila.q).toBe("Despido indirecto");
+      // q_normalizada la computa el SERVER (normalizarParaFeedback: sin
+      // tildes, tokens ordenados) — nunca se confía en el cliente.
+      expect(fila.q_normalizada).toBe("despido indirecto");
+      expect(fila.endpoint).toBe("articulos");
+      expect(fila.fuente_id).toBe("parlamento-ley-20000");
+      expect(fila.articulo_id).toBe(3);
+      expect(fila.posicion).toBe(2);
+      expect(fila.dwell_ms).toBeNull();
+      expect(fila.ip_hash).toBe(hashIp("203.0.113.50"));
+    });
+
+    it("dwell válido → 204 y fila con dwell_ms; 45 min queda capeado a 30", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      const r1 = await request(app)
+        .post("/api/eventos")
+        .set("CF-Connecting-IP", "203.0.113.51")
+        .send({ tipo: "dwell", q: "despido", endpoint: "leyes", fuenteId: "parlamento-ley-20000", dwellMs: 42_000 });
+      expect(r1.status).toBe(204);
+      const r2 = await request(app)
+        .post("/api/eventos")
+        .set("CF-Connecting-IP", "203.0.113.51")
+        .send({ tipo: "dwell", q: "despido", endpoint: "leyes", fuenteId: "parlamento-ley-20000", dwellMs: 45 * 60 * 1000 });
+      expect(r2.status).toBe(204);
+
+      let despues = antes;
+      for (let i = 0; i < 40 && despues < antes + 2; i++) {
+        await new Promise(re => setTimeout(re, 25));
+        despues = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      }
+      expect(despues).toBeGreaterThanOrEqual(antes + 2);
+
+      const filas = (
+        await pool.query(`SELECT dwell_ms, posicion FROM eventos_navegacion ORDER BY id DESC LIMIT 2`)
+      ).rows.reverse();
+      expect(filas[0].dwell_ms).toBe(42_000);
+      expect(filas[1].dwell_ms).toBe(1_800_000); // cap server-side a 30 min
+      expect(filas[0].posicion).toBeNull();
+    });
+
+    it("payload inválido → 400 y no inserta", async () => {
+      const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      const r = await request(app)
+        .post("/api/eventos")
+        .set("CF-Connecting-IP", "203.0.113.52")
+        .send({ tipo: "hover", q: "despido", endpoint: "leyes", fuenteId: "parlamento-ley-20000" });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBeTruthy();
+      // El 400 es síncrono (la validación corre antes de responder): si no
+      // validó, no hay INSERT en vuelo que esperar.
+      const despues = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;
+      expect(despues).toBe(antes);
+    });
+
+    it("rate limit: la request 31 del minuto desde la misma IP → 429 + Retry-After", async () => {
+      const ip = "203.0.113.60"; // IP propia: no comparte contador con los demás tests
+      const evento = { tipo: "click", q: "despido", endpoint: "leyes", fuenteId: "parlamento-ley-20000" };
+      for (let i = 0; i < 30; i++) {
+        const r = await request(app).post("/api/eventos").set("CF-Connecting-IP", ip).send(evento);
+        expect(r.status).toBe(204);
+      }
+      const r31 = await request(app).post("/api/eventos").set("CF-Connecting-IP", ip).send(evento);
+      expect(r31.status).toBe(429);
+      expect(r31.headers["retry-after"]).toBeTruthy();
+    });
+  });
+
+  describe("admin: /api/admin/eventos/agregados (panel interno)", () => {
+    const ADMIN_KEY = "clave-test-eventos-admin";
+    // Rango 2024-02-0X, ajeno al now() de las filas fire-and-forget de la
+    // suite anterior — el filtro desde/hasta aísla estos datos sembrados.
+    // Tokens únicos (zev-*) para que queriesSinClics no choque con las
+    // q_normalizada reales insertadas por los tests de POST /api/eventos
+    // (su NOT EXISTS mira TODO el historial de eventos a propósito).
+    const NORMA = "parlamento-ley-20000";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      const eventos: Array<[string, string, string, string, string, string, number | null, number | null]> = [
+        // ts,                   tipo,    q,            q_normalizada, endpoint, ip_hash,  posicion, dwell_ms
+        ["2024-02-01T10:00:00Z", "click", "zev sucesion", "zev-sucesion", "leyes", "hash-e1", 1, null],
+        ["2024-02-01T11:00:00Z", "click", "zev sucesion", "zev-sucesion", "leyes", "hash-e2", 2, null],
+        ["2024-02-01T12:00:00Z", "dwell", "zev sucesion", "zev-sucesion", "leyes", "hash-e1", null, 5_000],
+        ["2024-02-01T13:00:00Z", "dwell", "zev sucesion", "zev-sucesion", "leyes", "hash-e2", null, 20_000],
+        ["2024-02-01T14:00:00Z", "dwell", "zev sucesion", "zev-sucesion", "leyes", "hash-e2", null, 400_000],
+        // Click con q identificador-only (q_normalizada=''): cuenta en
+        // totales y topNormas pero queda fuera de topQueryNorma.
+        ["2024-02-02T10:00:00Z", "click", "ley 20000", "", "leyes", "hash-e3", 1, null],
+      ];
+      for (const [ts, tipo, q, qNorm, endpoint, ipHash, posicion, dwellMs] of eventos) {
+        await pool.query(
+          `INSERT INTO eventos_navegacion (ts, tipo, q, q_normalizada, endpoint, ip_hash, fuente_id, posicion, dwell_ms)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [ts, tipo, q, qNorm, endpoint, ipHash, NORMA, posicion, dwellMs],
+        );
+      }
+      // Para queriesSinClics: una query CON resultados y sin click jamás
+      // (zev-herencia) y otra con click (zev-sucesion) que debe quedar fuera.
+      await pool.query(
+        `INSERT INTO busquedas_log (ts, q, q_normalizada, endpoint, modo, total, ip_hash)
+         VALUES ('2024-02-01T10:00:00Z', 'zev herencia', 'zev-herencia', 'leyes', 'and', 4, 'hash-e1'),
+                ('2024-02-01T10:05:00Z', 'zev herencia', 'zev-herencia', 'leyes', 'and', 4, 'hash-e2'),
+                ('2024-02-01T10:10:00Z', 'zev sucesion', 'zev-sucesion', 'leyes', 'and', 6, 'hash-e1')`,
+      );
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM eventos_navegacion WHERE q LIKE 'zev %' OR q = 'ley 20000'`);
+      await pool.query(`DELETE FROM busquedas_log WHERE q LIKE 'zev %'`);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("sin X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/eventos/agregados");
+      expect(r.status).toBe(401);
+    });
+
+    it("desde inválido → 400", async () => {
+      const r = await request(app)
+        .get("/api/admin/eventos/agregados?desde=no-fecha")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(400);
+    });
+
+    it("agregados: totales, topNormas, topQueryNorma (mediana), distribución y queriesSinClics", async () => {
+      const r = await request(app)
+        .get("/api/admin/eventos/agregados?desde=2024-02-01&hasta=2024-02-03")
+        .set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+
+      expect(r.body.totales).toEqual({ clicks: 3, dwells: 3, usuariosUnicos: 3 });
+
+      // topNormas: la norma sembrada, con metadata del JOIN a leyes.
+      const norma = r.body.topNormas.find((n: { fuenteId: string }) => n.fuenteId === NORMA);
+      expect(norma).toBeTruthy();
+      expect(norma.titulo).toBe("Ley de despido y trabajo");
+      expect(norma.numeroLey).toBe(20000);
+      expect(norma.clicks).toBe(3);
+      expect(norma.dwellMuestras).toBe(3);
+      expect(norma.dwellMedianaMs).toBe(20_000); // mediana de 5s/20s/400s — no promedio
+
+      // topQueryNorma (métrica principal): el par (zev-sucesion, norma);
+      // el click identificador-only (q_normalizada='') queda excluido.
+      expect(r.body.topQueryNorma.map((t: { qNormalizada: string }) => t.qNormalizada)).not.toContain("");
+      const par = r.body.topQueryNorma.find(
+        (t: { qNormalizada: string }) => t.qNormalizada === "zev-sucesion",
+      );
+      expect(par).toBeTruthy();
+      expect(par.fuenteId).toBe(NORMA);
+      expect(par.clicks).toBe(2);
+      expect(par.posicionPromedio).toBe(1.5); // posiciones 1 y 2
+      expect(par.dwellMedianaMs).toBe(20_000);
+      expect(par.dwellMuestras).toBe(3);
+
+      // Distribución global de dwell: 5s / 20s / 400s.
+      expect(r.body.distribucionDwell).toEqual({ menos10s: 1, de10a60s: 1, de1a5min: 0, mas5min: 1 });
+
+      // queriesSinClics: zev-herencia tuvo 2 búsquedas con resultados y
+      // ningún click; zev-sucesion tuvo click, así que queda fuera.
+      const sinClic = r.body.queriesSinClics.map((t: { qNormalizada: string }) => t.qNormalizada);
+      expect(sinClic).toContain("zev-herencia");
+      expect(sinClic).not.toContain("zev-sucesion");
+      const herencia = r.body.queriesSinClics.find(
+        (t: { qNormalizada: string }) => t.qNormalizada === "zev-herencia",
+      );
+      expect(herencia.busquedas).toBe(2);
+    });
+  });
+
   /**
    * Reconteo por tipo en /api/buscar/leyes.
    *
@@ -1529,5 +1726,20 @@ suite("API de integración — CLIENT_SECRET seteada", () => {
     const r = await request(app).get("/api/leyes").set("X-Client-Secret", CLIENT_SECRET);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body.data)).toBe(true);
+  });
+
+  it("POST /api/eventos sin X-Client-Secret → 401; con el header → 204", async () => {
+    // El beacon NO está exceptuado del secret (no es /health ni /api/admin):
+    // por eso el frontend lo manda con fetch keepalive vía apiFetch (que sí
+    // setea headers) y no con navigator.sendBeacon (que no puede).
+    const evento = { tipo: "click", q: "despido", endpoint: "leyes", fuenteId: "parlamento-ley-20000" };
+    const sinHeader = await request(app).post("/api/eventos").send(evento);
+    expect(sinHeader.status).toBe(401);
+
+    const conHeader = await request(app)
+      .post("/api/eventos")
+      .set("X-Client-Secret", CLIENT_SECRET)
+      .send(evento);
+    expect(conHeader.status).toBe(204);
   });
 });
