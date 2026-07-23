@@ -44,6 +44,7 @@ services:
       - "host.docker.internal:host-gateway"
     # Topes duros: el container nunca puede ahogar al resto de la máquina
     # (IDE, estudio, otros proyectos), sea cual sea el tráfico real.
+    # prod necesita >=1536m: el modelo de embeddings + Express no entran cómodos en 1g (incidente OOM 2026-07-23)
     mem_limit: ${MEM_LIMIT}
     cpus: ${CPUS}
     healthcheck:
