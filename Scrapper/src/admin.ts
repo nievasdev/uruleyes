@@ -74,7 +74,7 @@ function fechaValida(raw: string): boolean {
   return !Number.isNaN(Date.parse(raw));
 }
 
-const ENDPOINTS_VALIDOS = ["leyes", "articulos"] as const;
+const ENDPOINTS_VALIDOS = ["leyes", "articulos", "sentencias"] as const;
 
 /**
  * Arma el WHERE + params compartido por ambos endpoints a partir de los

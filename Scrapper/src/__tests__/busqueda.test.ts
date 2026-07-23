@@ -3,7 +3,13 @@
  * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
  */
 import { describe, it, expect, vi } from "vitest";
-import { interpretarQuery, normalizarParaFeedback, SINONIMOS, type CorrectorTypos } from "../busqueda";
+import {
+  interpretarQuery,
+  normalizarParaFeedback,
+  debeAplicarSemantica,
+  SINONIMOS,
+  type CorrectorTypos,
+} from "../busqueda";
 
 describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   it("extrae 'ley 19.889' como numeroLey y deja el texto vacío", async () => {
@@ -395,6 +401,28 @@ describe("normalizarParaFeedback", () => {
 
   it("stopwords no dejan clave (queda vacía)", () => {
     expect(normalizarParaFeedback("de la el")).toBe("");
+  });
+});
+
+describe("debeAplicarSemantica — mismo criterio que /api/buscar/articulos", () => {
+  it("con texto conceptual y semántica operativa → true", () => {
+    expect(debeAplicarSemantica("despido & trabajador", true)).toBe(true);
+  });
+
+  it("sin texto conceptual (modo 'filtros', ej. solo numero_ley) → false aunque haya semántica operativa", () => {
+    expect(debeAplicarSemantica(null, true)).toBe(false);
+  });
+
+  it("con texto conceptual pero semántica no operativa (sin pgvector/embeddings) → false", () => {
+    expect(debeAplicarSemantica("despido & trabajador", false)).toBe(false);
+  });
+
+  it("sin texto y sin semántica operativa → false", () => {
+    expect(debeAplicarSemantica(null, false)).toBe(false);
+  });
+
+  it("no se apaga por frase entre comillas: el texto sigue siendo texto conceptual", () => {
+    expect(debeAplicarSemantica('"frase exacta"', true)).toBe(true);
   });
 });
 
