@@ -244,6 +244,132 @@ routerAdmin.get("/busquedas/agregados", async (req, res) => {
   });
 });
 
+/**
+ * GET /api/admin/eventos/agregados — métricas de eventos_navegacion (clics
+ * sobre resultados + tiempo de permanencia) en un rango de fechas. La métrica
+ * PRINCIPAL es topQueryNorma: dwell por par (q_normalizada, fuente_id) — a
+ * qué norma entra la gente según la búsqueda y cuánto se queda leyendo.
+ * Dwell siempre en MEDIANA (percentile_cont), nunca promedio: una pestaña
+ * olvidada (cap 30 min) arruinaría un promedio. queriesSinClics cruza con
+ * busquedas_log y es APROXIMADO: la caché edge de Cloudflare subcuenta las
+ * búsquedas que no llegan al origen (el beacon de click siempre llega).
+ */
+routerAdmin.get("/eventos/agregados", async (req, res) => {
+  const filtros = construirFiltros(req, res, false);
+  if (!filtros) return;
+  const { where, params } = filtros;
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const andFechas = where.length ? ` AND ${where.join(" AND ")}` : "";
+
+  const [totalesRes, topNormasRes, topQueryNormaRes, distribucionRes, sinClicsRes] =
+    await Promise.all([
+      pool.query(
+        `SELECT count(*) FILTER (WHERE tipo = 'click')::int AS clicks,
+                count(*) FILTER (WHERE tipo = 'dwell')::int AS dwells,
+                count(DISTINCT ip_hash)::int AS usuarios_unicos
+         FROM eventos_navegacion ${whereSql}`,
+        params
+      ),
+      pool.query(
+        `SELECT e.fuente_id, l.titulo, l.numero_ley, l.tipo_norma,
+                count(*) FILTER (WHERE e.tipo = 'click')::int AS clicks,
+                count(DISTINCT e.ip_hash) FILTER (WHERE e.tipo = 'click')::int AS usuarios,
+                (percentile_cont(0.5) WITHIN GROUP (ORDER BY e.dwell_ms)
+                   FILTER (WHERE e.tipo = 'dwell'))::int AS dwell_mediana_ms,
+                count(*) FILTER (WHERE e.tipo = 'dwell')::int AS dwell_muestras
+         FROM eventos_navegacion e
+         LEFT JOIN leyes l ON l.fuente_id = e.fuente_id
+         ${whereSql}
+         GROUP BY e.fuente_id, l.titulo, l.numero_ley, l.tipo_norma
+         ORDER BY clicks DESC, dwell_muestras DESC
+         LIMIT 20`,
+        params
+      ),
+      pool.query(
+        `SELECT e.q_normalizada, e.fuente_id, l.titulo,
+                count(*) FILTER (WHERE e.tipo = 'click')::int AS clicks,
+                round(avg(e.posicion) FILTER (WHERE e.tipo = 'click')::numeric, 1)::float
+                  AS posicion_promedio,
+                (percentile_cont(0.5) WITHIN GROUP (ORDER BY e.dwell_ms)
+                   FILTER (WHERE e.tipo = 'dwell'))::int AS dwell_mediana_ms,
+                count(*) FILTER (WHERE e.tipo = 'dwell')::int AS dwell_muestras
+         FROM eventos_navegacion e
+         LEFT JOIN leyes l ON l.fuente_id = e.fuente_id
+         ${whereSql ? `${whereSql} AND e.q_normalizada <> ''` : `WHERE e.q_normalizada <> ''`}
+         GROUP BY e.q_normalizada, e.fuente_id, l.titulo
+         ORDER BY clicks DESC, dwell_muestras DESC
+         LIMIT 20`,
+        params
+      ),
+      pool.query(
+        `SELECT count(*) FILTER (WHERE dwell_ms < 10000)::int AS menos10s,
+                count(*) FILTER (WHERE dwell_ms >= 10000 AND dwell_ms < 60000)::int AS de10a60s,
+                count(*) FILTER (WHERE dwell_ms >= 60000 AND dwell_ms < 300000)::int AS de1a5min,
+                count(*) FILTER (WHERE dwell_ms >= 300000)::int AS mas5min
+         FROM eventos_navegacion
+         ${whereSql ? `${whereSql} AND tipo = 'dwell'` : `WHERE tipo = 'dwell'`}`,
+        params
+      ),
+      // Queries CON resultados (total > 0) que jamás recibieron un click:
+      // hubo resultados y nadie confió en ninguno — peor señal que "sin
+      // resultados". El filtro de fechas aplica al log de búsquedas; el
+      // NOT EXISTS mira todo el historial de eventos a propósito (un click
+      // viejo ya prueba que la query no está rota).
+      pool.query(
+        `SELECT b.q_normalizada, count(*)::int AS busquedas
+         FROM busquedas_log b
+         WHERE b.total > 0 AND b.q_normalizada <> ''${andFechas}
+           AND NOT EXISTS (
+             SELECT 1 FROM eventos_navegacion e
+             WHERE e.tipo = 'click' AND e.q_normalizada = b.q_normalizada
+           )
+         GROUP BY b.q_normalizada
+         ORDER BY busquedas DESC
+         LIMIT 20`,
+        params
+      ),
+    ]);
+
+  const totales = totalesRes.rows[0] as { clicks: number; dwells: number; usuarios_unicos: number };
+
+  res.json({
+    totales: {
+      clicks: totales.clicks,
+      dwells: totales.dwells,
+      usuariosUnicos: totales.usuarios_unicos,
+    },
+    topNormas: topNormasRes.rows.map(r => ({
+      fuenteId: r.fuente_id as string,
+      titulo: (r.titulo as string | null) ?? null,
+      numeroLey: (r.numero_ley as number | null) ?? null,
+      tipoNorma: (r.tipo_norma as string | null) ?? null,
+      clicks: r.clicks as number,
+      usuarios: r.usuarios as number,
+      dwellMedianaMs: (r.dwell_mediana_ms as number | null) ?? null,
+      dwellMuestras: r.dwell_muestras as number,
+    })),
+    topQueryNorma: topQueryNormaRes.rows.map(r => ({
+      qNormalizada: r.q_normalizada as string,
+      fuenteId: r.fuente_id as string,
+      titulo: (r.titulo as string | null) ?? null,
+      clicks: r.clicks as number,
+      posicionPromedio: (r.posicion_promedio as number | null) ?? null,
+      dwellMedianaMs: (r.dwell_mediana_ms as number | null) ?? null,
+      dwellMuestras: r.dwell_muestras as number,
+    })),
+    distribucionDwell: {
+      menos10s: distribucionRes.rows[0].menos10s as number,
+      de10a60s: distribucionRes.rows[0].de10a60s as number,
+      de1a5min: distribucionRes.rows[0].de1a5min as number,
+      mas5min: distribucionRes.rows[0].mas5min as number,
+    },
+    queriesSinClics: sinClicsRes.rows.map(r => ({
+      qNormalizada: r.q_normalizada as string,
+      busquedas: r.busquedas as number,
+    })),
+  });
+});
+
 const ESTADOS_FEEDBACK_VALIDOS = ["pendiente", "aprobada", "rechazada"] as const;
 
 /**

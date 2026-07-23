@@ -287,6 +287,31 @@ const SQL_TABLAS = `
 
   CREATE INDEX IF NOT EXISTS idx_busquedas_log_ts ON busquedas_log (ts);
 
+  -- Eventos de navegación post-búsqueda (POST /api/eventos, fire-and-forget):
+  -- 'click' al entrar a una norma DESDE resultados de búsqueda; 'dwell' al
+  -- salir, con el tiempo VISIBLE acumulado (Page Visibility API en el
+  -- frontend, cap 30 min server-side). Eventos independientes, sin
+  -- correlación por id: se cruzan estadísticamente por (q_normalizada,
+  -- fuente_id) en los agregados del panel. ip_hash: mismo sha256(ip +
+  -- FEEDBACK_SALT) que busquedas_log, NUNCA la IP cruda. Sin FK a leyes:
+  -- es un log, no datos maestros — filas huérfanas no matchean en los JOINs.
+  CREATE TABLE IF NOT EXISTS eventos_navegacion (
+      id              BIGSERIAL PRIMARY KEY,
+      ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ip_hash         TEXT NOT NULL,
+      tipo            TEXT NOT NULL CHECK (tipo IN ('click', 'dwell')),
+      q               TEXT NOT NULL,
+      q_normalizada   TEXT NOT NULL,
+      endpoint        TEXT NOT NULL CHECK (endpoint IN ('leyes', 'articulos')),
+      fuente_id       TEXT NOT NULL,
+      articulo_id     INT,
+      posicion        INT,
+      dwell_ms        INT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_eventos_navegacion_ts ON eventos_navegacion (ts);
+  CREATE INDEX IF NOT EXISTS idx_eventos_navegacion_fuente ON eventos_navegacion (fuente_id);
+
   -- Feedback de relevancia (POST /api/feedback): un lawyer propone que una
   -- NORMA (fuente_id) es la respuesta correcta para una query; articulo_id
   -- es opcional (granularidad futura, no usada aún para boostear). MODERADO:

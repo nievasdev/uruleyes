@@ -23,6 +23,7 @@ import { fusionarRRF, factorBoost } from "./ranking";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
+import { validarEvento, type EventoValidado } from "./eventos";
 
 dotenv.config();
 
@@ -192,8 +193,59 @@ function registrarBusqueda(
     .catch(err => console.warn(`⚠ No se pudo loguear la búsqueda: ${(err as Error).message}`));
 }
 
+/**
+ * Registra un evento de navegación (click/dwell) en eventos_navegacion,
+ * mismo patrón fire-and-forget que registrarBusqueda: se llama DESPUÉS de
+ * responder, nunca con await. q_normalizada se computa acá (server-side,
+ * nunca se confía en el cliente) con el mismo pipeline que busquedas_log y
+ * feedback_relevancia, para poder cruzar las tres tablas por esa columna.
+ */
+function registrarEvento(req: express.Request, evento: EventoValidado): void {
+  const ipHash = hashIp(ipReal(req));
+  const qNormalizada = normalizarParaFeedback(evento.q);
+  pool
+    .query(
+      `INSERT INTO eventos_navegacion
+         (ip_hash, tipo, q, q_normalizada, endpoint, fuente_id, articulo_id, posicion, dwell_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        ipHash,
+        evento.tipo,
+        evento.q,
+        qNormalizada,
+        evento.endpoint,
+        evento.fuenteId,
+        evento.articuloId,
+        evento.posicion,
+        evento.dwellMs,
+      ]
+    )
+    .catch(err => console.warn(`⚠ No se pudo loguear el evento: ${(err as Error).message}`));
+}
+
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
+});
+
+/**
+ * Beacon de analítica de navegación post-búsqueda (frontend: fetch keepalive
+ * al clickear un resultado y al salir del detalle de una norma). Nombre
+ * neutro a propósito ("eventos", no "metricas"/"analytics") para no caer en
+ * listas de adblockers. Queda detrás del client secret (no es /health ni
+ * /api/admin) y con su propio rate limit. La validación es síncrona y el
+ * INSERT fire-and-forget corre DESPUÉS del 204: una DB lenta o caída jamás
+ * afecta al cliente (al beacon ni le importa la respuesta).
+ */
+const MAX_EVENTOS_POR_MINUTO = 30;
+app.use("/api/eventos", crearRateLimitPorIp(MAX_EVENTOS_POR_MINUTO, 60_000));
+app.post("/api/eventos", (req, res) => {
+  const r = validarEvento(req.body);
+  if (!r.ok) {
+    res.status(400).json({ error: r.error });
+    return;
+  }
+  res.status(204).end();
+  registrarEvento(req, r.evento);
 });
 
 /**
