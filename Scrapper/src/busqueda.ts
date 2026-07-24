@@ -153,10 +153,15 @@ function regexAlias(alias: string): RegExp {
   return new RegExp(`\\b${cuerpo}\\b`, "i");
 }
 
-// Alias más largos primero, para que la forma frase gane sobre la sigla.
-const ALIAS_COMPILADOS = Object.entries(ALIAS_LEYES)
-  .sort(([a], [b]) => b.length - a.length)
-  .map(([alias, numero]) => ({ re: regexAlias(alias), numero }));
+/** Compila un mapa alias→numero_ley a la forma que usa aplicarAliasLeyes:
+ * alias más largos primero, para que la forma frase gane sobre la sigla. */
+function compilarAlias(mapa: Record<string, number>): Array<{ re: RegExp; numero: number }> {
+  return Object.entries(mapa)
+    .sort(([a], [b]) => b.length - a.length)
+    .map(([alias, numero]) => ({ re: regexAlias(alias), numero }));
+}
+
+let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
 
 /** Reescribe el primer alias conocido ("la luc") como "ley <numero>" para
  * que lo capture extraerNumeroLey (una sola ley por query, igual que ahí). */
@@ -321,6 +326,17 @@ let SINONIMOS_SIN_TILDES: Record<string, string[]> = indexarSinTildes(SINONIMOS)
  */
 export function setSinonimos(mapa: Record<string, string[]>): void {
   SINONIMOS_SIN_TILDES = indexarSinTildes(mapa);
+}
+
+/**
+ * Reemplaza el diccionario de alias de leyes activo (por defecto, el
+ * ALIAS_LEYES hardcodeado de arriba, que queda como semilla/fallback). Lo
+ * llama alias-leyes-db.ts al cargar la tabla `alias_leyes` (editable desde
+ * el panel interno) al arrancar el server y tras cada mutación de
+ * /api/admin/alias.
+ */
+export function setAliasLeyes(mapa: Record<string, number>): void {
+  ALIAS_COMPILADOS = compilarAlias(mapa);
 }
 
 /**
