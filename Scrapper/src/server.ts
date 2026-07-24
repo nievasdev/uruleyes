@@ -18,6 +18,7 @@ import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { recargarSinonimosSeguro } from "./sinonimos-db";
+import { recargarAliasLeyesSeguro } from "./alias-leyes-db";
 import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
@@ -2092,6 +2093,7 @@ export function iniciarServidor(port = PORT) {
 if (require.main === module) {
   ejecutarMigraciones()
     .then(() => recargarSinonimosSeguro())
+    .then(() => recargarAliasLeyesSeguro())
     .then(() => iniciarServidor())
     .catch(e => {
       console.error("Error fatal corriendo migraciones:", e);

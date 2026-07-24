@@ -1453,6 +1453,71 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("admin: /api/admin/alias (alias de leyes editable)", () => {
+    const ADMIN_KEY = "clave-test-alias-admin";
+    const TERMINO = "zzz-alias-test";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("GET /api/admin/alias sin X-Admin-Key → 401", async () => {
+      const r = await request(app).get("/api/admin/alias");
+      expect(r.status).toBe(401);
+      expect(r.body).toEqual({ error: "No autorizado" });
+    });
+
+    it("PUT /api/admin/alias/:termino con ley existente (numero_ley 20000, sembrada por sembrar()) → 200, GET la lista", async () => {
+      const r = await request(app)
+        .put(`/api/admin/alias/${TERMINO}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ numeroLey: 20000 });
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, termino: TERMINO, numeroLey: 20000 });
+
+      const lista = await request(app).get("/api/admin/alias").set("X-Admin-Key", ADMIN_KEY);
+      expect(lista.status).toBe(200);
+      const fila = lista.body.data.find((f: { termino: string }) => f.termino === TERMINO);
+      expect(fila).toBeDefined();
+      expect(fila.numero_ley).toBe(20000);
+    });
+
+    it("PUT /api/admin/alias/:termino con ley inexistente → 400", async () => {
+      const r = await request(app)
+        .put(`/api/admin/alias/${TERMINO}-otro`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ numeroLey: 999999 });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("No existe la ley 999999");
+    });
+
+    it("PUT /api/admin/alias/:termino con numeroLey inválido (no entero) → 400", async () => {
+      const r = await request(app)
+        .put(`/api/admin/alias/${TERMINO}-invalido`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ numeroLey: "20000" });
+      expect(r.status).toBe(400);
+    });
+
+    it("DELETE /api/admin/alias/:termino borra la entrada; 404 si ya no existe", async () => {
+      const r = await request(app).delete(`/api/admin/alias/${TERMINO}`).set("X-Admin-Key", ADMIN_KEY);
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, termino: TERMINO });
+
+      const lista = await request(app).get("/api/admin/alias").set("X-Admin-Key", ADMIN_KEY);
+      expect(lista.body.data.some((f: { termino: string }) => f.termino === TERMINO)).toBe(false);
+
+      const r2 = await request(app).delete(`/api/admin/alias/${TERMINO}`).set("X-Admin-Key", ADMIN_KEY);
+      expect(r2.status).toBe(404);
+    });
+  });
+
   describe("POST /api/eventos (eventos_navegacion)", () => {
     it("click válido → 204 y fila fire-and-forget con q_normalizada del server", async () => {
       const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;

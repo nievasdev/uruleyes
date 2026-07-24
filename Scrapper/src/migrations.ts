@@ -455,6 +455,17 @@ const SQL_TABLAS = `
       actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
   );
 
+  -- Diccionario de alias de leyes (apodo→numero_ley) editable desde el panel
+  -- interno (/api/admin/alias). Se siembra desde el mapa hardcodeado ALIAS_LEYES
+  -- de busqueda.ts la primera vez que el server lo carga vacío (alias-leyes-db.ts);
+  -- desde entonces la tabla es la fuente de verdad en query-time. Solo la usa
+  -- el server (búsqueda, aplicarAliasLeyes) — el pipeline del scraper no la toca.
+  CREATE TABLE IF NOT EXISTS alias_leyes (
+      termino     TEXT PRIMARY KEY,
+      numero_ley  INTEGER NOT NULL,
+      actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
   -- infle el contador de feedback_relevancia votando repetido la misma query
   -- sobre la misma norma (independiente del articulo_id puntual).

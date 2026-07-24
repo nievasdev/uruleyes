@@ -9,6 +9,8 @@ import {
   debeAplicarSemantica,
   SINONIMOS,
   setSinonimos,
+  ALIAS_LEYES,
+  setAliasLeyes,
   type CorrectorTypos,
 } from "../busqueda";
 
@@ -65,6 +67,17 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
 
   it("normalizarParaFeedback trata el alias como identificador (clave vacía)", () => {
     expect(normalizarParaFeedback("luc articulo 150")).toBe("");
+  });
+
+  it("setAliasLeyes reemplaza el diccionario activo (config desde el panel)", async () => {
+    setAliasLeyes({ cdpd: 18418 });
+    try {
+      const r = await interpretarQuery("cdpd");
+      expect(r.numeroLey).toBe(18418);
+    } finally {
+      setAliasLeyes(ALIAS_LEYES);
+    }
+    expect((await interpretarQuery("luc")).numeroLey).toBe(19889);
   });
 });
 

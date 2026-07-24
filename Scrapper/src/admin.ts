@@ -21,6 +21,7 @@ import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { crearRateLimitPorIp } from "./middleware";
 import { recargarSinonimos } from "./sinonimos-db";
+import { recargarAliasLeyes } from "./alias-leyes-db";
 
 export const routerAdmin = express.Router();
 
@@ -525,6 +526,72 @@ routerAdmin.delete("/sinonimos/:termino", async (req, res) => {
     return;
   }
   await recargarSinonimos();
+  res.json({ ok: true, termino });
+});
+
+/**
+ * GET /api/admin/alias — diccionario completo de alias de leyes (apodo→
+ * numero_ley, es chico, sin paginar), ordenado alfabéticamente. La tabla se
+ * siembra desde el mapa hardcodeado ALIAS_LEYES de busqueda.ts en el primer
+ * arranque (ver alias-leyes-db.ts).
+ */
+routerAdmin.get("/alias", async (_req, res) => {
+  const { rows } = await pool.query(
+    `SELECT termino, numero_ley, actualizado FROM alias_leyes ORDER BY termino`
+  );
+  res.json({ data: rows });
+});
+
+/**
+ * PUT /api/admin/alias/:termino — crea o reemplaza la entrada (upsert) con
+ * body { numeroLey: number }. Valida que numeroLey sea un entero positivo y
+ * que exista una ley con ese número (evita alias muertos por typo). Tras
+ * escribir, recarga el diccionario en memoria del buscador (mismo proceso).
+ */
+routerAdmin.put("/alias/:termino", async (req, res) => {
+  const termino = normalizarTermino(req.params.termino);
+  if (!termino) {
+    res.status(400).json({ error: `Término inválido (2..${TERMINO_MAX} caracteres)` });
+    return;
+  }
+  const numeroLey = (req.body as { numeroLey?: unknown })?.numeroLey;
+  if (typeof numeroLey !== "number" || !Number.isInteger(numeroLey) || numeroLey <= 0) {
+    res.status(400).json({ error: "Body inválido: se espera { numeroLey: number } (entero positivo)" });
+    return;
+  }
+  const existe = await pool.query(
+    `SELECT 1 FROM leyes WHERE numero_ley = $1 AND tipo_norma = 'ley'`,
+    [numeroLey]
+  );
+  if (existe.rowCount === 0) {
+    res.status(400).json({ error: `No existe la ley ${numeroLey}` });
+    return;
+  }
+  await pool.query(
+    `INSERT INTO alias_leyes (termino, numero_ley) VALUES ($1, $2)
+     ON CONFLICT (termino) DO UPDATE SET numero_ley = EXCLUDED.numero_ley, actualizado = now()`,
+    [termino, numeroLey]
+  );
+  await recargarAliasLeyes();
+  res.json({ ok: true, termino, numeroLey });
+});
+
+/**
+ * DELETE /api/admin/alias/:termino — elimina la entrada y recarga el
+ * diccionario en memoria. 404 si no existe.
+ */
+routerAdmin.delete("/alias/:termino", async (req, res) => {
+  const termino = normalizarTermino(req.params.termino);
+  if (!termino) {
+    res.status(400).json({ error: `Término inválido (2..${TERMINO_MAX} caracteres)` });
+    return;
+  }
+  const r = await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [termino]);
+  if (r.rowCount === 0) {
+    res.status(404).json({ error: "No existe ese término" });
+    return;
+  }
+  await recargarAliasLeyes();
   res.json({ ok: true, termino });
 });
 
