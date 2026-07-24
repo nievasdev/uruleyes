@@ -122,9 +122,15 @@ const MAX_BUSQUEDAS_POR_MINUTO = parseInt(process.env.MAX_BUSQUEDAS_POR_MINUTO ?
 
 // Orden en /api/buscar: rate limit por IP (barato, corta abuso antes que nada)
 // → caché+coalescing (sirve hits sin gastar cupo) → back-pressure → handler.
+// `limitarBusqueda` se guarda en una variable (en vez de crearLimitador(...)
+// inline) porque el canal interno /api/admin/buscar/* reusa esta MISMA
+// instancia — misma protección de cupo en vuelo para Postgres sin importar
+// si la búsqueda viene del público o de un curl de testing (ver más abajo,
+// donde se montan las rutas de routerAdmin).
+const limitarBusqueda = crearLimitador(MAX_INFLIGHT_BUSQUEDA);
 app.use("/api/buscar", crearRateLimitPorIp(MAX_BUSQUEDAS_POR_MINUTO, 60_000));
 app.use("/api/buscar", cacheBusquedaMw);
-app.use("/api/buscar", crearLimitador(MAX_INFLIGHT_BUSQUEDA));
+app.use("/api/buscar", limitarBusqueda);
 
 /**
  * Back-pressure para el detalle de ley (`/api/leyes/:id`): es la otra ruta
@@ -680,7 +686,16 @@ function metaBusqueda(
  * búsqueda efectiva pasó a ser sin comillas). frase_exacta=true únicamente
  * cuando los resultados devueltos provienen de la vía websearch con comillas.
  */
-app.get("/api/buscar/leyes", async (req, res) => {
+/**
+ * Factoría del handler de /api/buscar/leyes: `registrarLog` decide si el
+ * pedido se loguea en busquedas_log. La lógica es EXACTAMENTE la misma para
+ * el canal público (`registrarLog=true`, /api/buscar/leyes) y el canal
+ * interno (`registrarLog=false`, /api/admin/buscar/leyes) — se evita
+ * duplicar toda la cascada and→or(→sin_comillas) y los conteos por tipo;
+ * lo único condicionado es la llamada a registrarBusqueda al final.
+ */
+function crearHandlerBuscarLeyes(registrarLog: boolean) {
+  return async (req: express.Request, res: express.Response) => {
   const q = parseQ(req, res);
   if (q === null) return;
   const tipo = parseTipo(req, res);
@@ -1175,8 +1190,11 @@ app.get("/api/buscar/leyes", async (req, res) => {
     total: resultado.total,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  registrarBusqueda(req, "leyes", q, modo, resultado.total);
-});
+  if (registrarLog) registrarBusqueda(req, "leyes", q, modo, resultado.total);
+  };
+}
+
+app.get("/api/buscar/leyes", crearHandlerBuscarLeyes(true));
 
 /**
  * Búsqueda híbrida sobre artículos (la unidad de resultado del buscador):
@@ -1202,7 +1220,15 @@ app.get("/api/buscar/leyes", async (req, res) => {
  * `frase_exacta` tampoco es `true` cuando la rama FTS quedó vacía y lo
  * mostrado son puros candidatos semánticos, aun sin pasar por la cascada.
  */
-app.get("/api/buscar/articulos", async (req, res) => {
+/**
+ * Factoría del handler de /api/buscar/articulos — mismo motivo que
+ * crearHandlerBuscarLeyes: `registrarLog` es la ÚNICA diferencia entre el
+ * canal público y el interno (/api/admin/buscar/articulos), condicionando
+ * las dos llamadas a registrarBusqueda (camino "solo filtros" y camino con
+ * cascada FTS+semántica) sin duplicar la lógica de búsqueda.
+ */
+function crearHandlerBuscarArticulos(registrarLog: boolean) {
+  return async (req: express.Request, res: express.Response) => {
   const q = parseQ(req, res);
   if (q === null) return;
   const tipo = parseTipo(req, res);
@@ -1292,7 +1318,7 @@ app.get("/api/buscar/articulos", async (req, res) => {
       totalCoincidencias: total, // solo filtros: paginación SQL real, total exacto
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     });
-    registrarBusqueda(req, "articulos", q, "filtros", total);
+    if (registrarLog) registrarBusqueda(req, "articulos", q, "filtros", total);
     return;
   }
 
@@ -1501,8 +1527,11 @@ app.get("/api/buscar/articulos", async (req, res) => {
     totalCoincidencias: resultado.totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  registrarBusqueda(req, "articulos", q, modo, resultado.total);
-});
+  if (registrarLog) registrarBusqueda(req, "articulos", q, modo, resultado.total);
+  };
+}
+
+app.get("/api/buscar/articulos", crearHandlerBuscarArticulos(true));
 
 // ────────────────────────────────────────────────────────────
 // Jurisprudencia (sentencias BJN: SCJ + Tribunales de Apelaciones)
@@ -1647,7 +1676,15 @@ app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
  * Filtros extra por query param: sede, importancia, tipo, y los de
  * fecha que el intérprete saque de la q ("después de 2020"...).
  */
-app.get("/api/buscar/sentencias", async (req, res) => {
+/**
+ * Factoría del handler de /api/buscar/sentencias — mismo motivo que
+ * crearHandlerBuscarLeyes/crearHandlerBuscarArticulos: `registrarLog`
+ * condiciona la única llamada a registrarBusqueda, centralizada en el
+ * closure `responder` de más abajo (todos los modos — citas/filtros/and/or —
+ * pasan por ahí), sin duplicar la lógica de búsqueda de sentencias.
+ */
+function crearHandlerBuscarSentencias(registrarLog: boolean) {
+  return async (req: express.Request, res: express.Response) => {
   const q = parseQ(req, res);
   if (q === null) return;
   const { page, pageSize } = parsePaginacion(req.query);
@@ -1680,7 +1717,7 @@ app.get("/api/buscar/sentencias", async (req, res) => {
         total,
         totalPages: Math.ceil(total / pageSize),
       });
-      registrarBusqueda(req, "sentencias", q, modo, total);
+      if (registrarLog) registrarBusqueda(req, "sentencias", q, modo, total);
     };
 
     // ── Identificador de norma → sentencias que la citan ──
@@ -1788,7 +1825,28 @@ app.get("/api/buscar/sentencias", async (req, res) => {
     console.error(err);
     res.status(500).json({ error: "Error buscando sentencias" });
   }
-});
+  };
+}
+
+app.get("/api/buscar/sentencias", crearHandlerBuscarSentencias(true));
+
+/**
+ * Canal interno de búsqueda (/api/admin/buscar/*): MISMA lógica que los
+ * endpoints públicos de arriba (crearHandlerBuscarX(false) — no duplica
+ * nada), solo que no registra nada en busquedas_log, para que las búsquedas
+ * internas de testing/diagnóstico (vía curl o el panel) no contaminen las
+ * métricas de uso real. Autenticación (X-Admin-Key) y rate limit por IP ya
+ * quedan aplicados por routerAdmin.use(authAdmin)/crearRateLimitPorIp en
+ * admin.ts (se registran al importar ese módulo, ANTES de estas rutas).
+ * Mismo limitador de concurrencia (in-flight) que /api/buscar: protege a
+ * Postgres sin importar quién busca. Sin cacheBusquedaMw ni Cache-Control
+ * público: son datos que deben verse siempre frescos (igual que el resto de
+ * /api/admin, ver admin.ts) — cachear acá escondería resultados de testing
+ * bajo una entrada de caché pensada para tráfico público.
+ */
+routerAdmin.get("/buscar/leyes", limitarBusqueda, crearHandlerBuscarLeyes(false));
+routerAdmin.get("/buscar/articulos", limitarBusqueda, crearHandlerBuscarArticulos(false));
+routerAdmin.get("/buscar/sentencias", limitarBusqueda, crearHandlerBuscarSentencias(false));
 
 /**
  * Jurisprudencia que cita una norma dada (para la ficha de la ley en el
