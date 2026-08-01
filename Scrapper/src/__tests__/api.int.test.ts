@@ -12,13 +12,14 @@
  * (haySemantica() = false) y se ejercita el camino FTS + RRF + paginación real
  * sin cargar el modelo ni la red.
  */
-import { describe, it, beforeAll, afterAll, expect, vi } from "vitest";
+import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { crearApp, hashIp } from "../server";
+import { limpiarCacheBusqueda } from "../middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -148,6 +149,11 @@ suite("API de integración (/api/*)", () => {
   afterAll(async () => {
     await pool.end();
   });
+
+  // Cada test parte con el cache de búsquedas vacío: si no, un test que
+  // siembra datos nuevos y repite una URL ya pedida antes lee la respuesta
+  // cacheada (ver limpiarCacheBusqueda en middleware.ts).
+  beforeEach(() => limpiarCacheBusqueda());
 
   it("GET /health → 200 { ok: true }", async () => {
     const r = await request(app).get("/health");
@@ -445,6 +451,24 @@ suite("API de integración (/api/*)", () => {
     expect(miss.headers["x-cache"]).toBe("MISS");
     const hit = await request(app).get(url);
     expect(hit.headers["x-cache"]).toBe("HIT");
+  });
+
+  it("GET /api/buscar/leyes → paginación real (toda página alcanzable)", async () => {
+    // /api/buscar/leyes dejó de paginar en SQL (OFFSET) y ahora arma la lista
+    // fusionada por RRF (Track B, leyes-matching.ts) para después hacerle
+    // slice() en memoria — a diferencia de un OFFSET/LIMIT de Postgres, la
+    // alcanzabilidad de cada página (que no se repita ni quede vacía) ya no
+    // es algo que Postgres garantice solo: hay que probarla explícitamente.
+    // "despido" matchea 3 leyes/decretos del seed (20000, decreto 86-2025),
+    // alcanza con verificar que la página 2 trae un fuente_id distinto de la 1.
+    const p1 = await request(app).get("/api/buscar/leyes?q=despido&pageSize=1&page=1");
+    const p2 = await request(app).get("/api/buscar/leyes?q=despido&pageSize=1&page=2");
+    expect(p1.status).toBe(200);
+    expect(p2.status).toBe(200);
+    expect(p1.body.data).toHaveLength(1);
+    expect(p2.body.data).toHaveLength(1);
+    expect(p1.body.total).toBe(p2.body.total);
+    expect(p2.body.data[0].fuente_id).not.toBe(p1.body.data[0].fuente_id);
   });
 
   it("GET /api/buscar/leyes?q=despido sin tipo → trae leyes y decretos mezclados", async () => {

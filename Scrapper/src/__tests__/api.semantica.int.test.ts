@@ -19,12 +19,13 @@
  * Mismo flujo que api.int.test.ts: migraciones → seed → supertest sobre
  * crearApp(). Se auto-saltea si no hay TEST_DATABASE_URL.
  */
-import { describe, it, beforeAll, afterAll, expect, vi } from "vitest";
+import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { DIMS, vectorALiteral } from "../embeddings-core";
+import { limpiarCacheBusqueda } from "../middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -117,6 +118,11 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     await pool.end();
   });
 
+  // Cada test parte con el cache de búsquedas vacío: si no, un test que
+  // siembra datos nuevos y repite una URL ya pedida antes lee la respuesta
+  // cacheada (ver limpiarCacheBusqueda en middleware.ts).
+  beforeEach(() => limpiarCacheBusqueda());
+
   it("frase entre comillas cuyas palabras existen pero no en ese orden + semántica activa → Fix A: modo='sin_comillas', frase_exacta=false", async () => {
     // "despido trabajador" no aparece literal en el texto ("trabajador
     // despedido... por despido"): el AND con comillas no matchea nada por
@@ -197,11 +203,10 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
 
     const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
     expect(leyes.status).toBe(200);
-    // /api/buscar/leyes ya NO expone `semantica` (incidencia 6 del review):
-    // ese campo prometía que `data` había pasado por la rama semántica, pero
-    // el listado de leyes siempre fue FTS puro — solo conteos.constitucion
-    // usa semántica, y en unidad artículos.
-    expect(leyes.body.semantica).toBeUndefined();
+    // Track B (hibridación de /api/buscar/leyes, leyes-matching.ts): el
+    // endpoint ahora SÍ expone `semantica` — igual que /api/buscar/articulos,
+    // `data` puede traer normas que solo matchearon por embedding.
+    expect(leyes.body.semantica).toBe(true);
     expect(leyes.body.conteos.constitucion).toBeGreaterThan(0);
   });
 
@@ -230,22 +235,17 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
   });
 
   /**
-   * Incidencia 1 del review (crítica, regresión real de 64d218f):
-   * conteos.ley/decreto de /api/buscar/leyes NO deben incluir la rama
-   * semántica — esas pestañas listan resultados de ejecutar()/
-   * construirWhereBase, que es FTS puro y siempre lo fue (CLAUDE.md de
-   * Scrapper: "/api/buscar/leyes ... is still pure FTS"). El commit
-   * original agregó `leyes.embedding` como rama OR en contarPorTipo, así
-   * que una ley que matcheaba SOLO por embedding (no por FTS) inflaba el
-   * contador por encima de lo que la pestaña realmente lista — el
-   * síntoma reportado: "el contador dice N y la pestaña lista menos".
-   * Este test siembra exactamente ese caso (ley sin ningún solapamiento
-   * textual con la query, pero con `leyes.embedding` = VECTOR_FIJO, que el
-   * mock de embeberConsulta matchea siempre) y verifica el invariante
-   * real: conteos.ley tiene que coincidir con el total que efectivamente
-   * lista /api/buscar/leyes?tipo=ley — no más, no menos.
+   * Track B (hibridación de /api/buscar/leyes, leyes-matching.ts): a
+   * diferencia del diseño anterior (FTS puro, ver incidencia 1 del review
+   * histórico), /api/buscar/leyes ahora fusiona FTS+semántica por RRF —
+   * mismo criterio que /api/buscar/articulos. Este test siembra una ley SIN
+   * ningún solapamiento textual con la query pero con `leyes.embedding` =
+   * VECTOR_FIJO (el mock de embeberConsulta matchea siempre) y verifica que
+   * AHORA SÍ aparece como candidato puramente semántico — con
+   * `origen: 'semantica'` — tanto en el listado (`?tipo=ley`) como en
+   * `conteos.ley` (tamanoListaTipo cuenta la unión FTS∪semántica).
    */
-  it("invariante inverso: una ley que matchea SOLO por embedding (no por FTS) no infla conteos.ley — /api/buscar/leyes?tipo=ley tampoco la devolvería", async () => {
+  it("una ley que matchea SOLO por embedding (no por FTS) aparece con origen='semantica' y cuenta en conteos.ley", async () => {
     // OJO: nada de "inquilino"/"alquiler" (ni variantes) en el texto — el
     // stemmer de spanish_unaccent los emparentaría con la query por FTS
     // real, arruinando la precondición del test (tiene que matchear SOLO
@@ -263,15 +263,14 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     expect(soloLey.status).toBe(200);
     expect(sinTipo.status).toBe(200);
 
-    // La ley sembrada NUNCA debe aparecer en el listado: /api/buscar/leyes es
-    // FTS puro y no tiene ningún término en común con la query.
-    expect(
-      soloLey.body.data.some((l: { fuente_id: string }) => l.fuente_id === "parlamento-ley-30000"),
-    ).toBe(false);
+    // La ley sembrada SÍ debe aparecer en el listado, como candidato
+    // puramente semántico (RRF hibridiza /api/buscar/leyes por diseño).
+    const hit = soloLey.body.data.find((l: { fuente_id: string }) => l.fuente_id === "parlamento-ley-30000");
+    expect(hit).toBeDefined();
+    expect(hit.origen).toBe("semantica");
 
-    // El conteo tiene que coincidir EXACTAMENTE con lo que esa pestaña lista.
-    // Con el bug de incidencia 1 (contarPorTipo sumando `leyes.embedding` en
-    // un OR), conteos.ley habría sido mayor a soloLey.body.total.
+    // conteos.ley (tamanoListaTipo) cuenta la unión FTS∪semántica de esa
+    // pestaña — tiene que coincidir con lo que efectivamente lista.
     expect(sinTipo.body.conteos.ley).toBe(soloLey.body.total);
   });
 });
