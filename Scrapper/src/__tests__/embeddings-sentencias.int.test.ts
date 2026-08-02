@@ -22,6 +22,56 @@ import { MAX_BATCH } from "../embeddings-core";
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
 
+/**
+ * GUARD contra corromper una base real: generarEmbeddingsSentencias()
+ * procesa TODAS las sentencias pendientes de la base, no solo las que
+ * inserta este archivo (que sí están scopeadas por fuente_id 'test-embed%'
+ * y se borran en cada beforeEach/afterAll). Si TEST_DATABASE_URL apuntara
+ * por error a una base de desarrollo con sentencias reales sin embeber, la
+ * suite las tomaría como "pendientes" y les escribiría los vectores FALSOS
+ * del mock, corrompiéndolas de verdad (a diferencia del borrado, que ya
+ * está scopeado, esto sería una escritura irreversible sobre datos ajenos).
+ *
+ * Idealmente esto se resolvería con un top-level await (chequear ANTES de
+ * definir los tests y elegir describe/describe.skip), pero el paquete es
+ * CommonJS (tsconfig "module": "nodenext" + package.json "type":
+ * "commonjs") y tsc rechaza el await a nivel de módulo (TS1309). En su
+ * lugar, el chequeo vive en el beforeAll: si encuentra sentencias
+ * "pendientes" (mismo criterio que obtenerPendientes() en
+ * embeddings-sentencias.ts, sin el cursor por id) que NO son del test,
+ * hace throw con un mensaje accionable — un fallo ruidoso en vez de un
+ * skip silencioso, pero evita el riesgo real (nunca se llega a ejecutar
+ * generarEmbeddingsSentencias() sobre datos ajenos).
+ */
+async function verificarSinAjenasPendientes(): Promise<void> {
+  const r = await pool.query<{ n: string }>(
+    `
+    SELECT count(*)::bigint AS n
+    FROM sentencias s
+    LEFT JOIN (
+      SELECT sentencia_id, MIN(fecha_calculo) AS min_fecha
+      FROM sentencias_chunks
+      GROUP BY sentencia_id
+    ) c ON c.sentencia_id = s.id
+    WHERE s.texto IS NOT NULL AND btrim(s.texto) <> ''
+      AND (c.sentencia_id IS NULL OR s.fecha_normalizacion > c.min_fecha)
+      AND s.fuente_id NOT LIKE 'test-embed%'
+    `
+  );
+  const n = Number(r.rows[0].n);
+  if (n > 0) {
+    const mensaje =
+      `embeddings-sentencias.int.test.ts: se abortó la suite porque hay ${n} ` +
+      `sentencia(s) PENDIENTE(S) ajenas al test (fuente_id que no empieza con ` +
+      `'test-embed') en TEST_DATABASE_URL. generarEmbeddingsSentencias() procesa ` +
+      `TODAS las pendientes de la base, así que correr este archivo les escribiría ` +
+      `embeddings FALSOS del mock encima. Solución: usá "npm run test:int:efimero" ` +
+      `(Postgres descartable) o apuntá TEST_DATABASE_URL a una base vacía.`;
+    console.warn(`⚠ ${mensaje}`);
+    throw new Error(mensaje);
+  }
+}
+
 /** Hash simple y determinista de un string → número, para codificar el
  *  texto de entrada en la dimensión 0 del vector fake. */
 function hashTexto(texto: string): number {
@@ -111,6 +161,7 @@ function parseVector(lit: string): number[] {
 suite("generarEmbeddingsSentencias (chunking + embeddings)", () => {
   beforeAll(async () => {
     await ejecutarMigraciones();
+    await verificarSinAjenasPendientes();
     ({ generarEmbeddingsSentencias } = await import("../embeddings-sentencias.js"));
   });
 
