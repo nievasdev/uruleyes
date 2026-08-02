@@ -93,10 +93,13 @@ async function procesarSentencia(fila: Pendiente, dryRun: boolean): Promise<numb
   const chunks = partirEnChunks(fila.texto);
   const textoSentencia = textoResumenSentencia(fila);
 
-  // Un solo llamado al modelo por sentencia (chunks + resumen juntos):
-  // el modelo ya está cargado como singleton (embeddings-core.ts), pero
-  // batchear los textos de una sentencia en una sola pasada evita
-  // overhead de N invocaciones chicas.
+  // Un solo llamado a embeber() por sentencia (chunks + resumen juntos):
+  // el modelo ya está cargado como singleton (embeddings-core.ts) y desde
+  // acá se sigue evitando el overhead de N invocaciones chicas. Puertas
+  // adentro, embeber() parte esta lista en sub-lotes acotados (MAX_BATCH)
+  // antes de llamar al extractor ONNX, así que una sentencia larga (se
+  // vieron hasta 262 chunks) no infla la memoria del modelo — ver el
+  // comentario de cabecera de embeddings-core.ts para el porqué del tope.
   const vectores = await embeber([...chunks, textoSentencia], "passage");
   const vectoresChunks = vectores.slice(0, chunks.length);
   const vectorSentencia = vectores[vectores.length - 1];

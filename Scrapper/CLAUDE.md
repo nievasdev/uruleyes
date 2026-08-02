@@ -484,6 +484,13 @@ right now; if an on-demand validation environment is needed again, decide then w
 Both `.env.prep`/`.env.prod` set `DATABASE_URL` to their own database and `EMBED_WORKERS` (the
 worker-thread pool for query-time semantic embedding inference, see `src/embeddings.ts`) lower
 in prod (1) than prep (2) to trade a bit of semantic-search latency for a smaller CPU footprint.
+`EMBED_BATCH` (`src/embeddings-core.ts`, default 16) caps how many texts go into a single call
+to the ONNX model inside `embeber()`: onnxruntime's memory arena allocates fresh for every new
+`(batch_size, seq_len)` combination it sees and never releases it, so an uncapped batch (e.g. a
+sentencia chunked into 262 pieces embedded in one call) drives RSS up — measured at 4.1 GB for a
+batch of 262, and it doesn't come back down — until it hits the systemd cgroup's memory limit and
+gets throttled. Gotcha: `EMBED_BATCH=0` (or a non-integer or negative value) does NOT mean
+"uncapped" — it falls back to the default of 16 (defensive parsing).
 `GEMINI_API_KEY`/SMTP vars are intentionally not passed to the container — `server.ts` never
 reads them (only the host-side `resumenes.ts`/`mailer.ts` jobs do).
 
