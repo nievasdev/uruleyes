@@ -14,7 +14,7 @@
  * llamada al pipeline aplique limpio y no arrastre estado entre tests.
  * ──────────────────────────────────────────────────────────
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /** Extractor falso: un llamado por batch, un vector por texto recibido. */
 function crearExtractorMock() {
@@ -118,5 +118,75 @@ describe("embeber", () => {
     await embeber([textoLargo], "query");
 
     expect(llamadas[0][0]).toBe(`query: ${"a".repeat(MAX_CHARS)}`);
+  });
+});
+
+/**
+ * MAX_BATCH se calcula UNA VEZ, en una IIFE a nivel de módulo, leyendo
+ * process.env.EMBED_BATCH en ese instante. Por eso cada caso necesita
+ * vi.stubEnv + vi.resetModules() + import dinámico: es la única forma de
+ * observar el valor que tomaría la constante bajo un env distinto.
+ */
+describe("MAX_BATCH / EMBED_BATCH", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.doUnmock("@huggingface/transformers");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("sin EMBED_BATCH definida → 16", async () => {
+    delete process.env.EMBED_BATCH;
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(16);
+  });
+
+  it('EMBED_BATCH="32" → 32', async () => {
+    vi.stubEnv("EMBED_BATCH", "32");
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(32);
+  });
+
+  it('EMBED_BATCH="0" → 16 (alguien podría pensar "sin límite")', async () => {
+    vi.stubEnv("EMBED_BATCH", "0");
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(16);
+  });
+
+  it('EMBED_BATCH="-5" → 16', async () => {
+    vi.stubEnv("EMBED_BATCH", "-5");
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(16);
+  });
+
+  it('EMBED_BATCH="banana" → 16', async () => {
+    vi.stubEnv("EMBED_BATCH", "banana");
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(16);
+  });
+
+  it('EMBED_BATCH="" → 16', async () => {
+    vi.stubEnv("EMBED_BATCH", "");
+    const { MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(16);
+  });
+
+  it('EMBED_BATCH="4" → embeber(10 textos) hace 3 llamadas de tamaños 4/4/2', async () => {
+    vi.stubEnv("EMBED_BATCH", "4");
+    const { extractor, llamadas } = crearExtractorMock();
+    vi.doMock("@huggingface/transformers", () => ({
+      pipeline: vi.fn(async () => extractor),
+      env: {},
+    }));
+
+    const { embeber, MAX_BATCH } = await import("../embeddings-core.js");
+    expect(MAX_BATCH).toBe(4);
+
+    const textos = Array.from({ length: 10 }, (_, i) => `texto ${i}`);
+    await embeber(textos, "passage");
+
+    expect(llamadas.map(l => l.length)).toEqual([4, 4, 2]);
   });
 });
