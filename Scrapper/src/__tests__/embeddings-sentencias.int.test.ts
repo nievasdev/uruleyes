@@ -17,6 +17,7 @@ import { describe, it, beforeAll, beforeEach, afterAll, expect, vi } from "vites
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { partirEnChunks } from "../chunking";
+import { MAX_BATCH } from "../embeddings-core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -115,15 +116,16 @@ suite("generarEmbeddingsSentencias (chunking + embeddings)", () => {
 
   beforeEach(async () => {
     embeberMock.mockClear();
-    // Aislamiento entre casos: se borran ambas tablas (cascada por FK
-    // desde sentencias_chunks) para que ningún test vea filas de otro.
-    await pool.query(`DELETE FROM sentencias_chunks`);
-    await pool.query(`DELETE FROM sentencias`);
+    // Aislamiento entre casos: se borra SOLO lo de este archivo (fuente_id
+    // 'test-embed%'), nunca las tablas enteras — TEST_DATABASE_URL puede
+    // apuntar a una base de desarrollo real con el corpus completo de
+    // sentencias. sentencias_chunks se borra solo por el ON DELETE CASCADE
+    // de la FK sentencia_id → sentencias(id).
+    await pool.query(`DELETE FROM sentencias WHERE fuente_id LIKE 'test-embed%'`);
   });
 
   afterAll(async () => {
-    await pool.query(`DELETE FROM sentencias_chunks`);
-    await pool.query(`DELETE FROM sentencias`);
+    await pool.query(`DELETE FROM sentencias WHERE fuente_id LIKE 'test-embed%'`);
     await pool.end();
   });
 
@@ -151,9 +153,9 @@ suite("generarEmbeddingsSentencias (chunking + embeddings)", () => {
     filas.forEach((f, i) => expect(f.texto).toBe(chunksEsperados[i]));
 
     // el embedding de cada chunk corresponde a SU propio texto — chequeo
-    // explícito en los bordes de sub-lote (MAX_BATCH default 16) donde el
-    // troceo podría desordenar, más el resto para cubrir todo.
-    const MAX_BATCH = 16;
+    // explícito en los bordes de sub-lote (MAX_BATCH real, importado del
+    // módulo mockeado vía importActual) donde el troceo podría desordenar,
+    // más el resto para cubrir todo.
     const indicesClave = new Set([0, MAX_BATCH - 1, MAX_BATCH, MAX_BATCH + 1, filas.length - 1]);
     filas.forEach((f, i) => {
       const esperado = vectorFake(chunksEsperados[i]);
@@ -250,11 +252,19 @@ suite("generarEmbeddingsSentencias (chunking + embeddings)", () => {
     const procesadas = await generarEmbeddingsSentencias({ dryRun: true });
     expect(procesadas).toBe(TOTAL);
 
-    const r = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM sentencias_chunks`);
+    // Scopeado a las sentencias de este test (fuente_id 'test-embed%'): con
+    // las tablas ya no vaciadas en cada beforeEach, contar sin filtro
+    // contaría filas de otros tests/otra data real de la base.
+    const r = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM sentencias_chunks c
+       JOIN sentencias s ON s.id = c.sentencia_id
+       WHERE s.fuente_id LIKE 'test-embed%'`
+    );
     expect(r.rows[0].n).toBe(0);
 
     const r2 = await pool.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM sentencias WHERE embedding IS NOT NULL`
+      `SELECT count(*)::int AS n FROM sentencias
+       WHERE fuente_id LIKE 'test-embed%' AND embedding IS NOT NULL`
     );
     expect(r2.rows[0].n).toBe(0);
   });

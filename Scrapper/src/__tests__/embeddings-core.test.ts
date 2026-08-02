@@ -138,7 +138,11 @@ describe("MAX_BATCH / EMBED_BATCH", () => {
   });
 
   it("sin EMBED_BATCH definida → 16", async () => {
-    delete process.env.EMBED_BATCH;
+    // stubEnv(..., undefined) en vez de "delete process.env.EMBED_BATCH":
+    // vi.unstubAllEnvs() (el afterEach) solo restaura lo que se stubbeó, así
+    // que un delete directo mutaría el env real del proceso si alguien
+    // corre los tests con EMBED_BATCH seteada en su shell.
+    vi.stubEnv("EMBED_BATCH", undefined);
     const { MAX_BATCH } = await import("../embeddings-core.js");
     expect(MAX_BATCH).toBe(16);
   });
