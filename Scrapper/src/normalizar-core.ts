@@ -18,6 +18,7 @@ export interface ArticuloParseado {
   texto: string;
   notas: string | null;
   linkOriginal: string | null; // href de la nota "TEXTO ORIGINAL", ej. "/bases/leyes-originales/8569-1929/1"
+  tipoLinkOriginal: "original" | "reglamento" | null; // qué clase de documento es linkOriginal (ver extraerLinkOriginal)
 }
 
 export interface LeyParseada {
@@ -73,21 +74,36 @@ function recolectarCuerpoArticulo(
 
 /**
  * Busca, dentro de los nodos de nota (pre.italica) de un artículo, el
- * primer link "TEXTO ORIGINAL" hacia un documento original. Cuando un
+ * primer link "TEXTO ORIGINAL" hacia un documento original, O un link a
+ * un decreto-reglamento (/bases/decretos-reglamento/<n>-<año>) cuando IMPO
+ * publica el articulado en un ANEXO aparte en vez de en la nota. Cuando un
  * artículo tuvo varias redacciones, la nota lista versiones de la más
  * nueva a la más vieja: el PRIMER link con "originales" en el href es
  * el que corresponde (verificado contra IMPO). Los links de "Derogada/o
  * por" apuntan a /bases/leyes/... (sin "originales"), así que no se
- * confunden con este.
+ * confunden con este. Se distingue el tipo de link porque se tratan
+ * distinto en normalizar.ts: "original" resuelve UN artículo puntual por
+ * ancla (/N final); "reglamento" no lleva ancla de artículo — hay que
+ * parsear el anexo entero (ver parsearAnexoReglamento).
  */
-function extraerLinkOriginal($: cheerio.CheerioAPI, notasNodos: cheerio.Cheerio<AnyNode>[]): string | null {
+function extraerLinkOriginal(
+  $: cheerio.CheerioAPI,
+  notasNodos: cheerio.Cheerio<AnyNode>[]
+): { href: string; tipo: "original" | "reglamento" } | null {
   for (const nodo of notasNodos) {
-    const href = nodo
-      .find("a.linkFicha")
-      .toArray()
-      .map(a => $(a).attr("href"))
-      .find(h => h && h.includes("originales"));
-    if (href) return href;
+    const anclas = nodo.find("a.linkFicha").toArray();
+    const hrefs = anclas.map(a => $(a).attr("href"));
+    const original = hrefs.find(h => h && h.includes("originales"));
+    if (original) return { href: original, tipo: "original" };
+    // El anexo se identifica por la ETIQUETA del ancla, no por su base: IMPO
+    // usa una familia entera de bases (decretos-reglamento, codigo-aduanero,
+    // codigo-ninez-adolescencia, decretos-ley, leyes-internacional, …) y todas
+    // rotulan el link como "Texto" / "Texto del Código". Filtrar por path sería
+    // frágil (habría que enumerarlas) y peligroso: los links de "Derogada/o por"
+    // apuntan a /bases/leyes/… y se colarían.
+    const reglamento = anclas.find(a => /^Texto\b/.test($(a).text().trim()));
+    const href = reglamento ? $(reglamento).attr("href") : undefined;
+    if (href) return { href, tipo: "reglamento" };
   }
   return null;
 }
@@ -139,12 +155,14 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     const { texto, notasNodos } = recolectarCuerpoArticulo($, h4);
     if (!texto) return;
     const notas = notasNodos.map(n => limpiarTexto(n.text()));
+    const linkOriginal = extraerLinkOriginal($, notasNodos);
     articulos.push({
       ordinal: articulos.length + 1,
       numero: m[1].trim(),
       texto,
       notas: notas.length ? notas.join("\n\n") : null,
-      linkOriginal: extraerLinkOriginal($, notasNodos),
+      linkOriginal: linkOriginal?.href ?? null,
+      tipoLinkOriginal: linkOriginal?.tipo ?? null,
     });
   });
 
@@ -181,6 +199,102 @@ export function extraerArticuloOriginal(html: string, ancla: string): string | n
 
   const { texto } = recolectarCuerpoArticulo($, h4.get(0)!);
   return texto || null;
+}
+
+/**
+ * Parsea el HTML de un anexo-reglamento de IMPO (/bases/decretos-reglamento/
+ * <n>-<año>): a diferencia de las fichas de ley/decreto, acá NO hay un <h4>
+ * por artículo — todo el articulado vive como texto plano dentro de una
+ * secuencia de <pre> (no ".italica"), con los encabezados TITULO/CAPITULO/
+ * Artículo N mezclados en el propio texto (ej. "TITULO I - AMBITO DE
+ * APLICACION" o "Artículo 1º Esta reglamentación..." en la misma línea que
+ * el cuerpo). La numeración de artículos se REINICIA en 1 en cada TITULO
+ * (y a veces cada CAPITULO no reinicia, solo el TITULO lo hace — verificado
+ * en el reglamento de seguridad e higiene, decreto 406/988).
+ *
+ * Convención de `numero` para no colisionar con la clave PK (fuente_id,
+ * numero) de leyes_articulos: "T<tituloOrdinal>C<capituloOrdinal>-<n local>"
+ * cuando el artículo cae dentro de un CAPITULO (ej. "T2C3-5" = Título II,
+ * Capítulo III, artículo 5), o "T<tituloOrdinal>-<n local>" cuando el
+ * TITULO no tiene capítulos (ej. "T6-2"). `tituloOrdinal`/`capituloOrdinal`
+ * son POSICIONALES (1º, 2º, 3º... TITULO/CAPITULO visto en el documento),
+ * no el numeral romano del propio encabezado — más simple y igual de
+ * estable. `ordinal` es secuencial global (orden de aparición), para que
+ * el orden de lectura del documento se preserve pese al numero compuesto.
+ */
+export function parsearAnexoReglamento(html: string): { articulos: ArticuloParseado[] } {
+  const $ = cheerio.load(html);
+
+  // Todo el articulado vive en <pre> "de cuerpo" (no ".italica", que son
+  // notas de vigencia/modificación) — se concatenan en orden de documento.
+  const partes: string[] = [];
+  $("pre").each((_i, el) => {
+    const nodo = $(el);
+    if (nodo.hasClass("italica")) return;
+    partes.push(nodo.text());
+  });
+  const texto = partes.join("\n");
+
+  const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°]?\.?)/gm;
+
+  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo" }
+  const marcadores: Marcador[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = RE_MARCADOR.exec(texto)) !== null) {
+    const tipo = m[1] !== undefined ? "titulo" : m[2] !== undefined ? "capitulo" : "articulo";
+    marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo });
+  }
+
+  const articulos: ArticuloParseado[] = [];
+  let tituloOrdinal = 0;
+  let capituloOrdinal = 0;
+  // Desambigua números de artículo repetidos DENTRO del mismo Título/Capítulo
+  // (no un reinicio de sección, sino un quirk del propio texto original —
+  // ej. el decreto 406/988 repite "Artículo 17" dos veces seguidas dentro
+  // del mismo capítulo): sin esto colisionaría con la PK (fuente_id, numero)
+  // de leyes_articulos igual que un reinicio de Título sin este esquema.
+  const sufijosRepeticion = ["bis", "ter", "quater", "quinquies", "sexies", "septies", "octies"];
+  const vecesVisto = new Map<string, number>();
+
+  for (let i = 0; i < marcadores.length; i++) {
+    const marcador = marcadores[i];
+    if (marcador.tipo === "titulo") {
+      tituloOrdinal++;
+      capituloOrdinal = 0;
+      continue;
+    }
+    if (marcador.tipo === "capitulo") {
+      capituloOrdinal++;
+      continue;
+    }
+    // "articulo": el cuerpo va desde el fin de este marcador hasta el
+    // inicio del próximo marcador (de cualquier tipo) o el fin del texto.
+    const finCuerpo = i + 1 < marcadores.length ? marcadores[i + 1].inicio : texto.length;
+    const cuerpo = limpiarTexto(texto.slice(marcador.fin, finCuerpo));
+    if (!cuerpo) continue;
+
+    const localNum = texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
+    let numero = capituloOrdinal > 0
+      ? `T${tituloOrdinal}C${capituloOrdinal}-${localNum}`
+      : `T${tituloOrdinal}-${localNum}`;
+
+    const repeticion = vecesVisto.get(numero) ?? 0;
+    vecesVisto.set(numero, repeticion + 1);
+    if (repeticion > 0) {
+      numero = `${numero} ${sufijosRepeticion[repeticion - 1] ?? `x${repeticion + 1}`}`;
+    }
+
+    articulos.push({
+      ordinal: articulos.length + 1,
+      numero,
+      texto: cuerpo,
+      notas: null,
+      linkOriginal: null,
+      tipoLinkOriginal: null,
+    });
+  }
+
+  return { articulos };
 }
 
 /** Convierte la Fecha del payload del Parlamento (ISO o DD-MM-YYYY HH:MM) a ISO. */

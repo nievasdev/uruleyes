@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, extraerArticuloOriginal, fechaPayload, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, fechaPayload, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -66,12 +66,36 @@ function separarPathYAncla(href: string): { path: string; ancla: string } | null
 }
 
 /**
+ * Busca (y cachea por corrida, una query por path) el HTML de un documento
+ * original ya bajado por --textos-originales. Devuelve null si todavía no
+ * está 'completado' — self-healing, se rellena en una corrida futura.
+ */
+async function buscarHtmlOriginal(path: string, cacheHtml: Map<string, string | null>): Promise<string | null> {
+  if (!cacheHtml.has(path)) {
+    const r = await pool.query<{ html: string }>(
+      `SELECT html FROM raw_impo_textos_originales WHERE path = $1 AND estado = 'completado'`,
+      [path]
+    );
+    cacheHtml.set(path, r.rows[0]?.html ?? null);
+  }
+  return cacheHtml.get(path) ?? null;
+}
+
+/**
  * Para los artículos "(*)" con linkOriginal, busca el HTML del documento
- * original (cacheado en `cacheHtml` por corrida, una query por path) y
- * reemplaza el texto por el que corresponde a ese artículo. Self-healing:
- * si el documento todavía no se bajó o la extracción falla, deja el "(*)"
- * tal cual — la próxima corrida de --textos-originales + --normalizar lo
- * rellena.
+ * original y reemplaza el texto. Dos casos, distinguidos por
+ * `tipoLinkOriginal` (ver extraerLinkOriginal en normalizar-core.ts):
+ *   - "original": el link apunta a un artículo puntual dentro de un
+ *     documento original (ancla /N) — se extrae solo ese artículo
+ *     (extraerArticuloOriginal), 1:1 con el artículo "(*)" de origen.
+ *   - "reglamento": el link apunta a un anexo-reglamento completo (sin
+ *     ancla de artículo) — IMPO publicó el articulado entero aparte, así
+ *     que el ÚNICO artículo "(*)" del decreto se reemplaza por TODOS los
+ *     artículos parseados del anexo (parsearAnexoReglamento).
+ * Self-healing: si el documento todavía no se bajó o la extracción falla,
+ * deja el "(*)" tal cual — la próxima corrida de --textos-originales +
+ * --normalizar lo rellena. `ordinal` se renumera secuencialmente al final
+ * para que quede consistente con la posible expansión de artículos.
  */
 async function rellenarTextosOriginales(
   articulos: ArticuloParseado[],
@@ -85,21 +109,38 @@ async function rellenarTextosOriginales(
       continue;
     }
 
+    if (art.tipoLinkOriginal === "reglamento") {
+      const html = await buscarHtmlOriginal(art.linkOriginal, cacheHtml);
+      // Los anexos vienen en DOS formatos distintos:
+      //   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
+      //     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
+      //     parsearHtmlImpo ya lo resuelve.
+      //   - Texto plano con jerarquía TITULO/CAPITULO y artículos que reinician
+      //     su numeración (decretos-reglamento, ej. 406/988): parsearAnexoReglamento.
+      // Se prueba primero el formato ficha porque es el más estructurado y su
+      // parser es el más probado; si no encuentra artículos, se cae al plano.
+      const anexo = html
+        ? (() => {
+            const ficha = parsearHtmlImpo(html);
+            if (ficha.articulos.length > 0) return ficha.articulos;
+            return parsearAnexoReglamento(html).articulos;
+          })()
+        : [];
+      if (anexo.length > 0) {
+        for (const a of anexo) resultado.push({ ...a, origenTexto: "original" });
+      } else {
+        resultado.push({ ...art, origenTexto: "actualizado" });
+      }
+      continue;
+    }
+
     const partes = separarPathYAncla(art.linkOriginal);
     if (!partes) {
       resultado.push({ ...art, origenTexto: "actualizado" });
       continue;
     }
 
-    if (!cacheHtml.has(partes.path)) {
-      const r = await pool.query<{ html: string }>(
-        `SELECT html FROM raw_impo_textos_originales WHERE path = $1 AND estado = 'completado'`,
-        [partes.path]
-      );
-      cacheHtml.set(partes.path, r.rows[0]?.html ?? null);
-    }
-    const html = cacheHtml.get(partes.path) ?? null;
-
+    const html = await buscarHtmlOriginal(partes.path, cacheHtml);
     const textoOriginal = html ? extraerArticuloOriginal(html, partes.ancla) : null;
     if (textoOriginal) {
       resultado.push({ ...art, texto: textoOriginal, origenTexto: "original" });
@@ -108,7 +149,7 @@ async function rellenarTextosOriginales(
     }
   }
 
-  return resultado;
+  return resultado.map((a, i) => ({ ...a, ordinal: i + 1 }));
 }
 
 /**
@@ -353,6 +394,19 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
         ]
       );
 
+      // Snapshot de embeddings previos (por numero+texto) para no perderlos
+      // en el DELETE+INSERT de abajo: un artículo cuyo (numero, texto) no
+      // cambió recupera su embedding ya calculado; uno nuevo o modificado
+      // queda sin embedding hasta el próximo --embeddings (esperado).
+      await cliente.query(
+        `
+        CREATE TEMP TABLE emb_prev ON COMMIT DROP AS
+          SELECT numero, texto, embedding FROM leyes_articulos
+          WHERE fuente_id = $1 AND embedding IS NOT NULL
+        `,
+        [fila.fuente_id]
+      );
+
       await cliente.query("DELETE FROM leyes_articulos WHERE fuente_id = $1", [fila.fuente_id]);
       for (const art of articulosFinales) {
         await cliente.query(
@@ -361,6 +415,15 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
           [fila.fuente_id, art.ordinal, art.numero, art.texto, art.notas, art.origenTexto]
         );
       }
+
+      await cliente.query(
+        `
+        UPDATE leyes_articulos a SET embedding = p.embedding
+        FROM emb_prev p
+        WHERE a.fuente_id = $1 AND a.numero = p.numero AND a.texto = p.texto
+        `,
+        [fila.fuente_id]
+      );
       await cliente.query("COMMIT");
     } catch (err) {
       await cliente.query("ROLLBACK");

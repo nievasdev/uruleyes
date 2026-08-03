@@ -3,7 +3,9 @@
  * con la estructura conocida de IMPO; es puro (no toca la DB).
  */
 import { describe, it, expect } from "vitest";
-import { parsearHtmlImpo, extraerArticuloOriginal } from "../normalizar-core";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento } from "../normalizar-core";
 
 const HTML_LEY = `
 <html><body>
@@ -123,6 +125,56 @@ describe("parsearHtmlImpo", () => {
     expect(r.articulos).toHaveLength(1);
     expect(r.articulos[0].texto).toMatch(/^\(\*\)$/);
     expect(r.articulos[0].linkOriginal).toBe("/bases/leyes-originales/15739-1985/1");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("original");
+  });
+
+  // Markup real de IMPO (verificado contra impo.com.uy/bases/decretos/406-1988):
+  // la nota dice "Ver: Texto (…)" y el ancla se rotula "Texto". El anexo NO se
+  // reconoce por su base — son muchas (decretos-reglamento, codigo-*, …) — sino
+  // por esa etiqueta.
+  it("acepta un anexo rotulado 'Texto' y lo marca tipo 'reglamento'", () => {
+    const html = `
+    <html><body>
+      <h2>Decreto con reglamento en anexo</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/decretos/406-1988/1"> Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Ver: <a class="linkFicha" href="/bases/decretos-reglamento/406-1988">Texto</a> (Reglamento de Seguridad e Higiene Ocupacional).</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/decretos-reglamento/406-1988");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("reglamento");
+  });
+
+  // Los códigos usan su propia base y rotulan "Texto del Código" (verificado
+  // contra la ficha de la ley 17823, Código de la Niñez y la Adolescencia).
+  it("acepta un anexo de código rotulado 'Texto del Código'", () => {
+    const html = `
+    <html><body>
+      <h2>Codigo de la Niñez</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/17823-2004/1"> Artículo Unico</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Ver: <a class="linkFicha" href="/bases/codigo-ninez-adolescencia/17823-2004">Texto del Código</a> (Código de la Niñez y la Adolescencia).</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/codigo-ninez-adolescencia/17823-2004");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("reglamento");
+  });
+
+  // Los links de "Derogada/o por" apuntan a /bases/leyes/… y NO deben tomarse
+  // como anexo: su ancla se rotula con el nombre de la norma, no con "Texto".
+  it("no confunde un link de 'Derogado por' con un anexo", () => {
+    const html = `
+    <html><body>
+      <h2>Norma derogada</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/1234-1990/1"> Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Derogado/a por: <a class="linkFicha" href="/bases/leyes/5678-2000">Ley Nº 5.678</a> artículo 3.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBeNull();
   });
 
   it("con varias redacciones, toma el PRIMER link 'originales' de la nota (más nuevo a más viejo)", () => {
@@ -194,5 +246,47 @@ describe("extraerArticuloOriginal", () => {
 
   it("devuelve null si el ancla no existe en el documento", () => {
     expect(extraerArticuloOriginal(HTML_ORIGINAL, "99")).toBeNull();
+  });
+});
+
+describe("parsearAnexoReglamento", () => {
+  // Anexo real del decreto 406/988 (Reglamento de Seguridad e Higiene
+  // Ocupacional) — el articulado no vive en <h4>s como una ficha de ley,
+  // sino como texto plano dentro de <pre>s, con TITULO/CAPITULO/Artículo N
+  // mezclados en el propio texto. La numeración de artículos se reinicia
+  // en cada TITULO.
+  const html = readFileSync(join(__dirname, "fixtures/decretos-reglamento/anexo406.html"), "utf-8");
+
+  it("extrae del orden de ~345 artículos", () => {
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.length).toBeGreaterThan(300);
+    expect(r.articulos.length).toBeLessThan(400);
+  });
+
+  it("no colisiona numero pese a los reinicios de numeración por TITULO", () => {
+    const r = parsearAnexoReglamento(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(new Set(numeros).size).toBe(numeros.length);
+  });
+
+  it("el ordinal es secuencial global sin huecos", () => {
+    const r = parsearAnexoReglamento(html);
+    r.articulos.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
+  });
+
+  it("el primer artículo es el de ámbito de aplicación (TITULO I)", () => {
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("T1-1");
+    expect(r.articulos[0].texto).toContain("Esta reglamentación se aplicará a todo establecimiento");
+  });
+
+  it("preserva la jerarquía TITULO/CAPITULO en el numero compuesto", () => {
+    const r = parsearAnexoReglamento(html);
+    // TITULO II, CAPITULO I, artículo 1 (segundo TITULO del documento).
+    const art = r.articulos.find(a => a.numero === "T2C1-1");
+    expect(art).toBeDefined();
+    // TITULO VI no tiene capítulos: sin "C" en el numero.
+    const sinCapitulo = r.articulos.find(a => a.numero === "T6-1");
+    expect(sinCapitulo).toBeDefined();
   });
 });

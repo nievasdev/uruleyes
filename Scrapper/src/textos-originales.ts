@@ -60,7 +60,19 @@ async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> 
       )
     ),
     paths AS (
+      -- "*-originales": documento original, con ancla /N de artículo.
       SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[a-z-]*originales[a-z-]*/[^/"]+)', 'g'))[1] AS path
+      FROM normas_afectadas
+      UNION
+      -- Anexos con el articulado completo aparte (sin ancla de artículo — ver
+      -- parsearAnexoReglamento). Se detectan por la ETIQUETA del ancla ("Texto",
+      -- "Texto del Código"), no por la base: IMPO usa una familia entera
+      -- (decretos-reglamento, codigo-*, decretos-ley, leyes-internacional, …).
+      -- Filtrar por path obligaría a enumerarlas y además colaría los links de
+      -- "Derogada/o por", que apuntan a /bases/leyes/…
+      -- El [^"#] recorta el #ancla: si no, el mismo documento se baja dos veces
+      -- bajo claves distintas (ej. decretos-reglamento/929-1988 y …#28).
+      SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>\s*Texto', 'g'))[1] AS path
       FROM normas_afectadas
     )
     SELECT p.path
