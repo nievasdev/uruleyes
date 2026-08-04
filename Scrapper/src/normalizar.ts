@@ -440,7 +440,15 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
       }
     }
 
-    const titulo = parsed?.titulo ?? fila.payload.Titulo ?? null;
+    // Para los códigos el payload MANDA sobre el <h2> del documento: IMPO
+    // titula la base del código con su ley aprobatoria ("APROBADO POR LEY
+    // Nº 16.603"), no con su nombre. El payload trae el nombre real, tomado
+    // del paréntesis de la nota ("Código Civil") — ver puentearCodigosPendientes.
+    // (La Constitución no necesita esto: su página no tiene <h2>, así que el
+    // orden normal ya cae al payload.)
+    const titulo = esCodigo
+      ? fila.payload.Titulo ?? parsed?.titulo ?? null
+      : parsed?.titulo ?? fila.payload.Titulo ?? null;
     const fechaProm = parsed?.fechaPromulgacion ?? fechaPayload(fila.payload.Fecha);
 
     if (acceso === "completo") completas++;
