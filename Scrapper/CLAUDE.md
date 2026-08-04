@@ -65,6 +65,19 @@ dmetaphone phonetic equality → levenshtein → similarity → length ("despdio
 corrections are reported in the `correcciones` response field ("¿quisiste decir…?").
 Identifiers (ley numbers) are extracted before this step and are never fuzzy-matched.
 
+**Regla de pureza del suite unit**: los módulos puros (`normalizar-core.ts`, `utils.ts`,
+`ranking.ts`, etc.) no tocan la base — `db.ts` solo puede entrar en juego desde los
+`*.int.test.ts`. Se hace cumplir con `src/__tests__/pureza-unit.test.ts`, que recorre
+recursivamente los imports de cada test unitario y falla si alguno llega a `db.ts` (excepto
+si el propio test lo mockea con `vi.mock("../db", ...)`, patrón usado en `decretos.test.ts`).
+Motivo: `db.ts` corre `dotenv.config()` y tira error si no encuentra `DATABASE_URL` al
+cargarse, y el CI corre sin Postgres — un import de más rompe el suite unit COMPLETO (así se
+rompió una vez: `normalizar.test.ts` importaba `normalizar.ts`, que importaba `db.ts`).
+Localmente no se nota porque `Scrapper/.env` sí tiene `DATABASE_URL` seteada. Además hay un
+pre-commit hook versionado en `.githooks/` que corre `./test-all.sh` antes de cada commit; en
+un clon nuevo hay que activarlo con `git config core.hooksPath .githooks` (se puede saltear
+puntualmente con `git commit --no-verify`).
+
 ## Architecture
 
 ```
