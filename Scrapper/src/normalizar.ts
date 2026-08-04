@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, resolverArticulosDeAnexo, fechaPayload, esArticuloCodigoSinInlinear, desambiguarNumero, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, articulosDeAnexoDesambiguados, fechaPayload, esArticuloCodigoSinInlinear, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -93,8 +93,25 @@ async function buscarHtmlOriginal(path: string, cacheHtml: Map<string, string | 
 }
 
 /**
+ * Parsea el HTML de un anexo-reglamento probando los DOS formatos en los que
+ * IMPO lo puede publicar:
+ *   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
+ *     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
+ *     parsearHtmlImpo ya lo resuelve.
+ *   - Texto plano con jerarquía TITULO/CAPITULO y artículos que reinician
+ *     su numeración (decretos-reglamento, ej. 406/988): parsearAnexoReglamento.
+ * Se prueba primero el formato ficha porque es el más estructurado y su
+ * parser es el más probado; si no encuentra artículos, se cae al plano.
+ */
+export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[] {
+  const ficha = parsearHtmlImpo(html);
+  if (ficha.articulos.length > 0) return ficha.articulos;
+  return parsearAnexoReglamento(html).articulos;
+}
+
+/**
  * Para los artículos "(*)" con linkOriginal, busca el HTML del documento
- * original y reemplaza el texto. Dos casos, distinguidos por
+ * original y reemplaza el texto. Tres casos, distinguidos por
  * `tipoLinkOriginal` (ver extraerLinkOriginal en normalizar-core.ts):
  *   - "original": el link apunta a un artículo puntual dentro de un
  *     documento original (ancla /N) — se extrae solo ese artículo
@@ -103,6 +120,9 @@ async function buscarHtmlOriginal(path: string, cacheHtml: Map<string, string | 
  *     ancla de artículo) — IMPO publicó el articulado entero aparte, así
  *     que el ÚNICO artículo "(*)" del decreto se reemplaza por TODOS los
  *     artículos parseados del anexo (parsearAnexoReglamento).
+ *   - "codigo": el artículo nunca se inlinea acá — el código consolidado
+ *     se puentea como norma propia aparte (ver esArticuloCodigoSinInlinear
+ *     / puentearCodigosPendientes) y el "(*)" queda tal cual.
  * Self-healing: si el documento todavía no se bajó o la extracción falla,
  * deja el "(*)" tal cual — la próxima corrida de --textos-originales +
  * --normalizar lo rellena. `ordinal` se renumera secuencialmente al final
@@ -131,21 +151,7 @@ export async function rellenarTextosOriginales(
 
     if (art.tipoLinkOriginal === "reglamento") {
       const html = await buscarHtml(quitarFragmento(art.linkOriginal), cacheHtml);
-      // Los anexos vienen en DOS formatos distintos:
-      //   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
-      //     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
-      //     parsearHtmlImpo ya lo resuelve.
-      //   - Texto plano con jerarquía TITULO/CAPITULO y artículos que reinician
-      //     su numeración (decretos-reglamento, ej. 406/988): parsearAnexoReglamento.
-      // Se prueba primero el formato ficha porque es el más estructurado y su
-      // parser es el más probado; si no encuentra artículos, se cae al plano.
-      const anexo = html
-        ? (() => {
-            const ficha = parsearHtmlImpo(html);
-            if (ficha.articulos.length > 0) return ficha.articulos;
-            return parsearAnexoReglamento(html).articulos;
-          })()
-        : [];
+      const anexo = html ? parsearAnexoEnCualquierFormato(html) : [];
       if (anexo.length > 0) {
         for (const a of anexo) resultado.push({ ...a, origenTexto: "original" });
       } else {
@@ -170,12 +176,8 @@ export async function rellenarTextosOriginales(
       // link. No hay caso "codigo" acá: esos artículos ya se filtraron
       // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
       if (original.anexoTexto) {
-        // Mismo criterio que en parsearHtmlImpo: sembrar con los números ya
-        // presentes en `resultado` para que un segundo o tercer anexo de la
-        // misma norma no colisione con los anteriores (ver desambiguarNumero).
-        const usados = new Set(resultado.map(a => a.numero));
-        for (const derivado of resolverArticulosDeAnexo(original.anexoTexto)) {
-          resultado.push({ ...derivado, numero: desambiguarNumero(derivado.numero, usados), origenTexto: "original" });
+        for (const derivado of articulosDeAnexoDesambiguados(original.anexoTexto, resultado)) {
+          resultado.push({ ...derivado, origenTexto: "original" });
         }
       }
     } else {

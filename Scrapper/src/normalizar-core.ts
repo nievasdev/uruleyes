@@ -143,6 +143,26 @@ export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[]
 }
 
 /**
+ * Resuelve los artículos derivados de un anexo (ver `resolverArticulosDeAnexo`)
+ * y les asigna un `numero` que no colisione con los `yaPresentes` (ej. el
+ * "Anexo" de un anexo anterior de la misma norma), sembrando el Set de
+ * `desambiguarNumero` con los números YA presentes para que un segundo o
+ * tercer anexo no colisione en número con los anteriores — dos anexos no
+ * parseables darían ambos "Anexo", dos anexos parseables podrían compartir
+ * "T1-1", etc.
+ */
+export function articulosDeAnexoDesambiguados(
+  anexoTexto: string,
+  yaPresentes: ReadonlyArray<Pick<ArticuloParseado, "numero">>
+): ArticuloParseado[] {
+  const usados = new Set(yaPresentes.map(a => a.numero));
+  return resolverArticulosDeAnexo(anexoTexto).map(derivado => ({
+    ...derivado,
+    numero: desambiguarNumero(derivado.numero, usados),
+  }));
+}
+
+/**
  * Busca, dentro de los nodos de nota (pre.italica) de un artículo, el
  * primer link "TEXTO ORIGINAL" hacia un documento original, O un link a
  * un decreto-reglamento (/bases/decretos-reglamento/<n>-<año>) cuando IMPO
@@ -252,21 +272,13 @@ export function parsearHtmlImpo(html: string): LeyParseada {
       tipoLinkOriginal: linkOriginal?.tipo ?? null,
     });
 
-    if (anexoTexto) {
-      if (linkOriginal?.tipo === "codigo") {
-        // El código consolidado se puentea como norma propia aparte (ver
-        // puentearCodigosPendientes / tipo_norma='codigo' en normalizar.ts):
-        // incluir acá el anexo duplicaría su contenido en dos normas.
-      } else {
-        // Sembrado con los números YA presentes en `articulos` (ej. el
-        // "Anexo" de un anexo anterior de la misma norma), para que un
-        // segundo o tercer anexo no colisione en número con los anteriores
-        // (ver desambiguarNumero) — dos anexos no parseables darían ambos
-        // "Anexo", dos anexos parseables podrían compartir "T1-1", etc.
-        const usados = new Set(articulos.map(a => a.numero));
-        for (const derivado of resolverArticulosDeAnexo(anexoTexto)) {
-          articulos.push({ ...derivado, numero: desambiguarNumero(derivado.numero, usados), ordinal: articulos.length + 1 });
-        }
+    // El caso "codigo" se salta: el código consolidado se puentea como
+    // norma propia aparte (ver puentearCodigosPendientes / tipo_norma=
+    // 'codigo' en normalizar.ts) — incluir acá el anexo duplicaría su
+    // contenido en dos normas.
+    if (anexoTexto && linkOriginal?.tipo !== "codigo") {
+      for (const derivado of articulosDeAnexoDesambiguados(anexoTexto, articulos)) {
+        articulos.push({ ...derivado, ordinal: articulos.length + 1 });
       }
     }
   });
@@ -314,31 +326,6 @@ export function extraerArticuloOriginal(
   return { texto, anexoTexto };
 }
 
-/**
- * Parsea el HTML de un anexo-reglamento de IMPO (/bases/decretos-reglamento/
- * <n>-<año>): a diferencia de las fichas de ley/decreto, acá NO hay un <h4>
- * por artículo — todo el articulado vive como texto plano dentro de una
- * secuencia de <pre> (no ".italica"), con los encabezados TITULO/CAPITULO/
- * Artículo N mezclados en el propio texto (ej. "TITULO I - AMBITO DE
- * APLICACION" o "Artículo 1º Esta reglamentación..." en la misma línea que
- * el cuerpo). La numeración de artículos se REINICIA en 1 en cada TITULO
- * (y a veces cada CAPITULO no reinicia, solo el TITULO lo hace — verificado
- * en el reglamento de seguridad e higiene, decreto 406/988).
- *
- * Convención de `numero`: "T<tituloOrdinal>C<capituloOrdinal>-<n local>"
- * cuando el artículo cae dentro de un CAPITULO (ej. "T2C3-5" = Título II,
- * Capítulo III, artículo 5), o "T<tituloOrdinal>-<n local>" cuando el
- * TITULO no tiene capítulos (ej. "T6-2"). `tituloOrdinal`/`capituloOrdinal`
- * son POSICIONALES (1º, 2º, 3º... TITULO/CAPITULO visto en el documento),
- * no el numeral romano del propio encabezado — más simple y igual de
- * estable. `ordinal` es secuencial global (orden de aparición), para que
- * el orden de lectura del documento se preserve pese al numero compuesto.
- * La PK real de leyes_articulos es `id SERIAL PRIMARY KEY` +
- * `UNIQUE (fuente_id, ordinal)` — no hay colisión de clave posible acá. La
- * razón real para desambiguar (ver `desambiguarNumero`) es la ambigüedad de
- * CITACIÓN: `a.numero = $2` devolvería 2 filas si dos artículos comparten
- * número dentro de la misma norma.
- */
 const SUFIJOS_REPETICION = ["bis", "ter", "quater", "quinquies", "sexies", "septies", "octies"];
 
 /**
@@ -378,6 +365,31 @@ export function desambiguarNumero(numero: string, usados: Set<string>): string {
   }
 }
 
+/**
+ * Parsea el HTML de un anexo-reglamento de IMPO (/bases/decretos-reglamento/
+ * <n>-<año>): a diferencia de las fichas de ley/decreto, acá NO hay un <h4>
+ * por artículo — todo el articulado vive como texto plano dentro de una
+ * secuencia de <pre> (no ".italica"), con los encabezados TITULO/CAPITULO/
+ * Artículo N mezclados en el propio texto (ej. "TITULO I - AMBITO DE
+ * APLICACION" o "Artículo 1º Esta reglamentación..." en la misma línea que
+ * el cuerpo). La numeración de artículos se REINICIA en 1 en cada TITULO
+ * (y a veces cada CAPITULO no reinicia, solo el TITULO lo hace — verificado
+ * en el reglamento de seguridad e higiene, decreto 406/988).
+ *
+ * Convención de `numero`: "T<tituloOrdinal>C<capituloOrdinal>-<n local>"
+ * cuando el artículo cae dentro de un CAPITULO (ej. "T2C3-5" = Título II,
+ * Capítulo III, artículo 5), o "T<tituloOrdinal>-<n local>" cuando el
+ * TITULO no tiene capítulos (ej. "T6-2"). `tituloOrdinal`/`capituloOrdinal`
+ * son POSICIONALES (1º, 2º, 3º... TITULO/CAPITULO visto en el documento),
+ * no el numeral romano del propio encabezado — más simple y igual de
+ * estable. `ordinal` es secuencial global (orden de aparición), para que
+ * el orden de lectura del documento se preserve pese al numero compuesto.
+ * La PK real de leyes_articulos es `id SERIAL PRIMARY KEY` +
+ * `UNIQUE (fuente_id, ordinal)` — no hay colisión de clave posible acá. La
+ * razón real para desambiguar (ver `desambiguarNumero`) es la ambigüedad de
+ * CITACIÓN: `a.numero = $2` devolvería 2 filas si dos artículos comparten
+ * número dentro de la misma norma.
+ */
 export function parsearAnexoReglamento(html: string): { articulos: ArticuloParseado[] } {
   const $ = cheerio.load(html);
 

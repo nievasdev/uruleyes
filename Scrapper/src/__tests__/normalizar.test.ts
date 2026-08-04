@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, type ArticuloParseado } from "../normalizar-core";
-import { quitarFragmento, rellenarTextosOriginales } from "../normalizar";
+import { quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato } from "../normalizar";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -658,5 +658,21 @@ describe("recolectarCuerpoArticulo", () => {
     expect(r.articulos[0].texto).toContain("Primer párrafo");
     expect(r.articulos[0].texto).toContain("Segundo párrafo");
     expect(r.articulos[0].texto).toContain("Tercer párrafo final");
+  });
+});
+
+describe("parsearAnexoEnCualquierFormato", () => {
+  it("con ficha estándar de IMPO (con <h4>), delega en parsearHtmlImpo", () => {
+    const r = parsearAnexoEnCualquierFormato(HTML_LEY);
+    expect(r).toEqual(parsearHtmlImpo(HTML_LEY).articulos);
+    expect(r).toHaveLength(2);
+  });
+
+  it("sin ningún <h4> (texto plano estilo decretos-reglamento), cae a parsearAnexoReglamento", () => {
+    const html = readFileSync(join(__dirname, "fixtures/decretos-reglamento/anexo406.html"), "utf-8");
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r).toEqual(parsearAnexoReglamento(html).articulos);
+    expect(r.length).toBeGreaterThan(300);
+    expect(r[0].numero).toBe("T1-1");
   });
 });
