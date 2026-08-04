@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#
+# pre-push — corre la verificación completa (typecheck + lint + unit +
+# integración) del backend antes de cada push.
+#
+# Corre MÁS que el pre-commit: el pre-commit es el ciclo rápido de cada
+# commit (typecheck + lint + unit, ~7s), pensado para no frenar el flujo
+# mientras se trabaja. Antes de publicar (push) conviene pagar el costo
+# extra (~13s) e incluir los tests de integración contra el Postgres
+# efímero (`./test-all.sh --int`), porque es justamente lo que después va a
+# correr el CI y el deploy — mejor enterarse acá que ahí.
+#
+# NO incluye `--load`: los tests de carga necesitan el API corriendo y
+# tardan minutos, no tienen sentido en un hook local.
+#
+# Este hook vive versionado en .githooks/ (git no ejecuta hooks de un
+# directorio versionado por defecto). Para activarlo en un clon:
+#
+#     git config core.hooksPath .githooks
+#
+# Se puede saltear puntualmente (ej. un push urgente) con:
+#
+#     git push --no-verify
+#
+set -uo pipefail
+
+# git invoca pre-push con (remote, url) como argumentos y pasa los refs por
+# stdin (una línea por ref: local_ref local_sha remote_ref remote_sha). No
+# los necesitamos, pero no hay que romper el protocolo: no tocamos $1/$2 y
+# no leemos ni consumimos stdin (dejarlo intacto no cuelga el hook).
+
+RAIZ="$(git rev-parse --show-toplevel)"
+cd "$RAIZ" || exit 1
+
+./test-all.sh --int
+CODIGO=$?
+
+if [ "$CODIGO" -ne 0 ]; then
+  printf '\n✗ pre-push: ./test-all.sh --int falló (typecheck/lint/unit/integración) — push abortado.\n'
+  printf '  Corregí lo que reporta arriba y volvé a intentar.\n'
+  printf '  Si es una excepción justificada, salteá el hook con:\n'
+  printf '      git push --no-verify\n'
+  exit "$CODIGO"
+fi
+
+exit 0

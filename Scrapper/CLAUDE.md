@@ -73,10 +73,11 @@ si el propio test lo mockea con `vi.mock("../db", ...)`, patrón usado en `decre
 Motivo: `db.ts` corre `dotenv.config()` y tira error si no encuentra `DATABASE_URL` al
 cargarse, y el CI corre sin Postgres — un import de más rompe el suite unit COMPLETO (así se
 rompió una vez: `normalizar.test.ts` importaba `normalizar.ts`, que importaba `db.ts`).
-Localmente no se nota porque `Scrapper/.env` sí tiene `DATABASE_URL` seteada. Además hay un
-pre-commit hook versionado en `.githooks/` que corre `./test-all.sh` antes de cada commit; en
-un clon nuevo hay que activarlo con `git config core.hooksPath .githooks` (se puede saltear
-puntualmente con `git commit --no-verify`).
+Localmente no se nota porque `Scrapper/.env` sí tiene `DATABASE_URL` seteada. Además hay dos hooks
+versionados en `.githooks/`: `pre-commit` corre `./test-all.sh` (rápido) antes de cada commit, y
+`pre-push` corre `./test-all.sh --int` (suma integración, ~13s) antes de cada push. Ambos se
+activan en un clon nuevo con `git config core.hooksPath .githooks` y se saltean puntualmente con
+`--no-verify` (`git commit --no-verify` / `git push --no-verify`).
 
 ## Architecture
 

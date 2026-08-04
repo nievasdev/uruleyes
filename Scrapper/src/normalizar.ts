@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, fechaPayload, quitarFragmento, rellenarTextosOriginales, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, fechaPayload, rellenarTextosOriginales, type LeyParseada } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
