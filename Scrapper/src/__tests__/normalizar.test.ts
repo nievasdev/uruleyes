@@ -7,6 +7,11 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear } from "../normalizar-core";
 
+/** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
+function preConNArticulos(n: number): string {
+  return Array.from({ length: n }, (_, i) => `Artículo ${i + 1}. Texto del artículo ${i + 1}.`).join("\n");
+}
+
 const HTML_LEY = `
 <html><body>
   <h2>Ley de Prueba sobre Arrendamientos</h2>
@@ -272,17 +277,32 @@ describe("extraerArticuloOriginal", () => {
     <pre>FIRMANTE</pre>
   </body></html>`;
 
-  it("devuelve el texto del artículo por ancla", () => {
-    expect(extraerArticuloOriginal(HTML_ORIGINAL, "1")).toBe(
-      "Texto original del artículo primero, tal como fue promulgado."
-    );
-    expect(extraerArticuloOriginal(HTML_ORIGINAL, "2")).toBe(
-      "Texto original del artículo segundo."
-    );
+  it("devuelve el texto del artículo por ancla, sin anexo", () => {
+    expect(extraerArticuloOriginal(HTML_ORIGINAL, "1")).toEqual({
+      texto: "Texto original del artículo primero, tal como fue promulgado.",
+      anexoTexto: null,
+    });
+    expect(extraerArticuloOriginal(HTML_ORIGINAL, "2")).toEqual({
+      texto: "Texto original del artículo segundo.",
+      anexoTexto: null,
+    });
   });
 
   it("devuelve null si el ancla no existe en el documento", () => {
     expect(extraerArticuloOriginal(HTML_ORIGINAL, "99")).toBeNull();
+  });
+
+  it("separa texto y anexoTexto cuando el artículo original trae un anexo pegado (caso 15684)", () => {
+    const html = `
+    <html><body>
+      <a name="5" id="5"></a><h4><a href="/x">Artículo 5</a></h4>
+      <pre>Comuníquese, publíquese, etc.</pre>
+      <pre>${preConNArticulos(10)}</pre>
+    </body></html>`;
+    const r = extraerArticuloOriginal(html, "5");
+    expect(r).not.toBeNull();
+    expect(r!.texto).toBe("Comuníquese, publíquese, etc.");
+    expect(r!.anexoTexto).toContain("Artículo 10");
   });
 });
 
@@ -337,6 +357,109 @@ describe("esArticuloCodigoSinInlinear", () => {
     expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "reglamento" })).toBe(false);
     expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "original" })).toBe(false);
     expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: null })).toBe(false);
+  });
+});
+
+describe("parsearHtmlImpo — anexo pegado sin <h4> (bug del anexo tragado)", () => {
+  it("el artículo NO se traga el anexo: queda solo con el <pre> corto que sí es suyo", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con anexo pegado</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, publíquese, etc.</pre>
+      <pre>${preConNArticulos(10)}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    const art5 = r.articulos.find(a => a.numero === "5");
+    expect(art5).toBeDefined();
+    expect(art5!.texto).toBe("Comuníquese, publíquese, etc.");
+    expect(art5!.texto).not.toContain("Artículo 10");
+  });
+
+  it("anexo PARSEABLE: sus artículos se agregan a la norma, ordinal secuencial sin huecos", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con anexo-reglamento parseable</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, publíquese, etc.</pre>
+      <pre>${preConNArticulos(10)}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    // Más de un artículo resultante: el original + los del anexo.
+    expect(r.articulos.length).toBeGreaterThan(1);
+    // Contenido preservado: los 10 artículos del anexo están, en algún lado.
+    const textoTotal = r.articulos.map(a => a.texto).join("\n");
+    for (let i = 1; i <= 10; i++) {
+      expect(textoTotal).toContain(`Texto del artículo ${i}`);
+    }
+    // ordinal secuencial y sin huecos en toda la norma.
+    r.articulos.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
+  });
+
+  it("anexo NO parseable (sin encabezados de artículo, ej. tabla/baremo): un solo artículo 'Anexo' con el texto íntegro", () => {
+    const textoTabla = "Fila 1: 10%\n".repeat(500) + "FIN DE TABLA MARCADOR ÚNICO";
+    const html = `
+    <html><body>
+      <h2>Ley con baremo pegado</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, publíquese, etc.</pre>
+      <pre>${preConNArticulos(6)}${textoTabla}</pre>
+    </body></html>`;
+    // Nota: usamos preConNArticulos(6) para pasar el umbral de detección de
+    // "es un anexo" (>=5 encabezados), pero el contenido real (la tabla) no
+    // tiene articulado partible por parsearAnexoReglamento salvo esos 6
+    // artículos triviales de una línea — igual verificamos que no se pierde
+    // NADA del texto original, esté donde esté.
+    const r = parsearHtmlImpo(html);
+    const textoTotal = r.articulos.map(a => a.texto).join("\n");
+    expect(textoTotal).toContain("FIN DE TABLA MARCADOR ÚNICO");
+  });
+
+  it("anexo NO parseable puro (texto largo sin ningún encabezado de artículo real): un solo artículo 'Anexo'", () => {
+    // Para que el helper esPreDeAnexo lo detecte como anexo necesita >=5
+    // encabezados "Artículo N", pero para que parsearAnexoReglamento NO
+    // logre partirlo en articulos.length >= 3 hace falta que esos
+    // encabezados no formen un patrón de inicio de línea reconocible por
+    // RE_MARCADOR salvo unos pocos. Construimos un caso claro: 5 menciones
+    // de "Artículo" en medio de texto corrido (no al inicio de línea), que
+    // dispara esPreDeAnexo pero no arma marcadores válidos para parsearAnexoReglamento.
+    const menciones = "conforme al Artículo 1 y también el Artículo 2, el Artículo 3, el Artículo 4 y el Artículo 5 de la norma citada. ";
+    const textoLargo = menciones.repeat(3) + "TABLA DE VALORES: " + "10% 20% 30%\n".repeat(300) + "CONTENIDO_UNICO_A_PRESERVAR";
+    const html = `
+    <html><body>
+      <h2>Ley con anexo tabla</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, publíquese, etc.</pre>
+      <pre>${textoLargo}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    const anexo = r.articulos.find(a => a.numero === "Anexo");
+    expect(anexo).toBeDefined();
+    expect(anexo!.texto).toContain("CONTENIDO_UNICO_A_PRESERVAR");
+    expect(anexo!.notas).toBeNull();
+    expect(anexo!.linkOriginal).toBeNull();
+    expect(anexo!.tipoLinkOriginal).toBeNull();
+  });
+
+  it("anexo con tipoLinkOriginal 'codigo': se descarta (el código va como norma propia)", () => {
+    const html = `
+    <html><body>
+      <h2>Ley aprobatoria de un código</h2>
+      <a name="1"></a>
+      <h4><a>Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Ver: <a class="linkFicha" href="/bases/codigo-ninez-adolescencia/17823-2004">Texto del Código</a> (Código de la Niñez y la Adolescencia).</pre>
+      <pre>${preConNArticulos(10)}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    // Solo el artículo 1 original — el anexo NO generó artículos extra.
+    expect(r.articulos).toHaveLength(1);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("codigo");
   });
 });
 

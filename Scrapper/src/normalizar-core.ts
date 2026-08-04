@@ -42,28 +42,54 @@ function limpiarTexto(s: string): string {
   return s.replace(/ /g, " ").replace(/[ \t]+\n/g, "\n").trim();
 }
 
+// Umbral de encabezados "Artículo N" dentro de un mismo <pre> para
+// considerarlo un ANEXO pegado sin su propio <h4> (ver esPreDeAnexo), en vez
+// de un párrafo normal de artículo que simplemente MENCIONA otro artículo de
+// pasada (eso ocurre 1 vez; el <pre> del anexo de la ley 15684 —745 KB con
+// el Código Civil entero— tiene 461 ocurrencias de "Artículo N").
+const UMBRAL_ENCABEZADOS_ANEXO = 5;
+
+/**
+ * true si `texto` es, en sí mismo, un anexo con articulado propio pegado
+ * como <pre> plano (sin su propio <h4>) en vez de un párrafo normal de
+ * artículo — se detecta contando encabezados "Artículo N": un <pre> de
+ * artículo real tiene como mucho una mención ocasional a otro artículo,
+ * mientras que un anexo entero (código, reglamento, convenio) trae decenas
+ * o cientos.
+ */
+function esPreDeAnexo(texto: string): boolean {
+  const encabezados = texto.match(/Art[íi]culo\s+\d+/g);
+  return (encabezados?.length ?? 0) >= UMBRAL_ENCABEZADOS_ANEXO;
+}
+
+// Umbral de artículos que `parsearAnexoReglamento` tiene que lograr extraer
+// de un anexo para considerarlo "parseable" (ver resolverArticulosDeAnexo):
+// por debajo de esto (0, 1 o 2) el anexo probablemente no tiene articulado
+// real partible (baremos, tablas tarifarias, convenios sin numeración) y
+// conviene preservarlo íntegro como un único artículo "Anexo".
+const MIN_ARTICULOS_ANEXO_PARSEADO = 3;
+
 /**
  * Recolecta el cuerpo de un artículo: junta los <pre> hermanos siguientes
  * a `h4` hasta el próximo <h4> o <br class="limpiar"> (estructura plana de
  * IMPO, usada tanto en la ficha "actualizada" como en el documento
  * "original"). Separa el texto normal de las notas (pre.italica).
  *
- * PENDIENTE (bug del anexo tragado): cuando IMPO pega un anexo como <pre>
- * plano SIN su propio <h4>, ese anexo queda dentro del artículo que lo
- * antecede (caso real: ley 15684, artículo 5 = "Comuníquese, etc." + 745 KB
- * con el Código Civil entero). Afecta a 595 artículos >20k chars. El fix NO
- * puede limitarse a descartar el <pre>: de las 438 normas afectadas, solo 5
- * tienen el contenido disponible por otra vía (link a un código); en las
- * otras 433 el anexo es su ÚNICO contenido (baremos de invalidez,
- * reglamentos técnicos, convenios de consejos de salarios) y descartarlo
- * sería perder derecho vigente del corpus. Decisión de diseño pendiente.
+ * Cuando IMPO pega un ANEXO como <pre> plano SIN su propio <h4> (caso real:
+ * ley 15684, artículo 5 = "Comuníquese, etc." + 745 KB con el Código Civil
+ * entero), ese <pre> se detecta con `esPreDeAnexo` y NO se agrega al cuerpo
+ * del artículo: la recolección corta ahí y el texto del anexo se devuelve
+ * aparte en `anexoTexto`, para que el llamador decida qué hacer con él
+ * (ver `resolverArticulosDeAnexo` en este archivo y el caso "codigo" en
+ * `parsearHtmlImpo`) — nunca se descarta en silencio.
  */
 function recolectarCuerpoArticulo(
   $: cheerio.CheerioAPI,
   h4: AnyNode
-): { texto: string; notasNodos: cheerio.Cheerio<AnyNode>[] } {
+): { texto: string; notasNodos: cheerio.Cheerio<AnyNode>[]; anexoTexto: string | null } {
   const partesTexto: string[] = [];
   const notasNodos: cheerio.Cheerio<AnyNode>[] = [];
+  let anexoTexto: string | null = null;
   let nodo = $(h4).next();
   while (nodo.length && !nodo.is("h4")) {
     if (nodo.is("pre")) {
@@ -71,6 +97,10 @@ function recolectarCuerpoArticulo(
       if (nodo.hasClass("italica")) {
         if (t) notasNodos.push(nodo);
       } else if (t) {
+        if (esPreDeAnexo(t)) {
+          anexoTexto = t;
+          break;
+        }
         partesTexto.push(t);
       }
     }
@@ -79,7 +109,37 @@ function recolectarCuerpoArticulo(
     if (nodo.is("br.limpiar")) break;
     nodo = nodo.next();
   }
-  return { texto: partesTexto.join("\n\n"), notasNodos };
+  return { texto: partesTexto.join("\n\n"), notasNodos, anexoTexto };
+}
+
+/**
+ * Decide qué hacer con el texto de un anexo pegado sin su propio <h4> (ver
+ * `recolectarCuerpoArticulo`), una vez descartado el caso "codigo" (que se
+ * resuelve en el llamador, porque ese código se puentea como norma propia y
+ * acá se descartaría directo). Se re-envuelve el texto en un <pre> mínimo y
+ * se prueba `parsearAnexoReglamento` (el mismo parser de los anexos-
+ * reglamento con <h4> propio, ver esa función): si logra partirlo en
+ * `MIN_ARTICULOS_ANEXO_PARSEADO` o más artículos, se usan esos — preserva el
+ * contenido Y mejora el ranking, porque deja de ser un blob único. Si no
+ * (baremos, tablas tarifarias, convenios sin articulado numerado), se
+ * preserva el texto íntegro como un único artículo `numero: "Anexo"`.
+ * El `ordinal` que trae cada artículo es un placeholder — el llamador
+ * renumera para que quede secuencial dentro de la norma completa.
+ */
+export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[] {
+  const escapado = anexoTexto.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const { articulos } = parsearAnexoReglamento(`<pre>${escapado}</pre>`);
+  if (articulos.length >= MIN_ARTICULOS_ANEXO_PARSEADO) {
+    return articulos.map(a => ({ ...a, notas: null, linkOriginal: null, tipoLinkOriginal: null }));
+  }
+  return [{
+    ordinal: 0,
+    numero: "Anexo",
+    texto: anexoTexto,
+    notas: null,
+    linkOriginal: null,
+    tipoLinkOriginal: null,
+  }];
 }
 
 /**
@@ -176,8 +236,11 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     const m = /Art[íi]culo\s+(.+)/i.exec(encabezado);
     if (!m) return;
 
-    const { texto, notasNodos } = recolectarCuerpoArticulo($, h4);
-    if (!texto) return;
+    const { texto, notasNodos, anexoTexto } = recolectarCuerpoArticulo($, h4);
+    // Si el propio artículo quedó sin texto (todo lo que había era el
+    // <pre> del anexo, cortado por recolectarCuerpoArticulo) igual hay que
+    // procesarlo cuando trae un anexo — si no, se pierde el contenido.
+    if (!texto && !anexoTexto) return;
     const notas = notasNodos.map(n => limpiarTexto(n.text()));
     const linkOriginal = extraerLinkOriginal($, notasNodos);
     articulos.push({
@@ -188,6 +251,18 @@ export function parsearHtmlImpo(html: string): LeyParseada {
       linkOriginal: linkOriginal?.href ?? null,
       tipoLinkOriginal: linkOriginal?.tipo ?? null,
     });
+
+    if (anexoTexto) {
+      if (linkOriginal?.tipo === "codigo") {
+        // El código consolidado se puentea como norma propia aparte (ver
+        // puentearCodigosPendientes / tipo_norma='codigo' en normalizar.ts):
+        // incluir acá el anexo duplicaría su contenido en dos normas.
+      } else {
+        for (const derivado of resolverArticulosDeAnexo(anexoTexto)) {
+          articulos.push({ ...derivado, ordinal: articulos.length + 1 });
+        }
+      }
+    }
   });
 
   const firmantes = limpiarTexto($("br.limpiar").next("pre").text()) || null;
@@ -209,10 +284,17 @@ export function parsearHtmlImpo(html: string): LeyParseada {
  * "original" de IMPO (misma estructura plana que la ficha "actualizada":
  * <a name="N"></a><h4>...</h4><pre>texto</pre>...). Busca el ancla `a[name=ancla]`,
  * avanza al <h4> siguiente y junta los <pre> hermanos hasta el próximo
- * <h4> o <br class="limpiar">. Devuelve null si no encuentra el ancla o
- * el artículo queda sin texto.
+ * <h4> o <br class="limpiar">.
+ * Devuelve null si no encuentra el ancla o el artículo queda sin texto Y sin
+ * anexo. `anexoTexto` viene no-null cuando el <pre> siguiente resultó ser un
+ * anexo pegado sin su propio <h4> (ver recolectarCuerpoArticulo) — el
+ * llamador (rellenarTextosOriginales en normalizar.ts) es responsable de no
+ * perderlo, con la misma cascada que en parsearHtmlImpo (resolverArticulosDeAnexo).
  */
-export function extraerArticuloOriginal(html: string, ancla: string): string | null {
+export function extraerArticuloOriginal(
+  html: string,
+  ancla: string
+): { texto: string; anexoTexto: string | null } | null {
   const $ = cheerio.load(html);
   const nombre = $(`a[name="${ancla}"]`).first();
   if (nombre.length === 0) return null;
@@ -221,8 +303,9 @@ export function extraerArticuloOriginal(html: string, ancla: string): string | n
   while (h4.length && !h4.is("h4")) h4 = h4.next();
   if (h4.length === 0) return null;
 
-  const { texto } = recolectarCuerpoArticulo($, h4.get(0)!);
-  return texto || null;
+  const { texto, anexoTexto } = recolectarCuerpoArticulo($, h4.get(0)!);
+  if (!texto && !anexoTexto) return null;
+  return { texto, anexoTexto };
 }
 
 /**

@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, fechaPayload, esArticuloCodigoSinInlinear, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, resolverArticulosDeAnexo, fechaPayload, esArticuloCodigoSinInlinear, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -149,9 +149,19 @@ async function rellenarTextosOriginales(
     }
 
     const html = await buscarHtmlOriginal(partes.path, cacheHtml);
-    const textoOriginal = html ? extraerArticuloOriginal(html, partes.ancla) : null;
-    if (textoOriginal) {
-      resultado.push({ ...art, texto: textoOriginal, origenTexto: "original" });
+    const original = html ? extraerArticuloOriginal(html, partes.ancla) : null;
+    if (original) {
+      resultado.push({ ...art, texto: original.texto, origenTexto: "original" });
+      // Mismo caso del anexo tragado que en parsearHtmlImpo (ver ley 15684),
+      // pero llegado por el camino "original": el <pre> del anexo, sin su
+      // propio <h4>, quedó pegado al artículo puntual referenciado por el
+      // link. No hay caso "codigo" acá: esos artículos ya se filtraron
+      // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
+      if (original.anexoTexto) {
+        for (const derivado of resolverArticulosDeAnexo(original.anexoTexto)) {
+          resultado.push({ ...derivado, origenTexto: "original" });
+        }
+      }
     } else {
       resultado.push({ ...art, origenTexto: "actualizado" });
     }
