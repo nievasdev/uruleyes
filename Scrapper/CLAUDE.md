@@ -75,7 +75,11 @@ cargarse, y el CI corre sin Postgres — un import de más rompe el suite unit C
 rompió una vez: `normalizar.test.ts` importaba `normalizar.ts`, que importaba `db.ts`).
 Localmente no se nota porque `Scrapper/.env` sí tiene `DATABASE_URL` seteada. Además hay dos hooks
 versionados en `.githooks/`: `pre-commit` corre `./test-all.sh` (rápido) antes de cada commit, y
-`pre-push` corre `./test-all.sh --int` (suma integración, ~13s) antes de cada push. Ambos se
+`pre-push` corre `./test-all.sh --int` (suma integración, ~13s) más `npm ci --dry-run` (lockfile
+en sync) y un `docker build` de la imagen del API (confirma que el Dockerfile compila, ~18s en
+total) antes de cada push — el chequeo de Docker se saltea solo si el daemon no está disponible.
+La imagen `uruleyes-prepush:latest` queda en disco a propósito: sostiene la cache de capas, y
+borrarla hace que el próximo push pague un rebuild completo (2m15s medidos, contra 0,2s). Ambos se
 activan en un clon nuevo con `git config core.hooksPath .githooks` y se saltean puntualmente con
 `--no-verify` (`git commit --no-verify` / `git push --no-verify`).
 
