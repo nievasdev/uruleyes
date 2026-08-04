@@ -18,7 +18,7 @@ export interface ArticuloParseado {
   texto: string;
   notas: string | null;
   linkOriginal: string | null; // href de la nota "TEXTO ORIGINAL", ej. "/bases/leyes-originales/8569-1929/1"
-  tipoLinkOriginal: "original" | "reglamento" | null; // qué clase de documento es linkOriginal (ver extraerLinkOriginal)
+  tipoLinkOriginal: "original" | "reglamento" | "codigo" | null; // qué clase de documento es linkOriginal (ver extraerLinkOriginal)
 }
 
 export interface LeyParseada {
@@ -47,6 +47,16 @@ function limpiarTexto(s: string): string {
  * a `h4` hasta el próximo <h4> o <br class="limpiar"> (estructura plana de
  * IMPO, usada tanto en la ficha "actualizada" como en el documento
  * "original"). Separa el texto normal de las notas (pre.italica).
+ *
+ * PENDIENTE (bug del anexo tragado): cuando IMPO pega un anexo como <pre>
+ * plano SIN su propio <h4>, ese anexo queda dentro del artículo que lo
+ * antecede (caso real: ley 15684, artículo 5 = "Comuníquese, etc." + 745 KB
+ * con el Código Civil entero). Afecta a 595 artículos >20k chars. El fix NO
+ * puede limitarse a descartar el <pre>: de las 438 normas afectadas, solo 5
+ * tienen el contenido disponible por otra vía (link a un código); en las
+ * otras 433 el anexo es su ÚNICO contenido (baremos de invalidez,
+ * reglamentos técnicos, convenios de consejos de salarios) y descartarlo
+ * sería perder derecho vigente del corpus. Decisión de diseño pendiente.
  */
 function recolectarCuerpoArticulo(
   $: cheerio.CheerioAPI,
@@ -84,12 +94,15 @@ function recolectarCuerpoArticulo(
  * confunden con este. Se distingue el tipo de link porque se tratan
  * distinto en normalizar.ts: "original" resuelve UN artículo puntual por
  * ancla (/N final); "reglamento" no lleva ancla de artículo — hay que
- * parsear el anexo entero (ver parsearAnexoReglamento).
+ * parsear el anexo entero (ver parsearAnexoReglamento); "codigo" tampoco
+ * lleva ancla, pero en vez de inlinearse en la ley aprobatoria se puentea
+ * como norma propia (tipo_norma='codigo', ver puentearCodigosPendientes en
+ * normalizar.ts) — la ley aprobatoria queda intacta.
  */
 function extraerLinkOriginal(
   $: cheerio.CheerioAPI,
   notasNodos: cheerio.Cheerio<AnyNode>[]
-): { href: string; tipo: "original" | "reglamento" } | null {
+): { href: string; tipo: "original" | "reglamento" | "codigo" } | null {
   for (const nodo of notasNodos) {
     const anclas = nodo.find("a.linkFicha").toArray();
     const hrefs = anclas.map(a => $(a).attr("href"));
@@ -103,7 +116,18 @@ function extraerLinkOriginal(
     // apuntan a /bases/leyes/… y se colarían.
     const reglamento = anclas.find(a => /^Texto\b/.test($(a).text().trim()));
     const href = reglamento ? $(reglamento).attr("href") : undefined;
-    if (href) return { href, tipo: "reglamento" };
+    if (href) {
+      // Dentro de la familia "Texto"/"Texto del Código", los códigos
+      // consolidados (codigo-civil, codigo-comercio, codigo-proceso-penal-2017,
+      // …) se distinguen por su base — a diferencia de "reglamento" (arriba),
+      // acá SÍ conviene filtrar por path porque el tratamiento aguas abajo es
+      // distinto (norma propia, no inlineado). El regex incluye dígitos:
+      // existe /bases/codigo-proceso-penal-2017/19293-2014.
+      if (/\/bases\/[a-z0-9-]*codigo[a-z0-9-]*\//.test(href)) {
+        return { href, tipo: "codigo" };
+      }
+      return { href, tipo: "reglamento" };
+    }
   }
   return null;
 }
@@ -295,6 +319,17 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
   }
 
   return { articulos };
+}
+
+/**
+ * Un artículo "(*)" con tipoLinkOriginal "codigo" nunca se inlinea en la ley
+ * aprobatoria: el código consolidado vive como norma propia
+ * (tipo_norma='codigo', ver puentearCodigosPendientes en normalizar.ts).
+ * Función pura (sin DB) para que la regla se pueda testear directamente y
+ * quede como única fuente de verdad, usada por rellenarTextosOriginales.
+ */
+export function esArticuloCodigoSinInlinear(art: Pick<ArticuloParseado, "tipoLinkOriginal">): boolean {
+  return art.tipoLinkOriginal === "codigo";
 }
 
 /** Convierte la Fecha del payload del Parlamento (ISO o DD-MM-YYYY HH:MM) a ISO. */

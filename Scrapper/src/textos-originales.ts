@@ -58,6 +58,15 @@ async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> 
         SELECT 1 FROM leyes_articulos a
         WHERE a.fuente_id = t.fuente_id AND a.texto ~ '^\\s*\\(\\*\\)\\s*$'
       )
+      UNION
+      -- Códigos consolidados (Civil, Comercio, Penal, Rural, Tributario, …):
+      -- la ficha de la ley aprobatoria trae el articulado de la ley marco
+      -- CON texto real (no "(*)"), más una nota aparte con el ancla "Texto
+      -- del Código" hacia el texto consolidado. Sin esta rama esas 5 normas
+      -- quedaban afuera porque ningún artículo suyo matcheaba "(*)".
+      SELECT t.fuente_id, t.html
+      FROM raw_impo_textos_leyes t
+      WHERE t.html ~ 'href="[^"]+"[^>]*>[[:space:]]*Texto del C'
     ),
     paths AS (
       -- "*-originales": documento original, con ancla /N de artículo.
@@ -72,7 +81,12 @@ async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> 
       -- "Derogada/o por", que apuntan a /bases/leyes/…
       -- El [^"#] recorta el #ancla: si no, el mismo documento se baja dos veces
       -- bajo claves distintas (ej. decretos-reglamento/929-1988 y …#28).
-      SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>\s*Texto', 'g'))[1] AS path
+      -- Se usa [[:space:]] (clase POSIX) en vez de la forma con barra: dentro
+      -- de un template literal de JS esa barra no es un escape válido y
+      -- colapsa a una 's' suelta, con lo que el regex que llegaba a Postgres
+      -- era '>s*Texto' — funcionaba sólo porque IMPO emite '>Texto' pegado.
+      -- (La línea de arriba sí la duplica correctamente para el mismo fin.)
+      SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*Texto', 'g'))[1] AS path
       FROM normas_afectadas
     )
     SELECT p.path

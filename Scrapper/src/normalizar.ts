@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, fechaPayload, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, fechaPayload, esArticuloCodigoSinInlinear, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -39,7 +39,7 @@ interface FilaPendiente {
     Titulo?: string;
     Fecha?: string;
     Numero_de_Ley?: string;
-    _fuente?: "impo-decreto" | "impo-constitucion";
+    _fuente?: "impo-decreto" | "impo-constitucion" | "impo-codigo";
     anio_decreto?: number;
   };
   html: string | null;
@@ -105,6 +105,14 @@ async function rellenarTextosOriginales(
 
   for (const art of articulos) {
     if (!RE_SOLO_ASTERISCO.test(art.texto) || !art.linkOriginal) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    // Los códigos consolidados se puentean como NORMA PROPIA (ver
+    // puentearCodigosPendientes / tipo_norma='codigo'), no se inlinean en
+    // la ley aprobatoria: el artículo "(*)" queda tal cual.
+    if (esArticuloCodigoSinInlinear(art)) {
       resultado.push({ ...art, origenTexto: "actualizado" });
       continue;
     }
@@ -248,6 +256,99 @@ async function puentearConstitucionPendiente(dryRun: boolean): Promise<number> {
   return pendientes.rows.length;
 }
 
+/**
+ * Puentea los códigos consolidados ya bajados por --textos-originales
+ * (raw_impo_textos_originales, estado='completado', path de una base
+ * "*codigo*") a raw_parlamento_leyes_promulgadas + raw_impo_textos_leyes,
+ * mismo mecanismo que puentearConstitucionPendiente: son documentos con la
+ * misma estructura plana de ficha de IMPO, así que parsearHtmlImpo los
+ * procesa sin cambios. Decisión de arquitectura: cada código es una NORMA
+ * PROPIA (tipo_norma='codigo', ver normalizar()) — no se inlinea en la ley
+ * aprobatoria (ver rellenarTextosOriginales, rama "codigo").
+ *
+ * fuente_id: "impo-codigo-<slug>", donde <slug> es el primer segmento de
+ * path después de /bases/ (ej. "/bases/codigo-civil/16603-1994" -> slug
+ * "codigo-civil" -> fuente_id "impo-codigo-codigo-civil"). Determinístico
+ * y estable entre corridas.
+ *
+ * año_consultado se extrae del propio path (el año que sigue al número,
+ * ej. "16603-1994" -> 1994) — no es una ley del Parlamento así que no hay
+ * otra fuente para ese dato.
+ *
+ * El título sale del paréntesis que IMPO pone después del ancla "Texto del
+ * Código" en la nota de la ley aprobatoria (ej. "Texto del Código</a>
+ * (Código General del Proceso)."), buscado en el html de
+ * raw_impo_textos_leyes que referencia este path. Si ninguna ley referencia
+ * el path con ese patrón (caso del Código de Comercio, verificado
+ * empíricamente), se cae a un fallback derivado del slug.
+ */
+async function puentearCodigosPendientes(dryRun: boolean): Promise<number> {
+  const pendientes = await pool.query<{ path: string; url: string; html: string; slug: string; fuente_id: string; anio: number | null }>(
+    `
+    WITH codigos AS (
+      SELECT o.path, o.url, o.html,
+        regexp_replace(o.path, '^/bases/([a-z0-9-]+)/.*$', '\\1') AS slug,
+        NULLIF(regexp_replace(o.path, '^.*-(\\d{4})$', '\\1'), o.path)::int AS anio
+      FROM raw_impo_textos_originales o
+      WHERE o.estado = 'completado' AND o.html IS NOT NULL
+        AND o.path ~ '/bases/[a-z0-9-]*codigo[a-z0-9-]*/'
+    )
+    SELECT c.path, c.url, c.html, c.slug, c.anio, ('impo-codigo-' || c.slug) AS fuente_id
+    FROM codigos c
+    LEFT JOIN raw_parlamento_leyes_promulgadas p ON p.fuente_id = ('impo-codigo-' || c.slug)
+    WHERE p.fuente_id IS NULL
+    `
+  );
+
+  if (dryRun || pendientes.rows.length === 0) return pendientes.rows.length;
+
+  for (const c of pendientes.rows) {
+    // Busca, entre las leyes cuyo html menciona este path, la nota con el
+    // paréntesis "Texto del Código</a> (Nombre)." — no se recorta ni
+    // normaliza el nombre (ej. "Código Rural actualizado" queda tal cual).
+    let titulo: string | null = null;
+    const refs = await pool.query<{ html: string }>(
+      `SELECT html FROM raw_impo_textos_leyes WHERE html LIKE '%' || $1 || '%Texto del C%'`,
+      [c.path]
+    );
+    const reHref = new RegExp(
+      `href="${c.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>\\s*Texto del C[^<]*<\\/a>\\s*\\(([^)]+)\\)`
+    );
+    for (const r of refs.rows) {
+      const m = reHref.exec(r.html);
+      if (m) { titulo = m[1].trim(); break; }
+    }
+    if (!titulo) {
+      // Fallback: sin nota con paréntesis (caso del Código de Comercio),
+      // se deriva del slug capitalizando ("codigo-comercio" -> "Código de
+      // Comercio"). No generaliza a slugs con más de dos palabras, pero
+      // hoy es el único caso real.
+      const partes = c.slug.split("-");
+      const resto = partes.slice(1).map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(" de ");
+      titulo = `Código de ${resto}`;
+    }
+
+    await pool.query(
+      `
+      INSERT INTO raw_parlamento_leyes_promulgadas (fuente_id, año_consultado, payload)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (fuente_id) DO NOTHING
+      `,
+      [c.fuente_id, c.anio ?? 0, JSON.stringify({ Titulo: titulo, _fuente: "impo-codigo" })]
+    );
+    await pool.query(
+      `
+      INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html, error_msg)
+      VALUES ($1, $2, 'completado', $3, NULL)
+      ON CONFLICT (fuente_id) DO NOTHING
+      `,
+      [c.fuente_id, c.url, c.html]
+    );
+  }
+
+  return pendientes.rows.length;
+}
+
 export async function normalizar(opts: NormalizarOpts): Promise<void> {
   const { dryRun, limite, full, soloVacios } = opts;
 
@@ -258,6 +359,10 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   const constPuenteada = await puentearConstitucionPendiente(dryRun);
   if (constPuenteada > 0) {
     console.log(`  Constitución puenteada al pipeline: ${constPuenteada}${dryRun ? " (dry-run, no se escribió)" : ""}`);
+  }
+  const codigosPuenteados = await puentearCodigosPendientes(dryRun);
+  if (codigosPuenteados > 0) {
+    console.log(`  Códigos puenteados al pipeline: ${codigosPuenteados}${dryRun ? " (dry-run, no se escribió)" : ""}`);
   }
 
   console.log("━".repeat(64));
@@ -312,12 +417,13 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
     const numeroLey = parseInt(String(fila.payload.Numero_de_Ley), 10);
     const esDecreto = fila.payload._fuente === "impo-decreto";
     const esConstitucion = fila.payload._fuente === "impo-constitucion";
-    // numero_ley queda NULL para la Constitución (no es un identificador
-    // "ley N"): el payload puenteado no trae Numero_de_Ley, así que
-    // Number.isFinite(numeroLey) ya da false más abajo — se deja explícito
-    // acá para que el pre-parser de "ley N" y los listados nunca la
-    // devuelvan como "ley 0".
-    const tipoNorma = esConstitucion ? "constitucion" : esDecreto ? "decreto" : "ley";
+    const esCodigo = fila.payload._fuente === "impo-codigo";
+    // numero_ley queda NULL para la Constitución y para los códigos (no son
+    // un identificador "ley N"): el payload puenteado no trae
+    // Numero_de_Ley, así que Number.isFinite(numeroLey) ya da false más
+    // abajo — se deja explícito acá para que el pre-parser de "ley N" y los
+    // listados nunca los devuelvan como "ley 0".
+    const tipoNorma = esConstitucion ? "constitucion" : esCodigo ? "codigo" : esDecreto ? "decreto" : "ley";
     const anioNorma = esDecreto ? fila.payload.anio_decreto ?? null : null;
 
     let parsed: LeyParseada | null = null;

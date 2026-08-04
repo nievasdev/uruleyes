@@ -5,7 +5,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear } from "../normalizar-core";
 
 const HTML_LEY = `
 <html><body>
@@ -148,7 +148,11 @@ describe("parsearHtmlImpo", () => {
 
   // Los códigos usan su propia base y rotulan "Texto del Código" (verificado
   // contra la ficha de la ley 17823, Código de la Niñez y la Adolescencia).
-  it("acepta un anexo de código rotulado 'Texto del Código'", () => {
+  // A diferencia de los reglamentos (decretos-reglamento), un código se
+  // reconoce por su base (contiene "codigo") y se marca tipo "codigo": se
+  // puentea como norma propia en vez de inlinearse (ver
+  // puentearCodigosPendientes / esArticuloCodigoSinInlinear).
+  it("acepta un anexo de código rotulado 'Texto del Código' y lo marca tipo 'codigo'", () => {
     const html = `
     <html><body>
       <h2>Codigo de la Niñez</h2>
@@ -159,6 +163,39 @@ describe("parsearHtmlImpo", () => {
     </body></html>`;
     const r = parsearHtmlImpo(html);
     expect(r.articulos[0].linkOriginal).toBe("/bases/codigo-ninez-adolescencia/17823-2004");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("codigo");
+  });
+
+  // El regex de detección de "codigo" DEBE incluir dígitos: existe la base
+  // /bases/codigo-proceso-penal-2017/.
+  it("reconoce tipo 'codigo' aunque la base tenga dígitos (codigo-proceso-penal-2017)", () => {
+    const html = `
+    <html><body>
+      <h2>Código del Proceso Penal</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/leyes/19293-2014/1"> Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Ver: <a class="linkFicha" href="/bases/codigo-proceso-penal-2017/19293-2014">Texto del Código</a> (Código del Proceso Penal).</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/codigo-proceso-penal-2017/19293-2014");
+    expect(r.articulos[0].tipoLinkOriginal).toBe("codigo");
+  });
+
+  // REGRESIÓN: un anexo tipo "reglamento" (decretos-reglamento) sigue
+  // marcándose "reglamento" (no "codigo") — se sigue inlineando en
+  // rellenarTextosOriginales, mecanismo ya validado para ~67 decretos.
+  it("REGRESIÓN: un decreto-reglamento sigue marcándose tipo 'reglamento'", () => {
+    const html = `
+    <html><body>
+      <h2>Decreto con reglamento en anexo</h2>
+      <a name="1" id="1"></a>
+      <h4><a href="/bases/decretos/406-1988/1"> Artículo 1</a></h4>
+      <pre>(*)</pre>
+      <pre class="italica">(*)Notas: Ver: <a class="linkFicha" href="/bases/decretos-reglamento/406-1988">Texto</a> (Reglamento de Seguridad e Higiene Ocupacional).</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos[0].linkOriginal).toBe("/bases/decretos-reglamento/406-1988");
     expect(r.articulos[0].tipoLinkOriginal).toBe("reglamento");
   });
 
@@ -288,5 +325,39 @@ describe("parsearAnexoReglamento", () => {
     // TITULO VI no tiene capítulos: sin "C" en el numero.
     const sinCapitulo = r.articulos.find(a => a.numero === "T6-1");
     expect(sinCapitulo).toBeDefined();
+  });
+});
+
+describe("esArticuloCodigoSinInlinear", () => {
+  it("un artículo con link tipo 'codigo' NO se inlinea (queda como estaba)", () => {
+    expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "codigo" })).toBe(true);
+  });
+
+  it("un artículo con link tipo 'reglamento' u 'original' sí puede inlinearse", () => {
+    expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "reglamento" })).toBe(false);
+    expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "original" })).toBe(false);
+    expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: null })).toBe(false);
+  });
+});
+
+describe("recolectarCuerpoArticulo", () => {
+  // Un artículo legítimo puede venir partido en varios <pre>: se concatenan.
+  // Fijado como test para que el fix pendiente del "anexo tragado" (ver el
+  // comentario en recolectarCuerpoArticulo) no rompa este caso al implementarse.
+  it("un artículo con varios <pre> normales sigue concatenándolos", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con artículo de varios párrafos</h2>
+      <a name="1"></a>
+      <h4><a>Artículo 1</a></h4>
+      <pre>Primer párrafo del artículo.</pre>
+      <pre>Segundo párrafo del artículo, que menciona el Artículo 2 de otra ley.</pre>
+      <pre>Tercer párrafo final.</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    expect(r.articulos).toHaveLength(1);
+    expect(r.articulos[0].texto).toContain("Primer párrafo");
+    expect(r.articulos[0].texto).toContain("Segundo párrafo");
+    expect(r.articulos[0].texto).toContain("Tercer párrafo final");
   });
 });
