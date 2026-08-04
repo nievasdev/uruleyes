@@ -258,8 +258,14 @@ export function parsearHtmlImpo(html: string): LeyParseada {
         // puentearCodigosPendientes / tipo_norma='codigo' en normalizar.ts):
         // incluir acá el anexo duplicaría su contenido en dos normas.
       } else {
+        // Sembrado con los números YA presentes en `articulos` (ej. el
+        // "Anexo" de un anexo anterior de la misma norma), para que un
+        // segundo o tercer anexo no colisione en número con los anteriores
+        // (ver desambiguarNumero) — dos anexos no parseables darían ambos
+        // "Anexo", dos anexos parseables podrían compartir "T1-1", etc.
+        const usados = new Set(articulos.map(a => a.numero));
         for (const derivado of resolverArticulosDeAnexo(anexoTexto)) {
-          articulos.push({ ...derivado, ordinal: articulos.length + 1 });
+          articulos.push({ ...derivado, numero: desambiguarNumero(derivado.numero, usados), ordinal: articulos.length + 1 });
         }
       }
     }
@@ -319,8 +325,7 @@ export function extraerArticuloOriginal(
  * (y a veces cada CAPITULO no reinicia, solo el TITULO lo hace — verificado
  * en el reglamento de seguridad e higiene, decreto 406/988).
  *
- * Convención de `numero` para no colisionar con la clave PK (fuente_id,
- * numero) de leyes_articulos: "T<tituloOrdinal>C<capituloOrdinal>-<n local>"
+ * Convención de `numero`: "T<tituloOrdinal>C<capituloOrdinal>-<n local>"
  * cuando el artículo cae dentro de un CAPITULO (ej. "T2C3-5" = Título II,
  * Capítulo III, artículo 5), o "T<tituloOrdinal>-<n local>" cuando el
  * TITULO no tiene capítulos (ej. "T6-2"). `tituloOrdinal`/`capituloOrdinal`
@@ -328,7 +333,51 @@ export function extraerArticuloOriginal(
  * no el numeral romano del propio encabezado — más simple y igual de
  * estable. `ordinal` es secuencial global (orden de aparición), para que
  * el orden de lectura del documento se preserve pese al numero compuesto.
+ * La PK real de leyes_articulos es `id SERIAL PRIMARY KEY` +
+ * `UNIQUE (fuente_id, ordinal)` — no hay colisión de clave posible acá. La
+ * razón real para desambiguar (ver `desambiguarNumero`) es la ambigüedad de
+ * CITACIÓN: `a.numero = $2` devolvería 2 filas si dos artículos comparten
+ * número dentro de la misma norma.
  */
+const SUFIJOS_REPETICION = ["bis", "ter", "quater", "quinquies", "sexies", "septies", "octies"];
+
+/**
+ * Desambigua un `numero` de artículo que puede repetirse dentro del mismo
+ * arreglo acumulado (dos artículos con el mismo número serían ambiguos de
+ * citar, ver nota de `parsearAnexoReglamento`): si `numero` está libre en
+ * `usados` se devuelve tal cual; si no, se prueba `${numero} bis`,
+ * `${numero} ter`, … recorriendo `SUFIJOS_REPETICION` y, agotados los
+ * sufijos conocidos, `${numero} x2`, `x3`, … hasta encontrar el primer
+ * candidato que NO esté en `usados`. El candidato elegido se agrega a
+ * `usados` (muta el Set) para que el llamador pueda ir sembrándolo/
+ * reusándolo a lo largo de una norma completa — a diferencia de un simple
+ * contador de repeticiones, esto garantiza que el resultado esté
+ * efectivamente libre aunque el sufijo ya exista en `usados` (ej. un
+ * tercer anexo no colisiona con un "bis" ya usado por un anexo anterior).
+ */
+export function desambiguarNumero(numero: string, usados: Set<string>): string {
+  if (!usados.has(numero)) {
+    usados.add(numero);
+    return numero;
+  }
+  for (let i = 0; i < SUFIJOS_REPETICION.length; i++) {
+    const candidato = `${numero} ${SUFIJOS_REPETICION[i]}`;
+    if (!usados.has(candidato)) {
+      usados.add(candidato);
+      return candidato;
+    }
+  }
+  let n = SUFIJOS_REPETICION.length + 1;
+  for (;;) {
+    const candidato = `${numero} x${n}`;
+    if (!usados.has(candidato)) {
+      usados.add(candidato);
+      return candidato;
+    }
+    n++;
+  }
+}
+
 export function parsearAnexoReglamento(html: string): { articulos: ArticuloParseado[] } {
   const $ = cheerio.load(html);
 
@@ -358,10 +407,9 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
   // Desambigua números de artículo repetidos DENTRO del mismo Título/Capítulo
   // (no un reinicio de sección, sino un quirk del propio texto original —
   // ej. el decreto 406/988 repite "Artículo 17" dos veces seguidas dentro
-  // del mismo capítulo): sin esto colisionaría con la PK (fuente_id, numero)
-  // de leyes_articulos igual que un reinicio de Título sin este esquema.
-  const sufijosRepeticion = ["bis", "ter", "quater", "quinquies", "sexies", "septies", "octies"];
-  const vecesVisto = new Map<string, number>();
+  // del mismo capítulo): sin esto sería ambiguo citarlo por número (ver
+  // desambiguarNumero).
+  const usados = new Set<string>();
 
   for (let i = 0; i < marcadores.length; i++) {
     const marcador = marcadores[i];
@@ -381,15 +429,10 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
     if (!cuerpo) continue;
 
     const localNum = texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
-    let numero = capituloOrdinal > 0
+    const numeroBase = capituloOrdinal > 0
       ? `T${tituloOrdinal}C${capituloOrdinal}-${localNum}`
       : `T${tituloOrdinal}-${localNum}`;
-
-    const repeticion = vecesVisto.get(numero) ?? 0;
-    vecesVisto.set(numero, repeticion + 1);
-    if (repeticion > 0) {
-      numero = `${numero} ${sufijosRepeticion[repeticion - 1] ?? `x${repeticion + 1}`}`;
-    }
+    const numero = desambiguarNumero(numeroBase, usados);
 
     articulos.push({
       ordinal: articulos.length + 1,

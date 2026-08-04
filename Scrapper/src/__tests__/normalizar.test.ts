@@ -2,10 +2,11 @@
  * Tests del parser de HTML de IMPO (normalizar.ts). Usa fragmentos de HTML
  * con la estructura conocida de IMPO; es puro (no toca la DB).
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, type ArticuloParseado } from "../normalizar-core";
+import { quitarFragmento, rellenarTextosOriginales } from "../normalizar";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -460,6 +461,181 @@ describe("parsearHtmlImpo — anexo pegado sin <h4> (bug del anexo tragado)", ()
     expect(r.articulos).toHaveLength(1);
     expect(r.articulos[0].numero).toBe("1");
     expect(r.articulos[0].tipoLinkOriginal).toBe("codigo");
+  });
+});
+
+describe("quitarFragmento", () => {
+  it("recorta el #ancla de un href", () => {
+    expect(quitarFragmento("/bases/decretos-reglamento/929-1988#28")).toBe("/bases/decretos-reglamento/929-1988");
+  });
+
+  it("deja igual un href sin fragmento", () => {
+    expect(quitarFragmento("/bases/decretos-reglamento/929-1988")).toBe("/bases/decretos-reglamento/929-1988");
+  });
+
+  it("recorta un '#' al final sin nada después", () => {
+    expect(quitarFragmento("/bases/decretos-reglamento/929-1988#")).toBe("/bases/decretos-reglamento/929-1988");
+  });
+});
+
+describe("rellenarTextosOriginales", () => {
+  function art(overrides: Partial<ArticuloParseado>): ArticuloParseado {
+    return {
+      ordinal: 1, numero: "1", texto: "(*)", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null,
+      ...overrides,
+    };
+  }
+
+  it("pide el path SIN fragmento para un artículo 'reglamento' con href #ancla, y lo rellena", async () => {
+    const buscarHtmlEspia = vi.fn(async (path: string) => {
+      expect(path).not.toContain("#");
+      expect(path).toBe("/bases/decretos-reglamento/929-1988");
+      return `<html><body>
+        <a name="1"></a><h4><a>Artículo 1</a></h4><pre>Texto del reglamento rellenado.</pre>
+      </body></html>`;
+    });
+
+    const articulos = [
+      art({ texto: "(*)", tipoLinkOriginal: "reglamento", linkOriginal: "/bases/decretos-reglamento/929-1988#28" }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    expect(buscarHtmlEspia).toHaveBeenCalledTimes(1);
+    expect(resultado).toHaveLength(1);
+    expect(resultado[0].origenTexto).toBe("original");
+    expect(resultado[0].texto).toBe("Texto del reglamento rellenado.");
+  });
+
+  it("caso 'original': sigue pidiendo el path correcto y ancla '1' (no-regresión)", async () => {
+    const buscarHtmlEspia = vi.fn(async (path: string) => {
+      expect(path).toBe("/bases/leyes-originales/8569-1929");
+      return `<html><body>
+        <a name="1"></a><h4><a>Artículo 1</a></h4><pre>Texto original del artículo primero.</pre>
+      </body></html>`;
+    });
+
+    const articulos = [
+      art({ texto: "(*)", tipoLinkOriginal: "original", linkOriginal: "/bases/leyes-originales/8569-1929/1" }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    expect(buscarHtmlEspia).toHaveBeenCalledTimes(1);
+    expect(resultado[0].origenTexto).toBe("original");
+    expect(resultado[0].texto).toBe("Texto original del artículo primero.");
+  });
+});
+
+describe("desambiguarNumero", () => {
+  it("un número libre se devuelve tal cual y queda registrado en el Set", () => {
+    const usados = new Set<string>();
+    expect(desambiguarNumero("Anexo", usados)).toBe("Anexo");
+    expect(usados.has("Anexo")).toBe(true);
+  });
+
+  it("la segunda y tercera vez agrega sufijos bis/ter", () => {
+    const usados = new Set<string>();
+    expect(desambiguarNumero("Anexo", usados)).toBe("Anexo");
+    expect(desambiguarNumero("Anexo", usados)).toBe("Anexo bis");
+    expect(desambiguarNumero("Anexo", usados)).toBe("Anexo ter");
+  });
+
+  it("caso que hoy falla: tres llamadas sobre el MISMO Set dan tres números distintos", () => {
+    const usados = new Set<string>();
+    const resultados = [
+      desambiguarNumero("Anexo", usados),
+      desambiguarNumero("Anexo", usados),
+      desambiguarNumero("Anexo", usados),
+    ];
+    expect(resultados).toEqual(["Anexo", "Anexo bis", "Anexo ter"]);
+  });
+
+  it("colisión con un sufijado preexistente: salta al primer sufijo realmente libre", () => {
+    const usados = new Set<string>(["T0-727", "T0-727 bis"]);
+    expect(desambiguarNumero("T0-727", usados)).toBe("T0-727 ter");
+    // Nunca un engendro tipo "bis bis".
+    expect(usados.has("T0-727 bis bis")).toBe(false);
+  });
+
+  it("agotados los sufijos conocidos, cae al esquema x<N> y sigue devolviendo números libres", () => {
+    const usados = new Set<string>();
+    // bis, ter, quater, quinquies, sexies, septies, octies = 7 sufijos.
+    for (let i = 0; i < 8; i++) desambiguarNumero("Anexo", usados);
+    const siguiente = desambiguarNumero("Anexo", usados);
+    expect(siguiente).toBe("Anexo x8");
+    expect(usados.has(siguiente)).toBe(true);
+  });
+});
+
+describe("parsearHtmlImpo — dos anexos en la misma norma no colisionan en número", () => {
+  it("dos artículos con anexo NO parseable cada uno → 'Anexo' y 'Anexo bis'", () => {
+    const menciones = "conforme al Artículo 1 y también el Artículo 2, el Artículo 3, el Artículo 4 y el Artículo 5 de la norma citada. ";
+    const textoNoParseable = menciones.repeat(3) + "TABLA_A";
+    const textoNoParseable2 = menciones.repeat(3) + "TABLA_B";
+    const html = `
+    <html><body>
+      <h2>Ley con dos anexos no parseables</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, etc.</pre>
+      <pre>${textoNoParseable}</pre>
+
+      <a name="6"></a>
+      <h4><a>Artículo 6</a></h4>
+      <pre>Otra disposición.</pre>
+      <pre>${textoNoParseable2}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(numeros).toEqual(["5", "Anexo", "6", "Anexo bis"]);
+  });
+
+  it("dos anexos parseables: ningún numero se repite en toda la norma", () => {
+    const html = `
+    <html><body>
+      <h2>Ley con dos anexos parseables</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, etc.</pre>
+      <pre>${preConNArticulos(10)}</pre>
+
+      <a name="6"></a>
+      <h4><a>Artículo 6</a></h4>
+      <pre>Otra disposición.</pre>
+      <pre>${preConNArticulos(10)}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(new Set(numeros).size).toBe(numeros.length);
+  });
+
+  it("tres artículos con anexo NO parseable cada uno → 'Anexo', 'Anexo bis', 'Anexo ter', sin repetidos (caso que hoy falla con 3+ anexos)", () => {
+    const menciones = "conforme al Artículo 1 y también el Artículo 2, el Artículo 3, el Artículo 4 y el Artículo 5 de la norma citada. ";
+    const textoNoParseableA = menciones.repeat(3) + "TABLA_A";
+    const textoNoParseableB = menciones.repeat(3) + "TABLA_B";
+    const textoNoParseableC = menciones.repeat(3) + "TABLA_C";
+    const html = `
+    <html><body>
+      <h2>Ley con tres anexos no parseables</h2>
+      <a name="5"></a>
+      <h4><a>Artículo 5</a></h4>
+      <pre>Comuníquese, etc.</pre>
+      <pre>${textoNoParseableA}</pre>
+
+      <a name="6"></a>
+      <h4><a>Artículo 6</a></h4>
+      <pre>Otra disposición.</pre>
+      <pre>${textoNoParseableB}</pre>
+
+      <a name="7"></a>
+      <h4><a>Artículo 7</a></h4>
+      <pre>Otra disposición más.</pre>
+      <pre>${textoNoParseableC}</pre>
+    </body></html>`;
+    const r = parsearHtmlImpo(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(numeros).toEqual(["5", "Anexo", "6", "Anexo bis", "7", "Anexo ter"]);
+    expect(new Set(numeros).size).toBe(numeros.length);
   });
 });
 

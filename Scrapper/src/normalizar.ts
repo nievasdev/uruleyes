@@ -31,7 +31,7 @@
  */
 
 import { pool } from "./db";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, resolverArticulosDeAnexo, fechaPayload, esArticuloCodigoSinInlinear, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, resolverArticulosDeAnexo, fechaPayload, esArticuloCodigoSinInlinear, desambiguarNumero, type LeyParseada, type ArticuloParseado } from "./normalizar-core";
 
 interface FilaPendiente {
   fuente_id: string;
@@ -66,6 +66,17 @@ function separarPathYAncla(href: string): { path: string; ancla: string } | null
 }
 
 /**
+ * Descarta el #fragmento de un href de nota "TEXTO ORIGINAL" (ej.
+ * "/bases/decretos-reglamento/929-1988#28" -> ".../929-1988"). El SQL de
+ * textos-originales.ts guarda el path SIN fragmento (regex `[^"#]+`), así
+ * que buscar con "#28" incluido da 0 filas y la norma queda sin rellenar
+ * EN SILENCIO (caso real: /bases/decretos-reglamento/929-1988#28).
+ */
+export function quitarFragmento(href: string): string {
+  return href.split("#")[0];
+}
+
+/**
  * Busca (y cachea por corrida, una query por path) el HTML de un documento
  * original ya bajado por --textos-originales. Devuelve null si todavía no
  * está 'completado' — self-healing, se rellena en una corrida futura.
@@ -97,9 +108,10 @@ async function buscarHtmlOriginal(path: string, cacheHtml: Map<string, string | 
  * --normalizar lo rellena. `ordinal` se renumera secuencialmente al final
  * para que quede consistente con la posible expansión de artículos.
  */
-async function rellenarTextosOriginales(
+export async function rellenarTextosOriginales(
   articulos: ArticuloParseado[],
-  cacheHtml: Map<string, string | null>
+  cacheHtml: Map<string, string | null>,
+  buscarHtml: (path: string, cache: Map<string, string | null>) => Promise<string | null> = buscarHtmlOriginal
 ): Promise<Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }>> {
   const resultado: Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }> = [];
 
@@ -118,7 +130,7 @@ async function rellenarTextosOriginales(
     }
 
     if (art.tipoLinkOriginal === "reglamento") {
-      const html = await buscarHtmlOriginal(art.linkOriginal, cacheHtml);
+      const html = await buscarHtml(quitarFragmento(art.linkOriginal), cacheHtml);
       // Los anexos vienen en DOS formatos distintos:
       //   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
       //     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
@@ -142,13 +154,13 @@ async function rellenarTextosOriginales(
       continue;
     }
 
-    const partes = separarPathYAncla(art.linkOriginal);
+    const partes = separarPathYAncla(quitarFragmento(art.linkOriginal));
     if (!partes) {
       resultado.push({ ...art, origenTexto: "actualizado" });
       continue;
     }
 
-    const html = await buscarHtmlOriginal(partes.path, cacheHtml);
+    const html = await buscarHtml(partes.path, cacheHtml);
     const original = html ? extraerArticuloOriginal(html, partes.ancla) : null;
     if (original) {
       resultado.push({ ...art, texto: original.texto, origenTexto: "original" });
@@ -158,8 +170,12 @@ async function rellenarTextosOriginales(
       // link. No hay caso "codigo" acá: esos artículos ya se filtraron
       // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
       if (original.anexoTexto) {
+        // Mismo criterio que en parsearHtmlImpo: sembrar con los números ya
+        // presentes en `resultado` para que un segundo o tercer anexo de la
+        // misma norma no colisione con los anteriores (ver desambiguarNumero).
+        const usados = new Set(resultado.map(a => a.numero));
         for (const derivado of resolverArticulosDeAnexo(original.anexoTexto)) {
-          resultado.push({ ...derivado, origenTexto: "original" });
+          resultado.push({ ...derivado, numero: desambiguarNumero(derivado.numero, usados), origenTexto: "original" });
         }
       }
     } else {

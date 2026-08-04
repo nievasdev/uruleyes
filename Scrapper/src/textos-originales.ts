@@ -45,20 +45,29 @@ interface DocumentoPendiente {
  * referenciados desde normas con al menos un artículo "(*)", que
  * todavía no están 'completado' en raw_impo_textos_originales.
  */
-async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> {
+export async function buscarPendientes(limite?: number): Promise<DocumentoPendiente[]> {
   const res = await pool.query<{ path: string }>(
     `
     WITH normas_afectadas AS (
       -- EXISTS en vez de JOIN+DISTINCT: agrupar por (fuente_id, html) con
       -- DISTINCT obliga a hashear/comparar el html completo de cada fila
       -- (columna TEXT grande) y es ~35x más lento que este semi-join.
+      -- UNION ALL (no UNION): deduplicar acá por (fuente_id, html) volvería
+      -- a hashear ese TEXT enorme sobre las ~3.603 filas que llegan al dedup
+      -- (medido con EXPLAIN ANALYZE sobre la copia real de prod) — el
+      -- DISTINCT del CTE paths de abajo ya deduplica los paths finales; las
+      -- ~5 normas que matchean ambas ramas de este UNION ALL solo pagan
+      -- correr el regex de la rama "Texto del Código" dos veces, no un
+      -- hasheo masivo. Ahorra ~12% del tiempo total de la query (5,98s ->
+      -- 5,24s; el grueso del costo es el seq scan con regex sobre
+      -- leyes_articulos, no este dedup).
       SELECT t.fuente_id, t.html
       FROM raw_impo_textos_leyes t
       WHERE EXISTS (
         SELECT 1 FROM leyes_articulos a
         WHERE a.fuente_id = t.fuente_id AND a.texto ~ '^\\s*\\(\\*\\)\\s*$'
       )
-      UNION
+      UNION ALL
       -- Códigos consolidados (Civil, Comercio, Penal, Rural, Tributario, …):
       -- la ficha de la ley aprobatoria trae el articulado de la ley marco
       -- CON texto real (no "(*)"), más una nota aparte con el ancla "Texto
