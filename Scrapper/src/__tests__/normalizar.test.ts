@@ -5,8 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, type ArticuloParseado } from "../normalizar-core";
-import { quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato } from "../normalizar";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {

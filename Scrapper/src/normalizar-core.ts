@@ -479,3 +479,128 @@ export function fechaPayload(fecha: string | undefined): string | null {
   if (latam) return `${latam[3]}-${latam[2]}-${latam[1]}`;
   return null;
 }
+
+const RE_SOLO_ASTERISCO = /^\s*\(\*\)\s*$/;
+
+/**
+ * Separa un href de nota TEXTO ORIGINAL (ej. "/bases/leyes-originales/8569-1929/1")
+ * en el path del documento ("/bases/leyes-originales/8569-1929") y el ancla del
+ * artículo dentro de ese documento ("1").
+ */
+function separarPathYAncla(href: string): { path: string; ancla: string } | null {
+  const i = href.lastIndexOf("/");
+  if (i <= 0) return null;
+  return { path: href.slice(0, i), ancla: href.slice(i + 1) };
+}
+
+/**
+ * Descarta el #fragmento de un href de nota "TEXTO ORIGINAL" (ej.
+ * "/bases/decretos-reglamento/929-1988#28" -> ".../929-1988"). El SQL de
+ * textos-originales.ts guarda el path SIN fragmento (regex `[^"#]+`), así
+ * que buscar con "#28" incluido da 0 filas y la norma queda sin rellenar
+ * EN SILENCIO (caso real: /bases/decretos-reglamento/929-1988#28).
+ */
+export function quitarFragmento(href: string): string {
+  return href.split("#")[0];
+}
+
+/**
+ * Parsea el HTML de un anexo-reglamento probando los DOS formatos en los que
+ * IMPO lo puede publicar:
+ *   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
+ *     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
+ *     parsearHtmlImpo ya lo resuelve.
+ *   - Texto plano con jerarquía TITULO/CAPITULO y artículos que reinician
+ *     su numeración (decretos-reglamento, ej. 406/988): parsearAnexoReglamento.
+ * Se prueba primero el formato ficha porque es el más estructurado y su
+ * parser es el más probado; si no encuentra artículos, se cae al plano.
+ */
+export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[] {
+  const ficha = parsearHtmlImpo(html);
+  if (ficha.articulos.length > 0) return ficha.articulos;
+  return parsearAnexoReglamento(html).articulos;
+}
+
+/**
+ * Para los artículos "(*)" con linkOriginal, busca el HTML del documento
+ * original y reemplaza el texto. Tres casos, distinguidos por
+ * `tipoLinkOriginal` (ver extraerLinkOriginal en normalizar-core.ts):
+ *   - "original": el link apunta a un artículo puntual dentro de un
+ *     documento original (ancla /N) — se extrae solo ese artículo
+ *     (extraerArticuloOriginal), 1:1 con el artículo "(*)" de origen.
+ *   - "reglamento": el link apunta a un anexo-reglamento completo (sin
+ *     ancla de artículo) — IMPO publicó el articulado entero aparte, así
+ *     que el ÚNICO artículo "(*)" del decreto se reemplaza por TODOS los
+ *     artículos parseados del anexo (parsearAnexoReglamento).
+ *   - "codigo": el artículo nunca se inlinea acá — el código consolidado
+ *     se puentea como norma propia aparte (ver esArticuloCodigoSinInlinear
+ *     / puentearCodigosPendientes) y el "(*)" queda tal cual.
+ * Self-healing: si el documento todavía no se bajó o la extracción falla,
+ * deja el "(*)" tal cual — la próxima corrida de --textos-originales +
+ * --normalizar lo rellena. `ordinal` se renumera secuencialmente al final
+ * para que quede consistente con la posible expansión de artículos.
+ *
+ * `buscarHtml` es OBLIGATORIO: función pura (sin DB), así que el lookup de
+ * HTML original lo inyecta el llamador. En producción, `normalizar()` (en
+ * normalizar.ts) pasa `buscarHtmlOriginal` (la única función que toca
+ * `pool`); los tests unitarios inyectan un stub sin DB.
+ */
+export async function rellenarTextosOriginales(
+  articulos: ArticuloParseado[],
+  cacheHtml: Map<string, string | null>,
+  buscarHtml: (path: string, cache: Map<string, string | null>) => Promise<string | null>
+): Promise<Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }>> {
+  const resultado: Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }> = [];
+
+  for (const art of articulos) {
+    if (!RE_SOLO_ASTERISCO.test(art.texto) || !art.linkOriginal) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    // Los códigos consolidados se puentean como NORMA PROPIA (ver
+    // puentearCodigosPendientes / tipo_norma='codigo'), no se inlinean en
+    // la ley aprobatoria: el artículo "(*)" queda tal cual.
+    if (esArticuloCodigoSinInlinear(art)) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    if (art.tipoLinkOriginal === "reglamento") {
+      const html = await buscarHtml(quitarFragmento(art.linkOriginal), cacheHtml);
+      const anexo = html ? parsearAnexoEnCualquierFormato(html) : [];
+      if (anexo.length > 0) {
+        for (const a of anexo) resultado.push({ ...a, origenTexto: "original" });
+      } else {
+        resultado.push({ ...art, origenTexto: "actualizado" });
+      }
+      continue;
+    }
+
+    const partes = separarPathYAncla(quitarFragmento(art.linkOriginal));
+    if (!partes) {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+      continue;
+    }
+
+    const html = await buscarHtml(partes.path, cacheHtml);
+    const original = html ? extraerArticuloOriginal(html, partes.ancla) : null;
+    if (original) {
+      resultado.push({ ...art, texto: original.texto, origenTexto: "original" });
+      // Mismo caso del anexo tragado que en parsearHtmlImpo (ver ley 15684),
+      // pero llegado por el camino "original": el <pre> del anexo, sin su
+      // propio <h4>, quedó pegado al artículo puntual referenciado por el
+      // link. No hay caso "codigo" acá: esos artículos ya se filtraron
+      // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
+      if (original.anexoTexto) {
+        for (const derivado of articulosDeAnexoDesambiguados(original.anexoTexto, resultado)) {
+          resultado.push({ ...derivado, origenTexto: "original" });
+        }
+      }
+    } else {
+      resultado.push({ ...art, origenTexto: "actualizado" });
+    }
+  }
+
+  return resultado.map((a, i) => ({ ...a, ordinal: i + 1 }));
+}
