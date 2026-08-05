@@ -415,7 +415,7 @@ app.get("/api/leyes/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) 
       [fuenteId]
     ),
     pool.query(
-      `SELECT ordinal, numero, texto, notas, origen_texto
+      `SELECT ordinal, numero, texto, notas, origen_texto, derogado_por
        FROM leyes_articulos WHERE fuente_id = $1 ORDER BY ordinal`,
       [fuenteId]
     ),
@@ -530,6 +530,9 @@ const CANDIDATOS_SEMANTICA_LEYES = intEnv("BUSCAR_CANDIDATOS_SEMANTICA_LEYES", C
  * avisa). No aplica al modo 'filtros' (búsqueda por número o solo fechas):
  * quien pide una norma concreta la quiere aunque esté derogada.
  */
+// Misma magnitud usada como PENALIZACION_DEROGADO_VENTANA en
+// articulos-matching.ts (no se comparte la constante para evitar un ciclo
+// de import entre ese módulo y este) — si esta cambia, actualizar también ahí.
 const PENALIZACION_DEROGADA = 0.5;
 
 /**
@@ -1209,7 +1212,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
                               'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
     }
     const filasRes = await pool.query(
-      `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto,
+      `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto, a.derogado_por,
               l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
               l.vigencia, l.derogada_por, ${columnas}
        FROM leyes_articulos a
@@ -1232,7 +1235,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     const whereSql = where.join(" AND ");
     const [filasRes, totalRes] = await Promise.all([
       pool.query(
-        `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto,
+        `SELECT a.id, a.fuente_id, a.ordinal, a.numero, a.texto, a.notas, a.origen_texto, a.derogado_por,
                 l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.fecha_promulgacion,
                 l.vigencia, l.derogada_por,
                 NULL::float AS rank, left(a.texto, 300) AS fragmento
@@ -1296,16 +1299,23 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
   const usarSemantica = await haySemantica();
 
   /**
-   * Ids de candidatos que pertenecen a una norma derogada, para penalizar
-   * su score en la fusión (una sola query sobre la unión de ambas ramas,
-   * ≤ CANDIDATOS_FTS + CANDIDATOS_SEMANTICA ids).
+   * Ids de candidatos penalizables en la fusión: pertenecen a una norma
+   * derogada (`leyes.vigencia = 'derogada'`) O el propio artículo tiene
+   * derogación TOTAL declarada por IMPO (`leyes_articulos.derogado_por IS
+   * NOT NULL` — ver normalizar-core.ts/extraerDerogacion; NUNCA marca
+   * derogaciones parciales de un inciso). Una sola query sobre la unión de
+   * ambas ramas, ≤ CANDIDATOS_FTS + CANDIDATOS_SEMANTICA ids. Devuelve un
+   * `Set<number>`, así que un artículo derogado DENTRO de una norma
+   * derogada se penaliza UNA SOLA VEZ (no se acumulan las dos condiciones)
+   * — mismo factor `PENALIZACION_DEROGADA` en ambos casos.
    */
-  async function idsDerogados(ids: number[]): Promise<Set<number>> {
+  async function idsPenalizables(ids: number[]): Promise<Set<number>> {
     if (ids.length === 0) return new Set();
     const r = await pool.query<{ id: number }>(
       `SELECT a.id FROM leyes_articulos a
        JOIN leyes l ON l.fuente_id = a.fuente_id
-       WHERE a.id = ANY($1::int[]) AND l.vigencia = 'derogada'`,
+       WHERE a.id = ANY($1::int[])
+         AND (l.vigencia = 'derogada' OR a.derogado_por IS NOT NULL)`,
       [ids]
     );
     return new Set(r.rows.map(f => f.id));
@@ -1380,7 +1390,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     const { modo, textoUsado, ftsIds, semIds, ftsVacio } = resultadoCascada;
 
     const candidatos = [...new Set([...ftsIds, ...semIds])];
-    const penalizados = await idsDerogados(candidatos);
+    const penalizados = await idsPenalizables(candidatos);
     // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
     // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
     const promovidos = await buscarPromovidos(q ?? "", candidatos);

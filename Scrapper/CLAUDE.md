@@ -65,6 +65,24 @@ dmetaphone phonetic equality → levenshtein → similarity → length ("despdio
 corrections are reported in the `correcciones` response field ("¿quisiste decir…?").
 Identifiers (ley numbers) are extracted before this step and are never fuzzy-matched.
 
+**Regla de pureza del suite unit**: los módulos puros (`normalizar-core.ts`, `utils.ts`,
+`ranking.ts`, etc.) no tocan la base — `db.ts` solo puede entrar en juego desde los
+`*.int.test.ts`. Se hace cumplir con `src/__tests__/pureza-unit.test.ts`, que recorre
+recursivamente los imports de cada test unitario y falla si alguno llega a `db.ts` (excepto
+si el propio test lo mockea con `vi.mock("../db", ...)`, patrón usado en `decretos.test.ts`).
+Motivo: `db.ts` corre `dotenv.config()` y tira error si no encuentra `DATABASE_URL` al
+cargarse, y el CI corre sin Postgres — un import de más rompe el suite unit COMPLETO (así se
+rompió una vez: `normalizar.test.ts` importaba `normalizar.ts`, que importaba `db.ts`).
+Localmente no se nota porque `Scrapper/.env` sí tiene `DATABASE_URL` seteada. Además hay dos hooks
+versionados en `.githooks/`: `pre-commit` corre `./test-all.sh` (rápido) antes de cada commit, y
+`pre-push` corre `./test-all.sh --int` (suma integración, ~13s) más `npm ci --dry-run` (lockfile
+en sync) y un `docker build` de la imagen del API (confirma que el Dockerfile compila, ~18s en
+total) antes de cada push — el chequeo de Docker se saltea solo si el daemon no está disponible.
+La imagen `uruleyes-prepush:latest` queda en disco a propósito: sostiene la cache de capas, y
+borrarla hace que el próximo push pague un rebuild completo (2m15s medidos, contra 0,2s). Ambos se
+activan en un clon nuevo con `git config core.hooksPath .githooks` y se saltean puntualmente con
+`--no-verify` (`git commit --no-verify` / `git push --no-verify`).
+
 ## Architecture
 
 ```
@@ -484,6 +502,13 @@ right now; if an on-demand validation environment is needed again, decide then w
 Both `.env.prep`/`.env.prod` set `DATABASE_URL` to their own database and `EMBED_WORKERS` (the
 worker-thread pool for query-time semantic embedding inference, see `src/embeddings.ts`) lower
 in prod (1) than prep (2) to trade a bit of semantic-search latency for a smaller CPU footprint.
+`EMBED_BATCH` (`src/embeddings-core.ts`, default 16) caps how many texts go into a single call
+to the ONNX model inside `embeber()`: onnxruntime's memory arena allocates fresh for every new
+`(batch_size, seq_len)` combination it sees and never releases it, so an uncapped batch (e.g. a
+sentencia chunked into 262 pieces embedded in one call) drives RSS up — measured at 4.1 GB for a
+batch of 262, and it doesn't come back down — until it hits the systemd cgroup's memory limit and
+gets throttled. Gotcha: `EMBED_BATCH=0` (or a non-integer or negative value) does NOT mean
+"uncapped" — it falls back to the default of 16 (defensive parsing).
 `GEMINI_API_KEY`/SMTP vars are intentionally not passed to the container — `server.ts` never
 reads them (only the host-side `resumenes.ts`/`mailer.ts` jobs do).
 
