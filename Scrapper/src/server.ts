@@ -19,15 +19,17 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { recargarSinonimosSeguro } from "./sinonimos-db";
 import { recargarAliasLeyesSeguro } from "./alias-leyes-db";
-import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
+import {
+  interpretarQuery,
+  QueryInterpretada,
+  CorrectorTypos,
+  normalizarParaFeedback,
+  type TipoNorma,
+  type FnTsquery,
+} from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
-import {
-  cascadaArticulos,
-  construirFiltrosArticulos,
-  totalCoincidenciasCascada,
-  type FnTsquery,
-} from "./articulos-matching";
+import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
 import {
   cascadaLeyes,
   construirFiltrosLeyes,
@@ -443,7 +445,6 @@ function parseQ(req: express.Request, res: express.Response): string | null {
   return q;
 }
 
-type TipoNorma = "ley" | "decreto" | "constitucion";
 const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto", "constitucion"];
 
 /**

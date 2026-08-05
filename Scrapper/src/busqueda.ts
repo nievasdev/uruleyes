@@ -102,6 +102,16 @@ export const ALIAS_LEYES: Record<string, number> = {
   "ley de urgente consideracion": 19889,
 };
 
+/**
+ * Vocabulario compartido de la búsqueda: tipos usados tanto por el
+ * matching de normas (leyes-matching.ts) como por el de artículos
+ * (articulos-matching.ts) y por server.ts. Viven acá (módulo hoja, sin
+ * imports propios) para no duplicarlos en los tres lugares — antes cada
+ * uno tenía su propia copia.
+ */
+export type TipoNorma = "ley" | "decreto" | "constitucion";
+export type FnTsquery = "to_tsquery" | "websearch_to_tsquery";
+
 export interface QueryInterpretada {
   /** Texto conceptual que queda después de extraer filtros. */
   textoConceptual: string;

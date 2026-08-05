@@ -17,12 +17,9 @@
  * ──────────────────────────────────────────────────────────
  */
 import type { Pool } from "pg";
-import { QueryInterpretada } from "./busqueda";
+import { QueryInterpretada, type TipoNorma, type FnTsquery } from "./busqueda";
 import { vectorALiteral } from "./embeddings-core";
 import { totalCoincidencias } from "./ranking";
-import type { TipoNorma, FnTsquery } from "./articulos-matching";
-
-export type { TipoNorma, FnTsquery };
 
 export interface OpcionesFiltrosLeyes {
   /**
