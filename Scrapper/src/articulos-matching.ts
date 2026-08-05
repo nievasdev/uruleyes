@@ -17,10 +17,20 @@
  * criterio de matching evita que vuelva a pasar. Ambos endpoints deben
  * importar de acá — ninguno debe mantener su propia copia.
  *
- * Deliberadamente NO incluye: RRF, penalización por derogación, boost de
- * feedback, ni paginación/detalle de filas — eso es exclusivo de
- * /api/buscar/articulos (su propio ranking/presentación). El conteo de
- * /leyes solo necesita saber CUÁNTOS artículos matchean.
+ * Deliberadamente NO incluye: RRF, boost de feedback, ni paginación/detalle
+ * de filas — eso es exclusivo de /api/buscar/articulos (su propio
+ * ranking/presentación). El conteo de /leyes solo necesita saber CUÁNTOS
+ * artículos matchean.
+ *
+ * SÍ incluye una penalización liviana por derogación en el ORDER BY de la
+ * ventana FTS (`idsArticulosFts`, más abajo): si no se pondera acá, los
+ * artículos con `derogado_por` copan la ventana (tope `CANDIDATOS_FTS`,
+ * hoy 200) y desplazan a los vigentes ANTES de que la penalización real de
+ * /api/buscar/articulos (post-fusión RRF, ver PENALIZACION_DEROGADA en
+ * server.ts) pueda opinar — caso real: Ley Orgánica Militar (435/436
+ * artículos derogados) copaba 105/200 candidatos para la query "militar".
+ * Los derogados NUNCA se excluyen acá, solo se ordenan más abajo, así que
+ * siguen apareciendo cuando casi no hay vigentes.
  * ──────────────────────────────────────────────────────────
  */
 import type { Pool } from "pg";
@@ -92,7 +102,18 @@ export function construirFiltrosArticulos(
   return where;
 }
 
-/** Ids de artículos candidatos por FTS, ordenados por ts_rank (ventana de ranking, tope `limite`). */
+// Misma magnitud que PENALIZACION_DEROGADA (server.ts, ~línea 506): no se
+// importa de acá porque server.ts importa de este módulo (crearía un ciclo)
+// — si esa constante cambia, actualizar también acá.
+const PENALIZACION_DEROGADO_VENTANA = 0.5;
+
+/**
+ * Ids de artículos candidatos por FTS, ordenados por ts_rank (ventana de
+ * ranking, tope `limite`) — con los artículos con `derogado_por` marcado
+ * ponderados a la mitad, para que no copen la ventana (ver comentario del
+ * encabezado del módulo). No excluye a los derogados, solo los hunde en
+ * el orden.
+ */
 export async function idsArticulosFts(
   pool: Pool,
   texto: string,
@@ -108,7 +129,8 @@ export async function idsArticulosFts(
     `SELECT a.id FROM leyes_articulos a
      JOIN leyes l ON l.fuente_id = a.fuente_id
      WHERE ${where.join(" AND ")}
-     ORDER BY ts_rank(a.tsv, ${expr}) DESC, l.numero_ley DESC, a.ordinal
+     ORDER BY ts_rank(a.tsv, ${expr}) * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADO_VENTANA} ELSE 1 END DESC,
+              l.numero_ley DESC, a.ordinal
      LIMIT ${limite}`,
     params
   );
