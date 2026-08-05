@@ -99,16 +99,26 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     setAliasLeyes(ALIAS_LEYES);
   });
 
-  it("un alias que resuelve a fuente_id setea fuenteIdPromovido y saca el término del texto", async () => {
+  it("si la query es SOLO el alias (multi-palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {
     setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
     const r = await interpretarQuery("codigo civil");
     expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
     expect(r.numeroLey).toBeNull();
-    expect(r.textoConceptual).toBe("");
-    expect(r.tsquery).toBeNull();
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toBe("codigo civil");
+    expect(r.tsquery).not.toBeNull();
   });
 
-  it("saca solo el término matcheado, dejando el resto como texto conceptual", async () => {
+  it("si la query es SOLO el alias (una palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {
+    setAliasLeyes({ cgp: "impo-codigo-codigo-proceso-civil" });
+    const r = await interpretarQuery("cgp");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-civil");
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toBe("cgp");
+    expect(r.tsquery).not.toBeNull();
+  });
+
+  it("saca solo el término matcheado, dejando el resto como texto conceptual (no-regresión del fix)", async () => {
     setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
     const r = await interpretarQuery("codigo civil arrendamiento");
     expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");

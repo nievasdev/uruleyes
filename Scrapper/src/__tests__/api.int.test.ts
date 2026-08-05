@@ -1575,6 +1575,10 @@ suite("API de integración (/api/*)", () => {
          VALUES ($1, NULL, 'codigo', 'Código Cooperativo de prueba', '1990-01-01', 'Norma de prueba que menciona cooperativa una vez.', 'completo')`,
         [FUENTE_PROMOVIDA]
       );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        [FUENTE_PROMOVIDA, "Artículo de prueba que menciona cooperativa una vez."]
+      );
       await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
     });
 
@@ -1611,6 +1615,31 @@ suite("API de integración (/api/*)", () => {
       const ids = r.body.data.map((f: { fuente_id: string }) => f.fuente_id);
       const posCompetidora = ids.indexOf(FUENTE_COMPETIDORA);
       expect(posCompetidora).toBeGreaterThan(0);
+    });
+
+    it("query = SOLO el alias -> 200 (no 400) en /api/buscar/leyes, con la norma promovida primera", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeGreaterThan(0);
+      const primero = r.body.data[0] as { fuente_id: string };
+      expect(primero.fuente_id).toBe(FUENTE_PROMOVIDA);
+    });
+
+    it("query = SOLO el alias -> 200 (no 400) en /api/buscar/articulos", async () => {
+      const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+    });
+
+    it("alias + término extra -> sigue devolviendo 200 y respetando el término extra (no vuelve al comportamiento sin alias)", async () => {
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} cooperativa`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeGreaterThan(0);
+      const ids = r.body.data.map((f: { fuente_id: string }) => f.fuente_id);
+      expect(ids).toContain(FUENTE_COMPETIDORA);
+      const primero = r.body.data[0] as { fuente_id: string };
+      expect(primero.fuente_id).toBe(FUENTE_PROMOVIDA);
     });
   });
 

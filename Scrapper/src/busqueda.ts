@@ -234,7 +234,12 @@ let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
  *   que lo capture extraerNumeroLey (una sola ley por query, igual que ahí).
  * - destino string (fuente_id): SACA el match del texto (si no, seguiría
  *   compitiendo como texto libre) y lo devuelve en fuenteIdPromovido, para
- *   que server.ts promueva esa norma en el ranking.
+ *   que server.ts promueva esa norma en el ranking. Excepción: si la query
+ *   es ÚNICAMENTE el alias (nada queda después de sacarlo), NO se saca —
+ *   se deja el texto conceptual tal cual para que el FTS siga corriendo
+ *   con algo (si no, texto vacío + sin filtros dispara el 400 de "sin
+ *   términos ni filtros" en server.ts, peor que el problema original) y
+ *   la promoción por fuente_id ya alcanza para poner la norma primera.
  * Una sola promoción por query, igual que hay una sola ley por query.
  */
 function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: string | null } {
@@ -242,6 +247,10 @@ function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: strin
     if (re.test(q)) {
       if (typeof destino === "number") {
         return { resto: q.replace(re, ` ley ${destino} `), fuenteIdPromovido: null };
+      }
+      const sinTermino = q.replace(re, " ").trim();
+      if (sinTermino === "") {
+        return { resto: q, fuenteIdPromovido: destino };
       }
       return { resto: q.replace(re, " "), fuenteIdPromovido: destino };
     }
