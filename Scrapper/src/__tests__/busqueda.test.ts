@@ -2,7 +2,7 @@
  * Tests del intérprete de queries (busqueda.ts) — el corazón del buscador.
  * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   interpretarQuery,
   normalizarParaFeedback,
@@ -78,6 +78,53 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
       setAliasLeyes(ALIAS_LEYES);
     }
     expect((await interpretarQuery("luc")).numeroLey).toBe(19889);
+  });
+
+  it("un alias numérico (destino number) no toca fuenteIdPromovido — no-regresión", async () => {
+    const r = await interpretarQuery("luc articulo 150");
+    expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroArticulo).toBe(150);
+    expect(r.textoConceptual).toBe("");
+  });
+
+  it("una query sin ningún alias deja fuenteIdPromovido en null", async () => {
+    const r = await interpretarQuery("despido injustificado");
+    expect(r.fuenteIdPromovido).toBeNull();
+  });
+});
+
+describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", () => {
+  afterEach(() => {
+    setAliasLeyes(ALIAS_LEYES);
+  });
+
+  it("un alias que resuelve a fuente_id setea fuenteIdPromovido y saca el término del texto", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.numeroLey).toBeNull();
+    expect(r.textoConceptual).toBe("");
+    expect(r.tsquery).toBeNull();
+  });
+
+  it("saca solo el término matcheado, dejando el resto como texto conceptual", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil arrendamiento");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.textoConceptual).toBe("arrendamiento");
+  });
+
+  it("el alias más largo gana: 'codigo del proceso penal 2017' no matchea como 'codigo del proceso penal'", async () => {
+    setAliasLeyes({
+      "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
+      "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
+    });
+    const conAnio = await interpretarQuery("codigo del proceso penal 2017");
+    expect(conAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal-2017");
+
+    const sinAnio = await interpretarQuery("codigo del proceso penal");
+    expect(sinAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal");
   });
 });
 

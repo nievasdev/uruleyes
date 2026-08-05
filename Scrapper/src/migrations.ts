@@ -77,6 +77,33 @@ const SQL_FEEDBACK_AUTOCURA = `
   $$;
 `;
 
+/**
+ * Autocuración de alias_leyes: la tabla en prod ya existe con los alias de la
+ * LUC (numero_ley NOT NULL, sin columna fuente_id) — a diferencia de
+ * SQL_FEEDBACK_AUTOCURA de arriba, acá SÍ hay datos reales que preservar, así
+ * que en vez de DROPear se relaja la NOT NULL y se agrega la columna nueva.
+ * Un CHECK constraint no soporta ADD CONSTRAINT IF NOT EXISTS en Postgres, así
+ * que se chequea contra pg_constraint antes de agregarlo (mismo patrón de
+ * "chequear antes de actuar" que el resto de este archivo). Debe correr ANTES
+ * de SQL_TABLAS: si la tabla no existe todavía, el IF EXISTS de acá es un
+ * no-op y CREATE TABLE IF NOT EXISTS de abajo la crea directo con el esquema
+ * final (numero_ley/fuente_id nullable + CHECK).
+ */
+const SQL_ALIAS_LEYES_AUTOCURA = `
+  DO $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'alias_leyes') THEN
+      ALTER TABLE alias_leyes ALTER COLUMN numero_ley DROP NOT NULL;
+      ALTER TABLE alias_leyes ADD COLUMN IF NOT EXISTS fuente_id TEXT;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alias_leyes_un_solo_destino') THEN
+        ALTER TABLE alias_leyes ADD CONSTRAINT alias_leyes_un_solo_destino
+          CHECK (num_nonnulls(numero_ley, fuente_id) = 1);
+      END IF;
+    END IF;
+  END
+  $$;
+`;
+
 const SQL_TABLAS = `
   CREATE TABLE IF NOT EXISTS raw_parlamento_leyes_promulgadas (
       id              SERIAL PRIMARY KEY,
@@ -466,15 +493,22 @@ const SQL_TABLAS = `
       actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
   );
 
-  -- Diccionario de alias de leyes (apodo→numero_ley) editable desde el panel
-  -- interno (/api/admin/alias). Se siembra desde el mapa hardcodeado ALIAS_LEYES
-  -- de busqueda.ts la primera vez que el server lo carga vacío (alias-leyes-db.ts);
-  -- desde entonces la tabla es la fuente de verdad en query-time. Solo la usa
-  -- el server (búsqueda, aplicarAliasLeyes) — el pipeline del scraper no la toca.
+  -- Diccionario de alias de leyes (apodo→numero_ley O apodo→fuente_id) editable
+  -- desde el panel interno (/api/admin/alias). Se siembra desde el mapa
+  -- hardcodeado ALIAS_LEYES de busqueda.ts la primera vez que el server lo
+  -- carga vacío (alias-leyes-db.ts); desde entonces la tabla es la fuente de
+  -- verdad en query-time. Solo la usa el server (búsqueda, aplicarAliasLeyes)
+  -- — el pipeline del scraper no la toca. Un alias apunta a UNA de las dos
+  -- columnas: numero_ley (reescribe la query como "ley N", camino de match
+  -- exacto) o fuente_id (promueve esa norma al primer puesto del ORDER BY —
+  -- pensado para los códigos, que no tienen numero_ley por no ser tipo 'ley').
+  -- El CHECK exige exactamente una de las dos no nula.
   CREATE TABLE IF NOT EXISTS alias_leyes (
       termino     TEXT PRIMARY KEY,
-      numero_ley  INTEGER NOT NULL,
-      actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
+      numero_ley  INTEGER,
+      fuente_id   TEXT,
+      actualizado TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT alias_leyes_un_solo_destino CHECK (num_nonnulls(numero_ley, fuente_id) = 1)
   );
 
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
@@ -542,6 +576,7 @@ const SQL_VECTOR = `
 export async function ejecutarMigraciones(): Promise<void> {
   await pool.query(SQL_FTS_CONFIG);
   await pool.query(SQL_FEEDBACK_AUTOCURA);
+  await pool.query(SQL_ALIAS_LEYES_AUTOCURA);
   await pool.query(SQL_TABLAS);
   try {
     await pool.query(SQL_VECTOR);

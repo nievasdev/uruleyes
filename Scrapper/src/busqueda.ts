@@ -90,16 +90,73 @@ export const SINONIMOS: Record<string, string[]> = {
 };
 
 /**
- * Alias coloquiales de leyes conocidas → número de ley. Se aplican ANTES
- * del pre-parser de identificadores: el alias se reescribe como
- * "ley <numero>" y entra por el camino de match exacto sobre numero_ley.
- * No van en SINONIMOS porque no son conceptos FTS — "luc" no aparece en
- * el texto de los artículos, es el apodo de un identificador.
+ * Alias coloquiales de leyes/códigos conocidos → número de ley (number) o
+ * fuente_id (string). No van en SINONIMOS porque no son conceptos FTS — "luc"
+ * no aparece en el texto de los artículos, es el apodo de un identificador.
  * Curado a mano; crece con quejas reales de búsquedas fallidas.
+ *
+ * Dos destinos posibles, según el tipo del valor:
+ * - number (numero_ley): el alias se reescribe como "ley <numero>" ANTES del
+ *   pre-parser de identificadores y entra por el camino de match exacto
+ *   (extraerNumeroLey). Pensado para leyes propiamente dichas.
+ * - string (fuente_id): la norma NO tiene numero_ley (es el caso de los
+ *   códigos, tipo_norma='codigo') así que no hay "ley N" que reescribir.
+ *   El término matcheado se SACA del texto de búsqueda (si no, seguiría
+ *   compitiendo como texto libre y ensuciaría el ranking del resto de las
+ *   palabras) y el fuente_id queda en `fuenteIdPromovido`: server.ts lo usa
+ *   para promover esa norma al primer puesto del ORDER BY en
+ *   /api/buscar/leyes (ts_rank satura con pocas palabras — un factor
+ *   multiplicativo no garantiza el primer puesto, hace falta un término de
+ *   orden) y como boost (no promoción) en /api/buscar/articulos.
  */
-export const ALIAS_LEYES: Record<string, number> = {
+export const ALIAS_LEYES: Record<string, number | string> = {
   "luc": 19889,
   "ley de urgente consideracion": 19889,
+
+  // Códigos (tipo_norma='codigo', sin numero_ley) — 2 a 4 variantes por
+  // código: forma canónica sin tilde, variantes de fraseo usuales y el
+  // nombre largo. Sin siglas de 2 letras ("cc", "cp", "ct" — ambiguas,
+  // pisarían búsquedas legítimas); siglas de 3+ letras sí ("cgp", "cpp", "cna").
+  "codigo civil": "impo-codigo-codigo-civil",
+  "codigo civil uruguayo": "impo-codigo-codigo-civil",
+
+  "codigo penal": "impo-codigo-codigo-penal",
+  "codigo penal uruguayo": "impo-codigo-codigo-penal",
+
+  "codigo de comercio": "impo-codigo-codigo-comercio",
+  "codigo comercial": "impo-codigo-codigo-comercio",
+
+  "codigo general del proceso": "impo-codigo-codigo-general-proceso",
+  "cgp": "impo-codigo-codigo-general-proceso",
+
+  "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "cpp 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "nuevo codigo del proceso penal": "impo-codigo-codigo-proceso-penal-2017",
+
+  "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
+  "cpp": "impo-codigo-codigo-proceso-penal",
+
+  "codigo tributario": "impo-codigo-codigo-tributario",
+
+  "codigo aduanero": "impo-codigo-codigo-aduanero",
+
+  "codigo de la ninez y la adolescencia": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo de la ninez": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo del nino": "impo-codigo-codigo-ninez-adolescencia",
+  "cna": "impo-codigo-codigo-ninez-adolescencia",
+
+  "codigo aeronautico": "impo-codigo-codigo-aeronautico",
+
+  "codigo de lo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+  "codigo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+
+  "codigo de aguas": "impo-codigo-codigo-aguas",
+
+  "codigo de mineria": "impo-codigo-codigo-mineria",
+  "codigo minero": "impo-codigo-codigo-mineria",
+
+  "codigo rural actualizado": "impo-codigo-codigo-rural",
+  "codigo rural": "impo-codigo-codigo-rural",
 };
 
 export interface QueryInterpretada {
@@ -133,6 +190,13 @@ export interface QueryInterpretada {
   sinonimosAplicados: Record<string, string[]>;
   /** Typos corregidos vía pg_trgm: token original → palabra del corpus ("¿quisiste decir…?"). */
   correcciones: Record<string, string>;
+  /**
+   * fuente_id de una norma promovida por un alias de ALIAS_LEYES sin
+   * numero_ley (los códigos). null si la query no matcheó ningún alias de
+   * ese tipo. server.ts lo usa para promover la norma al primer puesto del
+   * ORDER BY en /api/buscar/leyes y como boost en /api/buscar/articulos.
+   */
+  fuenteIdPromovido: string | null;
 }
 
 /**
@@ -153,23 +217,36 @@ function regexAlias(alias: string): RegExp {
   return new RegExp(`\\b${cuerpo}\\b`, "i");
 }
 
-/** Compila un mapa alias→numero_ley a la forma que usa aplicarAliasLeyes:
- * alias más largos primero, para que la forma frase gane sobre la sigla. */
-function compilarAlias(mapa: Record<string, number>): Array<{ re: RegExp; numero: number }> {
+/** Compila un mapa alias→destino (numero_ley o fuente_id) a la forma que usa
+ * aplicarAliasLeyes: alias más largos primero, para que la forma frase gane
+ * sobre la sigla (o el año gane sobre la variante sin año). */
+function compilarAlias(mapa: Record<string, number | string>): Array<{ re: RegExp; destino: number | string }> {
   return Object.entries(mapa)
     .sort(([a], [b]) => b.length - a.length)
-    .map(([alias, numero]) => ({ re: regexAlias(alias), numero }));
+    .map(([alias, destino]) => ({ re: regexAlias(alias), destino }));
 }
 
 let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
 
-/** Reescribe el primer alias conocido ("la luc") como "ley <numero>" para
- * que lo capture extraerNumeroLey (una sola ley por query, igual que ahí). */
-function aplicarAliasLeyes(q: string): string {
-  for (const { re, numero } of ALIAS_COMPILADOS) {
-    if (re.test(q)) return q.replace(re, ` ley ${numero} `);
+/**
+ * Aplica el primer alias conocido que matchee ("la luc", "codigo civil"):
+ * - destino number (numero_ley): reescribe el match como "ley <numero>" para
+ *   que lo capture extraerNumeroLey (una sola ley por query, igual que ahí).
+ * - destino string (fuente_id): SACA el match del texto (si no, seguiría
+ *   compitiendo como texto libre) y lo devuelve en fuenteIdPromovido, para
+ *   que server.ts promueva esa norma en el ranking.
+ * Una sola promoción por query, igual que hay una sola ley por query.
+ */
+function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: string | null } {
+  for (const { re, destino } of ALIAS_COMPILADOS) {
+    if (re.test(q)) {
+      if (typeof destino === "number") {
+        return { resto: q.replace(re, ` ley ${destino} `), fuenteIdPromovido: null };
+      }
+      return { resto: q.replace(re, " "), fuenteIdPromovido: destino };
+    }
   }
-  return q;
+  return { resto: q, fuenteIdPromovido: null };
 }
 
 /** Extrae "ley 19.889" / "ley nº 19889" / q numérico puro. */
@@ -335,7 +412,7 @@ export function setSinonimos(mapa: Record<string, string[]>): void {
  * el panel interno) al arrancar el server y tras cada mutación de
  * /api/admin/alias.
  */
-export function setAliasLeyes(mapa: Record<string, number>): void {
+export function setAliasLeyes(mapa: Record<string, number | string>): void {
   ALIAS_COMPILADOS = compilarAlias(mapa);
 }
 
@@ -421,7 +498,7 @@ function comillasTsquery(termino: string): string {
  * caso en el que ni el log ni el feedback aplican sobre texto.
  */
 export function normalizarParaFeedback(q: string): string {
-  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
+  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q).resto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
@@ -459,7 +536,8 @@ export function debeAplicarSemantica(texto: string | null, semanticaOperativa: b
  * arrendatario).
  */
 export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
-  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
+  const alias = aplicarAliasLeyes(q);
+  const conNumero = extraerNumeroLey(alias.resto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
@@ -522,5 +600,6 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     fechaHasta: conFechas.hasta,
     sinonimosAplicados,
     correcciones,
+    fuenteIdPromovido: alias.fuenteIdPromovido,
   };
 }
