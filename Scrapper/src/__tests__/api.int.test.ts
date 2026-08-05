@@ -1551,6 +1551,69 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("/api/buscar/leyes con alias de fuente_id (promueve al primer puesto)", () => {
+    const ADMIN_KEY = "clave-test-alias-fuente";
+    const TERMINO = "codigo cooperativo test";
+    const FUENTE_PROMOVIDA = "test-promovido-cooperativa";
+    const FUENTE_COMPETIDORA = "test-competidor-cooperativa";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      // Competidora: el término "cooperativa" aparece muchas veces (título +
+      // texto), para que gane por ts_rank a la promovida sin el alias — así
+      // el test prueba de verdad que el CASE del ORDER BY (y no una
+      // coincidencia de ranking) es lo que la pone primera.
+      const textoCompetidor = "La cooperativa. ".repeat(30) + "Regula las cooperativas agrarias.";
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, 20100, 'Ley de cooperativa cooperativa cooperativa agraria', '2015-01-01', $2, 'completo')`,
+        [FUENTE_COMPETIDORA, textoCompetidor]
+      );
+      // Promovida: "cooperativa" aparece una sola vez → ts_rank mucho más bajo.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, NULL, 'codigo', 'Código Cooperativo de prueba', '1990-01-01', 'Norma de prueba que menciona cooperativa una vez.', 'completo')`,
+        [FUENTE_PROMOVIDA]
+      );
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      await pool.query(`DELETE FROM leyes WHERE fuente_id = ANY($1)`, [[FUENTE_PROMOVIDA, FUENTE_COMPETIDORA]]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("sin alias, la competidora gana por ts_rank (confirma que el fixture prueba algo)", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=cooperativa");
+      expect(r.status).toBe(200);
+      const ids = r.body.data.map((f: { fuente_id: string }) => f.fuente_id);
+      const posCompetidora = ids.indexOf(FUENTE_COMPETIDORA);
+      const posPromovida = ids.indexOf(FUENTE_PROMOVIDA);
+      expect(posCompetidora).toBeGreaterThanOrEqual(0);
+      expect(posPromovida).toBeGreaterThanOrEqual(0);
+      expect(posCompetidora).toBeLessThan(posPromovida);
+    });
+
+    it("con el alias cargado, la norma promovida sale PRIMERA aunque la competidora tenga mayor ts_rank", async () => {
+      const put = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE_PROMOVIDA });
+      expect(put.status).toBe(200);
+
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} cooperativa`)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeGreaterThan(0);
+      const primero = r.body.data[0] as { fuente_id: string };
+      expect(primero.fuente_id).toBe(FUENTE_PROMOVIDA);
+
+      const ids = r.body.data.map((f: { fuente_id: string }) => f.fuente_id);
+      const posCompetidora = ids.indexOf(FUENTE_COMPETIDORA);
+      expect(posCompetidora).toBeGreaterThan(0);
+    });
+  });
+
   describe("POST /api/eventos (eventos_navegacion)", () => {
     it("click válido → 204 y fila fire-and-forget con q_normalizada del server", async () => {
       const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;

@@ -524,6 +524,17 @@ const PENALIZACION_DEROGADA = 0.5;
 const UMBRAL_SIM_FEEDBACK = 0.92;
 
 /**
+ * Boost (no promoción) para artículos de una norma con alias de fuente_id
+ * (los códigos, ver ALIAS_LEYES en busqueda.ts) en /api/buscar/articulos.
+ * A diferencia de /api/buscar/leyes, acá NO se fuerza el primer puesto: una
+ * norma con miles de artículos (el Código Civil tiene 2334) pondría todos
+ * por encima de cualquier otro resultado si se promoviera igual. Factor alto
+ * pero acotado, por encima del techo del boost de feedback (factorBoost(),
+ * que satura en 1,5) para que gane en caso de empate con feedback normal.
+ */
+const BOOST_ALIAS_FUENTE = 3;
+
+/**
  * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
  * cuya q_normalizada matchea la query actual (exacto primero; si no hay
  * ninguno y hay embeddings operativos, cae a similitud coseno del embedding
@@ -915,7 +926,17 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
          ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
                      'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`
       : `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
-    const orden = expr ? "rank DESC, l.numero_ley DESC" : "l.numero_ley DESC";
+    const ordenBase = expr ? "rank DESC, l.numero_ley DESC" : "l.numero_ley DESC";
+    // Alias de fuente_id (los códigos, ver ALIAS_LEYES en busqueda.ts): con
+    // ts_rank saturado (varios resultados por encima de 0,99) ningún factor
+    // multiplicativo garantiza el primer puesto de forma confiable — hace
+    // falta un término de orden. Si no hay alias de fuente_id para esta
+    // query, el ORDER BY queda EXACTAMENTE igual que antes.
+    let orden = ordenBase;
+    if (interp.fuenteIdPromovido) {
+      params.push(interp.fuenteIdPromovido);
+      orden = `CASE WHEN l.fuente_id = $${params.length} THEN 0 ELSE 1 END, ${ordenBase}`;
+    }
 
     const [filasRes, totalRes] = await Promise.all([
       pool.query(
@@ -1391,18 +1412,24 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     const promovidos = new Map<number, number>();
     if (candidatosIds.length === 0) return promovidos;
     const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecConsulta);
-    if (factoresPorFuente.size === 0) return promovidos;
+    // Alias de fuente_id (los códigos): mismo mecanismo de mapeo id→fuente_id
+    // que el boost de feedback, pero acá el factor es fijo (BOOST_ALIAS_FUENTE)
+    // en vez de venir de votos — así que una sola query cubre ambos casos.
+    if (factoresPorFuente.size === 0 && !interp.fuenteIdPromovido) return promovidos;
     try {
       const r = await pool.query<{ id: number; fuente_id: string }>(
         `SELECT id, fuente_id FROM leyes_articulos WHERE id = ANY($1)`,
         [candidatosIds]
       );
       for (const fila of r.rows) {
-        const factor = factoresPorFuente.get(fila.fuente_id);
+        let factor = factoresPorFuente.get(fila.fuente_id);
+        if (fila.fuente_id === interp.fuenteIdPromovido) {
+          factor = Math.max(factor ?? 1, BOOST_ALIAS_FUENTE);
+        }
         if (factor !== undefined) promovidos.set(fila.id, factor);
       }
     } catch (e) {
-      console.warn(`⚠ Boost de feedback omitido (mapeo a artículos): ${(e as Error).message}`);
+      console.warn(`⚠ Boost de feedback/alias omitido (mapeo a artículos): ${(e as Error).message}`);
     }
     return promovidos;
   }
