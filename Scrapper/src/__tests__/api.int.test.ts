@@ -79,6 +79,26 @@ async function sembrar(pool: Pool): Promise<void> {
     [TEXTO_CONCURSO],
   );
 
+  // Par de leyes AMBAS vigentes, título y texto IDÉNTICOS (mismo ts_rank),
+  // para probar la penalización por artículo con derogado_por marcado (a
+  // diferencia del par 20002/20003 arriba, acá la penalización es a nivel
+  // ARTÍCULO, no de norma — ninguna de las dos leyes está derogada). Sin
+  // penalización, el desempate numero_ley DESC pondría primero a la 20005;
+  // con la penalización de idsPenalizables debe caer debajo de la 20004.
+  const TEXTO_DECOMISO = "El decomiso de bienes ilícitos procede judicialmente.";
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+     VALUES ('parlamento-ley-20004', 20004, 'Ley de decomiso de bienes', '2022-01-01', $1, 'completo', 'vigente'),
+            ('parlamento-ley-20005', 20005, 'Ley de decomiso de bienes', '2010-01-01', $1, 'completo', 'vigente')`,
+    [TEXTO_DECOMISO],
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, derogado_por) VALUES
+       ('parlamento-ley-20004', 1, '1', $1, NULL),
+       ('parlamento-ley-20005', 1, '1', $1, 'Ley Nº 20.004 de 01/01/2022 artículo 5')`,
+    [TEXTO_DECOMISO],
+  );
+
   // Decreto del Poder Ejecutivo (mismo tema "despido" que la ley 20000, para
   // poder distinguir por tipo_norma en los tests del filtro `tipo`).
   await pool.query(
@@ -179,10 +199,11 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo", async () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
-    // 4 leyes base (20000,19999,20002,20003) + 1 decreto (86-2025) +
-    // 1 Constitución (NULL) + 1 ley 20001 (artículo 26 de prueba).
-    expect(r.body.total).toBe(7);
-    expect(r.body.data[0].numero_ley).toBe(20003); // DESC
+    // 4 leyes base (20000,19999,20002,20003) + 2 leyes 20004/20005 (decomiso)
+    // + 1 decreto (86-2025) + 1 Constitución (NULL) + 1 ley 20001 (artículo
+    // 26 de prueba).
+    expect(r.body.total).toBe(9);
+    expect(r.body.data[0].numero_ley).toBe(20005); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
   });
@@ -436,6 +457,18 @@ suite("API de integración (/api/*)", () => {
     expect(nums.indexOf(20002)).toBeLessThan(nums.indexOf(20003));
     const derogado = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20003);
     expect(derogado.vigencia).toBe("derogada");
+  });
+
+  it("GET /api/buscar/articulos?q=decomiso → el artículo con derogado_por cae al fondo aunque ninguna norma esté derogada", async () => {
+    const r = await request(app).get("/api/buscar/articulos?q=decomiso");
+    expect(r.status).toBe(200);
+    const nums = r.body.data.map((a: { numero_ley: number }) => a.numero_ley);
+    expect(nums.indexOf(20004)).toBeLessThan(nums.indexOf(20005));
+    const penalizado = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20005);
+    expect(penalizado.vigencia).toBe("vigente");
+    expect(penalizado.derogado_por).toContain("20.004");
+    const vigente = r.body.data.find((a: { numero_ley: number }) => a.numero_ley === 20004);
+    expect(vigente.derogado_por).toBeNull();
   });
 
   it("GET /api/buscar/articulos repetido → caché de búsqueda (MISS → HIT)", async () => {

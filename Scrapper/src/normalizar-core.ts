@@ -19,6 +19,7 @@ export interface ArticuloParseado {
   notas: string | null;
   linkOriginal: string | null; // href de la nota "TEXTO ORIGINAL", ej. "/bases/leyes-originales/8569-1929/1"
   tipoLinkOriginal: "original" | "reglamento" | "codigo" | null; // qué clase de documento es linkOriginal (ver extraerLinkOriginal)
+  derogadoPor: string | null; // cita de la norma que declaró derogado ESTE artículo (ver extraerDerogacion); null = IMPO no lo declara derogado, no implica vigencia
 }
 
 export interface LeyParseada {
@@ -130,7 +131,7 @@ export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[]
   const escapado = anexoTexto.replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const { articulos } = parsearAnexoReglamento(`<pre>${escapado}</pre>`);
   if (articulos.length >= MIN_ARTICULOS_ANEXO_PARSEADO) {
-    return articulos.map(a => ({ ...a, notas: null, linkOriginal: null, tipoLinkOriginal: null }));
+    return articulos.map(a => ({ ...a, notas: null, linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null }));
   }
   return [{
     ordinal: 0,
@@ -139,6 +140,7 @@ export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[]
     notas: null,
     linkOriginal: null,
     tipoLinkOriginal: null,
+    derogadoPor: null,
   }];
 }
 
@@ -270,6 +272,7 @@ export function parsearHtmlImpo(html: string): LeyParseada {
       notas: notas.length ? notas.join("\n\n") : null,
       linkOriginal: linkOriginal?.href ?? null,
       tipoLinkOriginal: linkOriginal?.tipo ?? null,
+      derogadoPor: null,
     });
 
     // El caso "codigo" se salta: el código consolidado se puentea como
@@ -453,6 +456,7 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
       notas: null,
       linkOriginal: null,
       tipoLinkOriginal: null,
+      derogadoPor: null,
     });
   }
 
@@ -481,6 +485,44 @@ export function fechaPayload(fecha: string | undefined): string | null {
 }
 
 const RE_SOLO_ASTERISCO = /^\s*\(\*\)\s*$/;
+
+const RE_INICIO_DEROGACION = /derogad[oa]s?(?:\/[oas]+)?\s+por\s*:\s*/i;
+
+/**
+ * Extrae la cita de la norma que declaró derogado un artículo puntual, a
+ * partir de sus `notas` (ej. "(*)Notas: Derogado/s por: Ley Nº 13.637 de
+ * 21/12/1967 artículo 147." -> "Ley Nº 13.637 de 21/12/1967 artículo 147").
+ * Mismo criterio de limpieza que `derogadaPor` a nivel de norma (arriba, en
+ * parsearHtmlImpo): se colapsan espacios y se saca el punto final.
+ *
+ * A diferencia de `derogadaPor`, acá `notas` es la concatenación de TODAS
+ * las notas del artículo (TEXTO ORIGINAL, redacciones anteriores, etc. —
+ * ver el `.join("\n\n")` de `parsearHtmlImpo`), así que no alcanza con
+ * capturar "hasta el final": eso arrastra basura de las notas siguientes
+ * (medido: 5.963/5.967 citas con basura, hasta 1489 caracteres). El corte
+ * es en el primer punto que NO esté seguido de un dígito — los números de
+ * ley/decreto usan el punto como separador de miles ("Ley Nº 13.637") y
+ * cortar ahí partiría la cita al medio; en cambio "artículo 225. TEXTO
+ * ORIGINAL" sí tiene que cortar ahí. Las fechas ("30/11/1984") usan "/", no
+ * molestan. Si no hay ningún punto así (cita sin más notas detrás), se
+ * toma el resto completo.
+ *
+ * OJO: esta función NO distingue derogación total de parcial (ej. "Inciso
+ * 2º) derogado/s por: ..." también matchea) — el filtro de parcialidad es
+ * ESTRUCTURAL y vive en el llamador (rellenarTextosOriginales), que solo la
+ * usa cuando el cuerpo del artículo era literalmente "(*)" (ver
+ * RE_SOLO_ASTERISCO): una derogación parcial deja texto real en el
+ * artículo, nunca "(*)".
+ */
+export function extraerDerogacion(notas: string | null): string | null {
+  if (!notas) return null;
+  const inicio = RE_INICIO_DEROGACION.exec(notas);
+  if (!inicio) return null;
+  const resto = notas.slice(inicio.index + inicio[0].length);
+  const corte = /\.(?!\d)/.exec(resto);
+  const cita = corte ? resto.slice(0, corte.index) : resto;
+  return cita.replace(/\s+/g, " ").replace(/\.\s*$/, "").trim() || null;
+}
 
 /**
  * Separa un href de nota TEXTO ORIGINAL (ej. "/bases/leyes-originales/8569-1929/1")
@@ -553,40 +595,55 @@ export async function rellenarTextosOriginales(
   const resultado: Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }> = [];
 
   for (const art of articulos) {
-    if (!RE_SOLO_ASTERISCO.test(art.texto) || !art.linkOriginal) {
-      resultado.push({ ...art, origenTexto: "actualizado" });
+    const eraAsterisco = RE_SOLO_ASTERISCO.test(art.texto);
+    // Se calcula ANTES de cualquier reemplazo de texto: una vez rellenado
+    // el "(*)" con el texto original, ya no queda rastro de que el cuerpo
+    // era un asterisco. Este es el discriminador estructural de derogación
+    // TOTAL (ver cabecera del archivo/plan): un artículo con texto normal
+    // (aunque su nota mencione una derogación PARCIAL de un inciso) nunca
+    // pasa por acá con `eraAsterisco = true`.
+    const derogadoPor = eraAsterisco ? extraerDerogacion(art.notas) : null;
+
+    if (!eraAsterisco || !art.linkOriginal) {
+      resultado.push({ ...art, origenTexto: "actualizado", derogadoPor });
       continue;
     }
 
     // Los códigos consolidados se puentean como NORMA PROPIA (ver
     // puentearCodigosPendientes / tipo_norma='codigo'), no se inlinean en
-    // la ley aprobatoria: el artículo "(*)" queda tal cual.
+    // la ley aprobatoria: el artículo "(*)" queda tal cual y NO se marca
+    // derogado acá (el código puenteado es una norma aparte con su propio
+    // estatus, no una derogación de la ley aprobatoria).
     if (esArticuloCodigoSinInlinear(art)) {
-      resultado.push({ ...art, origenTexto: "actualizado" });
+      resultado.push({ ...art, origenTexto: "actualizado", derogadoPor: null });
       continue;
     }
 
     if (art.tipoLinkOriginal === "reglamento") {
+      // Acá el "(*)" no es una derogación del artículo: es un puente hacia
+      // el articulado completo de un anexo-reglamento aparte, así que
+      // NUNCA se marca `derogadoPor` en esta rama (ni sobre el fallback
+      // ni sobre los artículos derivados del anexo).
       const html = await buscarHtml(quitarFragmento(art.linkOriginal), cacheHtml);
       const anexo = html ? parsearAnexoEnCualquierFormato(html) : [];
       if (anexo.length > 0) {
-        for (const a of anexo) resultado.push({ ...a, origenTexto: "original" });
+        for (const a of anexo) resultado.push({ ...a, origenTexto: "original", derogadoPor: null });
       } else {
-        resultado.push({ ...art, origenTexto: "actualizado" });
+        resultado.push({ ...art, origenTexto: "actualizado", derogadoPor: null });
       }
       continue;
     }
 
     const partes = separarPathYAncla(quitarFragmento(art.linkOriginal));
     if (!partes) {
-      resultado.push({ ...art, origenTexto: "actualizado" });
+      resultado.push({ ...art, origenTexto: "actualizado", derogadoPor });
       continue;
     }
 
     const html = await buscarHtml(partes.path, cacheHtml);
     const original = html ? extraerArticuloOriginal(html, partes.ancla) : null;
     if (original) {
-      resultado.push({ ...art, texto: original.texto, origenTexto: "original" });
+      resultado.push({ ...art, texto: original.texto, origenTexto: "original", derogadoPor });
       // Mismo caso del anexo tragado que en parsearHtmlImpo (ver ley 15684),
       // pero llegado por el camino "original": el <pre> del anexo, sin su
       // propio <h4>, quedó pegado al artículo puntual referenciado por el
@@ -594,11 +651,14 @@ export async function rellenarTextosOriginales(
       // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
       if (original.anexoTexto) {
         for (const derivado of articulosDeAnexoDesambiguados(original.anexoTexto, resultado)) {
-          resultado.push({ ...derivado, origenTexto: "original" });
+          resultado.push({ ...derivado, origenTexto: "original", derogadoPor: null });
         }
       }
     } else {
-      resultado.push({ ...art, origenTexto: "actualizado" });
+      // Self-healing: el documento original todavía no se bajó, el "(*)"
+      // queda tal cual — se marca igual, porque el criterio es el cuerpo
+      // ("(*)") + la nota, no si ya se pudo resolver el texto real.
+      resultado.push({ ...art, origenTexto: "actualizado", derogadoPor });
     }
   }
 

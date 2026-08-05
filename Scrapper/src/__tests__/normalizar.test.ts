@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, type ArticuloParseado } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -481,7 +481,7 @@ describe("rellenarTextosOriginales", () => {
   function art(overrides: Partial<ArticuloParseado>): ArticuloParseado {
     return {
       ordinal: 1, numero: "1", texto: "(*)", notas: null,
-      linkOriginal: null, tipoLinkOriginal: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
       ...overrides,
     };
   }
@@ -522,6 +522,100 @@ describe("rellenarTextosOriginales", () => {
     expect(buscarHtmlEspia).toHaveBeenCalledTimes(1);
     expect(resultado[0].origenTexto).toBe("original");
     expect(resultado[0].texto).toBe("Texto original del artículo primero.");
+  });
+
+  it("marca derogadoPor cuando el cuerpo era '(*)' y hay nota de derogación", async () => {
+    const buscarHtmlEspia = vi.fn(async () => `<html><body>
+        <a name="1"></a><h4><a>Artículo 1</a></h4><pre>Texto original del artículo.</pre>
+      </body></html>`);
+
+    const articulos = [
+      art({
+        texto: "(*)",
+        notas: "(*)Notas: Derogado/s por: Ley Nº 13.637 de 21/12/1967 artículo 147.",
+        tipoLinkOriginal: "original",
+        linkOriginal: "/bases/leyes-originales/8569-1929/1",
+      }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    expect(resultado[0].origenTexto).toBe("original");
+    expect(resultado[0].derogadoPor).toBe("Ley Nº 13.637 de 21/12/1967 artículo 147");
+  });
+
+  it("NO marca derogadoPor cuando el artículo tenía texto normal aunque la nota mencione una derogación parcial", async () => {
+    const articulos = [
+      art({
+        texto: "Texto vigente del artículo, con un inciso derogado.",
+        notas: "Inciso 2º) derogado/s por: Ley Nº 19.000 de 01/01/2000 artículo 1.",
+        linkOriginal: null,
+        tipoLinkOriginal: null,
+      }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), vi.fn());
+
+    expect(resultado[0].origenTexto).toBe("actualizado");
+    expect(resultado[0].derogadoPor).toBeNull();
+  });
+
+  it("NO marca derogadoPor en la rama 'reglamento' aunque el cuerpo era '(*)' y haya nota de derogación", async () => {
+    const buscarHtmlEspia = vi.fn(async () => `<html><body>
+        <a name="1"></a><h4><a>Artículo 1</a></h4><pre>Texto del reglamento rellenado.</pre>
+      </body></html>`);
+
+    const articulos = [
+      art({
+        texto: "(*)",
+        notas: "(*)Notas: Derogado/s por: Ley Nº 13.637 de 21/12/1967 artículo 147.",
+        tipoLinkOriginal: "reglamento",
+        linkOriginal: "/bases/decretos-reglamento/929-1988#28",
+      }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    for (const a of resultado) expect(a.derogadoPor).toBeNull();
+  });
+});
+
+describe("extraerDerogacion", () => {
+  it("nota total típica", () => {
+    expect(extraerDerogacion("(*)Notas: Derogado/s por: Ley Nº 13.637 de 21/12/1967 artículo 147."))
+      .toBe("Ley Nº 13.637 de 21/12/1967 artículo 147");
+  });
+
+  it("nota total con sujeto propio antes de 'derogado/s por'", () => {
+    expect(extraerDerogacion("Impuesto de Sobretasa Inmobiliaria derogado/s por: Ley Nº 13.695 de 24/10/1968 artículo 1."))
+      .toBe("Ley Nº 13.695 de 24/10/1968 artículo 1");
+  });
+
+  it("nota parcial ('Inciso 2º) derogado/s por: ...') igual devuelve la cita — el filtro de parcialidad no vive acá", () => {
+    expect(extraerDerogacion("Inciso 2º) derogado/s por: Ley Nº 19.000 de 01/01/2000 artículo 1."))
+      .toBe("Ley Nº 19.000 de 01/01/2000 artículo 1");
+  });
+
+  it("nota sin derogación devuelve null", () => {
+    expect(extraerDerogacion("TEXTO ORIGINAL: ver documento original.")).toBeNull();
+  });
+
+  it("null devuelve null", () => {
+    expect(extraerDerogacion(null)).toBeNull();
+  });
+
+  it("corta la cita antes de una nota siguiente 'TEXTO ORIGINAL:' pegada en el mismo campo notas", () => {
+    expect(extraerDerogacion(
+      "Derogado/s por: Decreto Ley Nº 15.688 de 30/11/1984 artículo 225. TEXTO ORIGINAL: Ley Nº 10.050 de 18/09/1941 artículo 126"
+    )).toBe("Decreto Ley Nº 15.688 de 30/11/1984 artículo 225");
+  });
+
+  it("corta la cita antes de una nota siguiente 'Redacción dada anteriormente por:'", () => {
+    expect(extraerDerogacion(
+      "Derogado/s por: Decreto Nº 411/992 de 31/08/1992 artículo 1. Redacción dada anteriormente por: Decreto Nº 577/991 de 28/10/1991 artículo 1."
+    )).toBe("Decreto Nº 411/992 de 31/08/1992 artículo 1");
+  });
+
+  it("NO corta en el punto de miles de un número de ley/decreto", () => {
+    expect(extraerDerogacion("Derogado/s por: Ley Nº 15.688 de 30/11/1984 artículo 225."))
+      .toBe("Ley Nº 15.688 de 30/11/1984 artículo 225");
   });
 });
 

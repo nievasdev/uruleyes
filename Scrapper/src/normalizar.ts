@@ -432,9 +432,9 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
       await cliente.query("DELETE FROM leyes_articulos WHERE fuente_id = $1", [fila.fuente_id]);
       for (const art of articulosFinales) {
         await cliente.query(
-          `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, notas, origen_texto)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [fila.fuente_id, art.ordinal, art.numero, art.texto, art.notas, art.origenTexto]
+          `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, notas, origen_texto, derogado_por)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [fila.fuente_id, art.ordinal, art.numero, art.texto, art.notas, art.origenTexto, art.derogadoPor]
         );
       }
 

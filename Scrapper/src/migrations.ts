@@ -357,6 +357,17 @@ const SQL_TABLAS = `
       NOT NULL DEFAULT 'actualizado'
       CHECK (origen_texto IN ('actualizado', 'original'));
 
+  -- Cita de la norma que IMPO declaró que derogó ESTE artículo puntual
+  -- (ver extraerDerogacion en normalizar-core.ts), NULL cuando IMPO no
+  -- declara derogación. OJO: NULL no implica vigencia — la vigencia la
+  -- decide el profesional, no esta columna (ver decisión "solo derogación
+  -- expresa"). Distinto de leyes.derogada_por, que es a nivel de NORMA
+  -- completa: acá se captura la derogación TOTAL de un artículo puntual
+  -- dentro de una norma que puede seguir vigente en el resto de su
+  -- articulado (ej. Ley Orgánica Militar, con casi todo su articulado
+  -- derogado artículo por artículo).
+  ALTER TABLE leyes_articulos ADD COLUMN IF NOT EXISTS derogado_por TEXT;
+
   CREATE TABLE IF NOT EXISTS busqueda_vocabulario (
       palabra TEXT PRIMARY KEY
   );

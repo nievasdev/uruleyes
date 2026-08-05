@@ -13,6 +13,7 @@ import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { buscarPendientes } from "../textos-originales";
+import { extraerDerogacion } from "../normalizar-core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -88,14 +89,20 @@ async function sembrar(pool: Pool): Promise<void> {
   );
 }
 
+// Un solo `afterAll` a nivel de archivo (no uno por describe): el pool es
+// compartido entre las dos suites de abajo, así que cerrarlo en el primer
+// describe rompería las queries de la segunda (que corre después, mismo
+// archivo, mismo pool).
+if (HAY_DB) {
+  afterAll(async () => {
+    await pool.end();
+  });
+}
+
 suite("buscarPendientes (integración)", () => {
   beforeAll(async () => {
     await ejecutarMigraciones();
     await sembrar(pool);
-  });
-
-  afterAll(async () => {
-    await pool.end();
   });
 
   it("devuelve los paths esperados, sin duplicados, y omite el ya completado", async () => {
@@ -118,4 +125,61 @@ suite("buscarPendientes (integración)", () => {
     const codigo = pendientes.find(p => p.path === "/bases/codigo-ejemplo/200-2000");
     expect(codigo?.url).toBe("https://www.impo.com.uy/bases/codigo-ejemplo/200-2000");
   });
+});
+
+/**
+ * Paridad extraerDerogacion (JS, normalizar-core.ts) <-> substring del
+ * backfill (scripts/backfill-derogado-por.sql): los dos motores de regex
+ * resuelven la "pereza" distinto (ver comentario largo del .sql — Postgres
+ * sigue la regla POSIX "leftmost-longest" incluso con cuantificadores
+ * marcados non-greedy), así que el mismo criterio conceptual ("cortar en el
+ * primer punto no seguido de un dígito") tuvo que implementarse con dos
+ * regex DISTINTAS para dar el mismo resultado. Este test corre ambas sobre
+ * `notas` representativas y falla si alguna vez se desincronizan de nuevo
+ * (fue exactamente lo que pasó dos veces durante el desarrollo: primero el
+ * SQL arrastraba basura de notas siguientes, después truncaba en un salto
+ * de línea interno a la cita).
+ */
+suite("paridad extraerDerogacion (JS) vs substring (SQL del backfill)", () => {
+  async function extraerConSql(notas: string): Promise<string | null> {
+    const r = await pool.query<{ cita: string | null }>(
+      `SELECT trim(both '.' from trim(regexp_replace(
+          substring($1::text from '(?i)derogad[oa]s?(?:/[oas]+)?\\s+por\\s*:\\s*((?:[^.]|\\.[0-9])*)'),
+          '\\s+', ' ', 'g'
+        ))) AS cita`,
+      [notas],
+    );
+    return r.rows[0].cita;
+  }
+
+  const casos: Array<[string, string]> = [
+    [
+      "cita con salto de línea en el medio (HTML de IMPO corta la línea ahí)",
+      "(*)Notas: \n\nDerogado/s por: Decreto Ley Nº\n15.688 de 30/11/1984 artículo 225.",
+    ],
+    [
+      "cita seguida de 'TEXTO ORIGINAL:'",
+      "Derogado/s por: Decreto Ley Nº 15.688 de 30/11/1984 artículo 225. TEXTO ORIGINAL: Ley Nº 10.050 de 18/09/1941 artículo 331.",
+    ],
+    [
+      "cita seguida de 'Redacción dada anteriormente por:'",
+      "Derogado/s por: Decreto Nº 411/992 de 31/08/1992 artículo 1. Redacción dada anteriormente por: Decreto Nº 577/991 de 28/10/1991 artículo 1.",
+    ],
+    [
+      "número de ley con punto de miles (no debe partirse ahí)",
+      "Derogado/s por: Ley Nº 13.637 de 21/12/1967 artículo 147.",
+    ],
+    [
+      "nota sin derogación",
+      "TEXTO ORIGINAL: Ley Nº 8569 de 1929 artículo 1.",
+    ],
+  ];
+
+  for (const [descripcion, notas] of casos) {
+    it(`da el mismo resultado que extraerDerogacion (JS) — ${descripcion}`, async () => {
+      const porJs = extraerDerogacion(notas);
+      const porSql = await extraerConSql(notas);
+      expect(porSql).toBe(porJs);
+    });
+  }
 });
