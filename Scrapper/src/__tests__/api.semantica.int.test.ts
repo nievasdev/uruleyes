@@ -273,4 +273,115 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     // pestaña — tiene que coincidir con lo que efectivamente lista.
     expect(sinTipo.body.conteos.ley).toBe(soloLey.body.total);
   });
+
+  /**
+   * Invariante badge ↔ pestaña, extendido a ley y decreto (el de
+   * Constitución ya está cubierto arriba). El badge que muestra /leyes
+   * (`conteos.ley`/`conteos.decreto`, vía tamanoListaTipo) tiene que
+   * coincidir EXACTO con lo que la pestaña realmente trae al abrirse
+   * (`?tipo=ley`/`?tipo=decreto`) — si no, el usuario ve un número en el
+   * badge distinto de la lista que se abre. El corpus incluye una norma de
+   * cada tipo que entra SOLO por embedding (sin solapamiento textual con la
+   * query), que es justo el escenario donde este invariante se rompía antes
+   * de hibridizar /api/buscar/leyes (Track B).
+   */
+  it("invariante badge ↔ pestaña con semántica activa: conteos.ley/decreto de /leyes == total de /leyes?tipo=ley|decreto", async () => {
+    // OJO: nada de "inquilino"/"alquiler" (ni variantes) en los textos — el
+    // stemmer de spanish_unaccent los emparentaría con la query por FTS
+    // real, arruinando la precondición (deben matchear SOLO por el
+    // embedding mockeado).
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, embedding)
+       VALUES ('parlamento-ley-40000', 40000, 'Ley sin relación textual con la query', '2022-02-01',
+               'Disposición sobre habilitación de plantas industriales pesqueras.', 'completo', $1)`,
+      [vectorALiteral(VECTOR_FIJO)],
+    );
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso, embedding)
+       VALUES ('impo-decreto-400-2022', 400, 'Decreto sin relación textual con la query', 'decreto', '2022-03-01',
+               'Reglamentación de horarios de atención al público en oficinas portuarias.', 'completo', $1)`,
+      [vectorALiteral(VECTOR_FIJO)],
+    );
+
+    const q = "inquilino que no paga el alquiler";
+    const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    expect(leyes.status).toBe(200);
+    expect(leyes.body.semantica).toBe(true);
+
+    const soloLey = await request(app).get("/api/buscar/leyes?tipo=ley&q=" + encodeURIComponent(q));
+    const soloDecreto = await request(app).get("/api/buscar/leyes?tipo=decreto&q=" + encodeURIComponent(q));
+    expect(soloLey.status).toBe(200);
+    expect(soloDecreto.status).toBe(200);
+
+    // Precondiciones del test: ambas normas deben entrar como candidatas
+    // puramente semánticas (si esto fallara, el resto no prueba nada).
+    expect(soloLey.body.data.some((l: { fuente_id: string }) => l.fuente_id === "parlamento-ley-40000")).toBe(true);
+    expect(soloDecreto.body.data.some((l: { fuente_id: string }) => l.fuente_id === "impo-decreto-400-2022")).toBe(true);
+
+    expect(leyes.body.conteos.ley).toBe(soloLey.body.total);
+    expect(leyes.body.conteos.decreto).toBe(soloDecreto.body.total);
+  });
+
+  /**
+   * Nivel "sin comillas" de tamanoListaTipo (server.ts): la cascada
+   * and→or de la ventana FTS de contarPorTipo profundiza a un nivel extra
+   * "sin comillas" cuando la ventana FTS quedó vacía Y la query original
+   * traía una frase entre comillas — mismo criterio que computarLeyes()
+   * para la lista propiamente dicha (ver "frase exacta entre comillas y
+   * cascada 'sin comillas'" en api.int.test.ts). Sin esa profundización,
+   * conteos.ley quedaría en 0 aunque ?tipo=ley sí traiga resultados (por
+   * las palabras sueltas de la frase), rompiendo el invariante badge ↔
+   * pestaña.
+   */
+  it("conteo por tipo profundiza la cascada 'sin comillas': frase entre comillas que no matchea literal pero cuyas palabras sueltas sí → conteos.ley > 0", async () => {
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+       VALUES ('parlamento-ley-45000', 45000, 'Ley de proteccion animal', '2021-08-01',
+               'La proteccion de los animales domesticos es responsabilidad municipal.', 'completo')`,
+    );
+
+    // "proteccion domesticos" no aparece literal en ese orden (el texto dice
+    // "animales domesticos" y "proteccion de los animales"), pero ambas
+    // palabras sueltas existen en el corpus: el AND con comillas no matchea
+    // nada por FTS (ftsVacio=true) y, al tratarse de una frase entre
+    // comillas indivisible para reescribirComoOr, tampoco hay retry OR — el
+    // fallback "sin comillas" es lo único que puede traer resultados.
+    const q = '"proteccion domesticos"';
+    const soloLey = await request(app).get("/api/buscar/leyes?tipo=ley&q=" + encodeURIComponent(q));
+    expect(soloLey.status).toBe(200);
+    expect(soloLey.body.modo).toBe("sin_comillas");
+    expect(soloLey.body.total).toBeGreaterThan(0);
+
+    const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    expect(leyes.status).toBe(200);
+    expect(leyes.body.conteos.ley).toBeGreaterThan(0);
+    expect(leyes.body.conteos.ley).toBe(soloLey.body.total);
+  });
+
+  /**
+   * Regresión: tamanoListaTipo (badges, contarPorTipo en server.ts) tenía
+   * una guarda `!rc.ftsVacio || union(rc) > 0` que cortaba la cascada ANTES
+   * de profundizar a "sin comillas" apenas ya había candidatos puramente
+   * semánticos para tipo=ley en el corpus, mientras computarLeyes() (el
+   * listado real de `?tipo=T`) profundiza mirando solo `ftsVacio` — el
+   * badge anunciaba 2 resultados y la pestaña mostraba 3. La precondición
+   * de este test es que el corpus YA tenga candidatos semánticos para
+   * tipo=ley (por eso va al final del archivo, después de los tests que
+   * siembran `leyes.embedding`): con el fix, la profundización a "sin
+   * comillas" depende solo de `ftsVacio`, igual en ambos caminos.
+   */
+  it("badge ↔ pestaña con frase entre comillas Y candidatos semánticos previos: el conteo por tipo profundiza igual a 'sin comillas'", async () => {
+    await pool.query(
+      `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+       VALUES ('parlamento-ley-46000', 46000, 'Ley de sanidad vegetal', '2021-09-01',
+               'La sanidad de los cultivos horticolas es competencia nacional.', 'completo')`,
+    );
+    const q = '"sanidad horticolas"';
+    const soloLey = await request(app).get("/api/buscar/leyes?tipo=ley&q=" + encodeURIComponent(q));
+    const leyes = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(q));
+    expect(soloLey.status).toBe(200);
+    expect(leyes.status).toBe(200);
+    expect(soloLey.body.modo).toBe("sin_comillas");
+    expect(leyes.body.conteos.ley).toBe(soloLey.body.total);
+  });
 });

@@ -925,21 +925,27 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     const union = (rc: ResultadoCascadaLeyes) => new Set([...rc.ftsIds, ...rc.semIds]).size;
 
     // Nivel and→or (cascadaLeyes ya hace el and→or interno).
-    let rc = await corrida(planOriginal.texto as string, planOriginal.textoOr, planOriginal.fn as FnTsquery, interpOriginal);
-    if (!rc.ftsVacio || union(rc) > 0) return union(rc);
+    const rc = await corrida(planOriginal.texto as string, planOriginal.textoOr, planOriginal.fn as FnTsquery, interpOriginal);
 
-    // Nivel sin_comillas (solo si la query original traía una frase entre comillas).
-    if (fraseExactaOriginal) {
+    // Profundizar a "sin comillas" depende SOLO de ftsVacio (+ que la query
+    // original traiga una frase entre comillas), igual que computarLeyes: que
+    // la rama semántica haya traído candidatos NO es motivo para no
+    // reinterpretar, porque la pestaña (?tipo=T) sí los reinterpreta y
+    // terminaría mostrando más resultados que los que anuncia este badge.
+    if (rc.ftsVacio && fraseExactaOriginal) {
       // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
       // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
       const interpSC = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
       const planSC = planificarTsquery(interpSC);
       if (planSC.texto && planSC.fn) {
-        rc = await corrida(planSC.texto, planSC.textoOr, planSC.fn as FnTsquery, interpSC);
-        return union(rc);
+        const rcSC = await corrida(planSC.texto, planSC.textoOr, planSC.fn as FnTsquery, interpSC);
+        return union(rcSC);
       }
+      // Sin comillas no quedó texto (frase de puras stopwords): computarLeyes
+      // revierte y conserva el resultado de la vía CON comillas, así que acá
+      // se devuelve el de `rc`, no 0.
     }
-    return 0;
+    return union(rc);
   }
 
   /**
