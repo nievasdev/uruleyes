@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#
+# pre-commit — corre la verificación completa (typecheck + lint + unit) del
+# backend antes de cada commit, para no dejar pasar en silencio roturas como
+# la del CI: un test unitario importando db.ts (que exige DATABASE_URL) hizo
+# fallar TODO el suite unit en CI, y localmente no se notaba porque
+# Scrapper/.env tiene esa variable seteada.
+#
+# Este hook vive versionado en .githooks/ (git no ejecuta hooks de un
+# directorio versionado por defecto). Para activarlo en un clon:
+#
+#     git config core.hooksPath .githooks
+#
+# Se puede saltear puntualmente (ej. un commit WIP) con:
+#
+#     git commit --no-verify
+#
+set -uo pipefail
+
+RAIZ="$(git rev-parse --show-toplevel)"
+cd "$RAIZ" || exit 1
+
+./test-all.sh
+CODIGO=$?
+
+if [ "$CODIGO" -ne 0 ]; then
+  printf '\n✗ pre-commit: ./test-all.sh falló (typecheck/lint/unit) — commit abortado.\n'
+  printf '  Corregí lo que reporta arriba y volvé a intentar.\n'
+  printf '  Si es una excepción justificada (ej. un commit WIP), salteá el hook con:\n'
+  printf '      git commit --no-verify\n'
+  exit "$CODIGO"
+fi
+
+exit 0

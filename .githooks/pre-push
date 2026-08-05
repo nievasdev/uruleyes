@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+#
+# pre-push — corre la verificación completa (typecheck + lint + unit +
+# integración) del backend, y además dos chequeos de "el deploy no va a
+# fallar", antes de cada push:
+#
+#   1. ./test-all.sh --int  (typecheck + lint + unit + integración, ~13s)
+#   2. npm ci --dry-run en Scrapper/ — detecta package.json/package-lock.json
+#      desincronizados (~0,8s)
+#   3. docker build de la imagen del API en Scrapper/ — confirma que el
+#      Dockerfile compila (décimas de segundo con la cache caliente)
+#
+# Total con cache caliente: ~18s (medido end-to-end).
+#
+# La imagen `uruleyes-prepush:latest` se DEJA en el disco a propósito: es la
+# que sostiene la cache de capas. Borrarla (docker rmi) libera las capas y el
+# próximo push paga un rebuild completo — medido: 2m15s contra 0,2s. Si
+# necesitás el espacio, borrala a mano sabiendo ese costo.
+#
+# ADVERTENCIA DE COSTO: si `package-lock.json` cambió, la capa `npm ci` del
+# Dockerfile se invalida y el build tarda VARIOS MINUTOS igual (onnxruntime
+# y sharp compilan con toolchains nativas). Es esperable en ese caso — no
+# hay que frenarse, y para no esperar está `git push --no-verify`.
+#
+# Este chequeo de build NO reemplaza al canario de `deploy.sh`: el canario
+# levanta el container real contra la DB y el entorno de prod, con rollback
+# automático si algo falla en runtime. Acá solo se valida que la imagen
+# COMPILE — nada de eso se prueba en este hook.
+#
+# Corre MÁS que el pre-commit: el pre-commit es el ciclo rápido de cada
+# commit (typecheck + lint + unit, ~7s), pensado para no frenar el flujo
+# mientras se trabaja. Antes de publicar (push) conviene pagar el costo
+# extra e incluir los tests de integración contra el Postgres efímero y los
+# chequeos de deploy, porque es justamente lo que después va a correr el CI
+# y el deploy — mejor enterarse acá que ahí.
+#
+# NO incluye `--load`: los tests de carga necesitan el API corriendo y
+# tardan minutos, no tienen sentido en un hook local.
+#
+# Este hook vive versionado en .githooks/ (git no ejecuta hooks de un
+# directorio versionado por defecto). Para activarlo en un clon:
+#
+#     git config core.hooksPath .githooks
+#
+# Se puede saltear puntualmente (ej. un push urgente) con:
+#
+#     git push --no-verify
+#
+set -uo pipefail
+
+# git invoca pre-push con (remote, url) como argumentos y pasa los refs por
+# stdin (una línea por ref: local_ref local_sha remote_ref remote_sha). No
+# los necesitamos, pero no hay que romper el protocolo: no tocamos $1/$2 y
+# no leemos ni consumimos stdin (dejarlo intacto no cuelga el hook).
+
+RAIZ="$(git rev-parse --show-toplevel)"
+cd "$RAIZ" || exit 1
+
+AZUL=$'\e[36m'; AMAR=$'\e[33m'; FIN=$'\e[0m'
+
+./test-all.sh --int
+CODIGO=$?
+
+if [ "$CODIGO" -ne 0 ]; then
+  printf '\n✗ pre-push: ./test-all.sh --int falló (typecheck/lint/unit/integración) — push abortado.\n'
+  printf '  Corregí lo que reporta arriba y volvé a intentar.\n'
+  printf '  Si es una excepción justificada, salteá el hook con:\n'
+  printf '      git push --no-verify\n'
+  exit "$CODIGO"
+fi
+
+# ── 2. lockfile en sync ─────────────────────────────────────────────────────
+printf '\n%s━━━ lockfile en sync (npm ci --dry-run) ━━━%s\n' "$AZUL" "$FIN"
+if ( cd "$RAIZ/Scrapper" && npm ci --dry-run ) >/dev/null; then
+  printf '✓ lockfile en sync\n'
+else
+  printf '\n✗ pre-push: package.json y package-lock.json están desincronizados — push abortado.\n'
+  printf '  El "npm ci" del Dockerfile va a fallar en el deploy con este lockfile.\n'
+  printf '  Corré "npm install" en Scrapper/ para regenerarlo y commiteá el lockfile actualizado.\n'
+  printf '  Si es una excepción justificada, salteá el hook con:\n'
+  printf '      git push --no-verify\n'
+  exit 1
+fi
+
+# ── 3. la imagen del API se construye ───────────────────────────────────────
+printf '\n%s━━━ build de la imagen Docker del API ━━━%s\n' "$AZUL" "$FIN"
+if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+  printf '%s⚠ docker no está disponible (comando ausente o el daemon no responde) — se saltea el chequeo de build de imagen.%s\n' "$AMAR" "$FIN"
+  exit 0
+fi
+
+if ( cd "$RAIZ/Scrapper" && docker build -t uruleyes-prepush:latest . ); then
+  printf '✓ build de la imagen Docker del API\n'
+  # La imagen NO se borra: sostiene la cache de capas (ver encabezado).
+else
+  printf '\n✗ pre-push: el build de la imagen Docker del API falló — push abortado.\n'
+  printf '  El deploy va a fallar de la misma forma: revisá el Dockerfile / la salida de arriba.\n'
+  printf '  Si package-lock.json cambió, este build puede haber tardado VARIOS MINUTOS por la\n'
+  printf '  recompilación de onnxruntime/sharp — no es un cuelgue, es esperado.\n'
+  printf '  Si es una excepción justificada, salteá el hook con:\n'
+  printf '      git push --no-verify\n'
+  exit 1
+fi
+
+exit 0
