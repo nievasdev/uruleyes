@@ -517,11 +517,21 @@ const PESO_RAMA_SEMANTICA = floatEnv("BUSCAR_PESO_RAMA_SEMANTICA", 0.5);
  * semántica de leyes en CERO candidatos (medido el 2026-07-31 con
  * scripts/eval-ranking.ts sobre un snapshot de prod: "alquiler inquilino
  * paga" devolvía 150 resultados, todos origen 'fts'). De ahí que la unidad
- * NORMA tenga sus propias perillas. El default es el valor de artículos,
- * así que el comportamiento no cambia hasta setear las env explícitamente.
+ * NORMA tenga sus propias perillas — el default tiene que ser el valor
+ * correcto para ESTA unidad, no el heredado de artículos.
+ *
+ * PESO_RAMA_SEMANTICA_LEYES default es 0.25 (no hereda el 0.5 de artículos):
+ * `leyes.embedding` solo cubre ~7,5% del corpus (3.203 de 42.458 normas —
+ * el backfill de resúmenes sigue en curso), contra el 100% de los artículos,
+ * así que la rama semántica de leyes solo puede proponer normas de esa
+ * fracción embebida. Medido el 2026-08-05 sobre las 50 queries reales más
+ * frecuentes: con 0.5 la ley 14219 (Arrendamientos Urbanos) queda FUERA del
+ * top-5 de "arrendamiento", desplazada por leyes modernas periféricas que sí
+ * están embebidas; con 0.25 vuelve a aparecer. Subir este valor a medida que
+ * el backfill de resúmenes avance y la cobertura de `leyes.embedding` crezca.
  */
 const UMBRAL_SIM_SEMANTICA_LEYES = floatEnv("BUSCAR_UMBRAL_SIM_SEMANTICA_LEYES", UMBRAL_SIM_SEMANTICA);
-const PESO_RAMA_SEMANTICA_LEYES = floatEnv("BUSCAR_PESO_RAMA_SEMANTICA_LEYES", PESO_RAMA_SEMANTICA);
+const PESO_RAMA_SEMANTICA_LEYES = floatEnv("BUSCAR_PESO_RAMA_SEMANTICA_LEYES", 0.25);
 const CANDIDATOS_SEMANTICA_LEYES = intEnv("BUSCAR_CANDIDATOS_SEMANTICA_LEYES", CANDIDATOS_SEMANTICA);
 /**
  * Factor que multiplica el score de una norma derogada en las búsquedas

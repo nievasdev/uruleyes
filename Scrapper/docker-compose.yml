@@ -37,6 +37,26 @@ services:
       # (bloqueaba cada git pull del deploy); acá queda como corresponde.
       ADMIN_KEY: ${ADMIN_KEY:-}
       CLIENT_SECRET: ${CLIENT_SECRET:-}
+      # Perillas de ranking (búsqueda híbrida FTS+semántica): opcionales,
+      # sin ellas server.ts usa sus defaults hardcodeados.
+      BUSCAR_CANDIDATOS_FTS: ${BUSCAR_CANDIDATOS_FTS:-}
+      BUSCAR_CANDIDATOS_SEMANTICA: ${BUSCAR_CANDIDATOS_SEMANTICA:-}
+      BUSCAR_CANDIDATOS_SEMANTICA_LEYES: ${BUSCAR_CANDIDATOS_SEMANTICA_LEYES:-}
+      BUSCAR_PESO_RAMA_SEMANTICA: ${BUSCAR_PESO_RAMA_SEMANTICA:-}
+      BUSCAR_PESO_RAMA_SEMANTICA_LEYES: ${BUSCAR_PESO_RAMA_SEMANTICA_LEYES:-}
+      BUSCAR_RRF_K: ${BUSCAR_RRF_K:-}
+      BUSCAR_UMBRAL_SIM_SEMANTICA: ${BUSCAR_UMBRAL_SIM_SEMANTICA:-}
+      BUSCAR_UMBRAL_SIM_SEMANTICA_LEYES: ${BUSCAR_UMBRAL_SIM_SEMANTICA_LEYES:-}
+      # Límites de carga: opcionales, sin ellas server.ts usa sus defaults hardcodeados.
+      CACHE_LEY_TTL_MS: ${CACHE_LEY_TTL_MS:-}
+      MAX_BUSQUEDAS_POR_MINUTO: ${MAX_BUSQUEDAS_POR_MINUTO:-}
+      MAX_INFLIGHT_BUSQUEDA: ${MAX_INFLIGHT_BUSQUEDA:-}
+      MAX_INFLIGHT_LEY: ${MAX_INFLIGHT_LEY:-}
+      # FEEDBACK_SALT: se expone para poder setearlo, pero TODAVÍA NO está
+      # definido en el .env de prod — cambiarlo invalida los ip_hash ya
+      # guardados (rompe el dedup de votos de feedback y la continuidad de
+      # busquedas_log). Es una decisión aparte, no tomarla acá de rebote.
+      FEEDBACK_SALT: ${FEEDBACK_SALT:-}
     # En Linux, "host.docker.internal" no existe por defecto (es una
     # convención de Docker Desktop en Mac/Windows); esto la habilita
     # para llegar al Postgres del host.
