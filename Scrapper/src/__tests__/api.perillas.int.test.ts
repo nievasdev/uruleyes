@@ -133,6 +133,48 @@ suite("API de integración — perillas de similitud semántica y ventana FTS", 
     expect(r.body.totalCoincidencias).toBe(4);
   });
 
+  it("registra en busquedas_log.total el totalCoincidencias honesto, no el total navegable truncado", async () => {
+    // Antes de la búsqueda híbrida, busquedas_log.total guardaba un count
+    // exacto — para no romper la comparabilidad con el histórico (y porque
+    // /api/admin/busquedas/agregados calcula su métrica de "sin resultados"
+    // sobre esta columna: total = 0), server.ts debe seguir registrando el
+    // conteo honesto de coincidencias, no el tamaño de la página navegable
+    // (que la ventana FTS puede truncar). Canal PÚBLICO: el admin
+    // deliberadamente no loguea (ver suite de api.int.test.ts).
+    //
+    // Palabra propia (no "despido", ya usado por otro test de este archivo)
+    // para que la q sea única e irrepetible: así se puede filtrar
+    // busquedas_log por q sin pisarse con otras filas y sin depender de
+    // "la última insertada" (ese patrón de count/orden es justo lo flaky que
+    // se corrigió en api.int.test.ts). 3 leyes con BUSCAR_CANDIDATOS_FTS=2
+    // reproducen la misma truncación: total=2 (ventana) vs
+    // totalCoincidencias=3 (recuento exacto).
+    const palabra = `arrendaticioxyz${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    for (let i = 0; i < 3; i++) {
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, $2, 'Ley de prueba de logueo honesto', '2020-01-01', $3, 'completo')`,
+        [`parlamento-ley-log-honesto-${i}-${palabra}`, 70001 + i, `Regula el ${palabra} en todo el territorio.`],
+      );
+    }
+
+    const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(palabra)}`);
+    expect(r.status).toBe(200);
+    expect(r.body.total).toBe(2);
+    expect(r.body.totalCoincidencias).toBe(3);
+
+    // Fire-and-forget: puede tardar un instante en insertarse tras res.json().
+    let fila: { total: number } | undefined;
+    for (let i = 0; i < 20 && !fila; i++) {
+      await new Promise(res => setTimeout(res, 25));
+      const filas = await pool.query("SELECT total FROM busquedas_log WHERE q = $1", [palabra]);
+      fila = filas.rows[0];
+    }
+    expect(fila).toBeDefined();
+    expect(fila!.total).toBe(r.body.totalCoincidencias);
+    expect(fila!.total).not.toBe(r.body.total);
+  });
+
   it("BUSCAR_UMBRAL_SIM_SEMANTICA_LEYES=0.9 vs UMBRAL_SIM_SEMANTICA=0.85: cada endpoint usa SU perilla", async () => {
     // Este es el test que fija que /api/buscar/articulos y /api/buscar/leyes
     // usan cada uno su propia perilla de umbral semántico: si un refactor

@@ -202,6 +202,18 @@ export function hashIp(ip: string): string {
  * de res.json() (nunca antes, nunca con await) para que un fallo o una
  * lentitud del INSERT jamás afecten la respuesta al cliente. El catch solo
  * loguea a consola.
+ *
+ * `total` debe ser siempre el conteo de COINCIDENCIAS reales (equivalente al
+ * `count(*)` exacto que se guardaba antes de la búsqueda híbrida), NUNCA el
+ * tamaño de la lista navegable devuelta al cliente — en /api/buscar/leyes y
+ * /api/buscar/articulos eso significa pasar `resultado.totalCoincidencias`,
+ * no `resultado.total` (la ventana de candidatos, topeada a ~250). Así la
+ * columna significa lo mismo en los cuatro endpoints y sigue siendo
+ * comparable con lo que se registró antes de la híbrida. El único consumidor
+ * real de esta columna hoy es la métrica `total = 0` ("sin resultados") de
+ * /api/admin/busquedas/agregados, que es insensible a esta diferencia (ambos
+ * valores dan 0 exactamente en el mismo caso) — pero la magnitud sí cambia
+ * en el resto de los casos, y por eso importa cuál de los dos se guarda acá.
  */
 function registrarBusqueda(
   req: express.Request,
@@ -1153,7 +1165,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     totalCoincidencias: resultado.totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  if (registrarLog) registrarBusqueda(req, "leyes", q, modo, resultado.total);
+  if (registrarLog) registrarBusqueda(req, "leyes", q, modo, resultado.totalCoincidencias);
   };
 }
 
@@ -1497,7 +1509,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     totalCoincidencias: resultado.totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  if (registrarLog) registrarBusqueda(req, "articulos", q, modo, resultado.total);
+  if (registrarLog) registrarBusqueda(req, "articulos", q, modo, resultado.totalCoincidencias);
   };
 }
 

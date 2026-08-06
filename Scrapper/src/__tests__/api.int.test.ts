@@ -1266,13 +1266,20 @@ suite("API de integración (/api/*)", () => {
     });
 
     it("no contamina busquedas_log: una búsqueda por el canal admin no inserta fila", async () => {
-      const antes = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
+      // q única e irrepetible: contamos filas de ESA query puntual, no el
+      // total global de la tabla. registrarBusqueda() es fire-and-forget
+      // (sin await, deliberado para no hacer esperar al usuario), así que el
+      // INSERT de un test ANTERIOR puede aterrizar dentro de la ventana de
+      // 400ms de este test y contaminar un conteo global (flake real visto
+      // ~1 cada 20 corridas: "expected 48 to be 47"). Filtrando por q propia
+      // el assert queda inmune a lo que hagan/inserten los demás tests.
+      const qUnica = `__test-no-contamina-admin-${Date.now()}-${Math.random()}`;
 
       // pageSize propio para no pegarle a cacheBusquedaMw con una URL ya
       // pedida (un HIT de caché tampoco pasaría por registrarBusqueda, pero
       // así el test no depende de ese detalle de implementación).
       await request(app)
-        .get("/api/admin/buscar/leyes?q=despido&pageSize=13")
+        .get(`/api/admin/buscar/leyes?q=${encodeURIComponent(qUnica)}&pageSize=13`)
         .set("X-Admin-Key", ADMIN_KEY);
 
       // Fire-and-forget invertido: en vez de esperar a que el count SUBA
@@ -1280,8 +1287,10 @@ suite("API de integración (/api/*)", () => {
       // rato prudencial y confirmamos que NO subió — si registrarBusqueda
       // se llamara igual, el INSERT ya habría entrado en esta ventana.
       await new Promise(r => setTimeout(r, 400));
-      const despues = (await pool.query("SELECT count(*)::int AS n FROM busquedas_log")).rows[0].n as number;
-      expect(despues).toBe(antes);
+      const despues = (
+        await pool.query("SELECT count(*)::int AS n FROM busquedas_log WHERE q = $1", [qUnica])
+      ).rows[0].n as number;
+      expect(despues).toBe(0);
     });
 
     it("sin X-Admin-Key → 401", async () => {
