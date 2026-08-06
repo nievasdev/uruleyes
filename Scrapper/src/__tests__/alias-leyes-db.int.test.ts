@@ -1,11 +1,13 @@
 /**
- * Test de INTEGRACIÓN de recargarAliasLeyes (src/alias-leyes-db.ts) contra un
+ * Test de INTEGRACIÓN de recargarAliasLeyes (src/alias-leyes-db.ts) y de la
+ * siembra de alias_leyes (src/migrations.ts, sembrarAliasLeyes) contra un
  * Postgres real. Mismo patrón que los demás *.int.test.ts: se auto-saltea
  * sin TEST_DATABASE_URL, corre con vitest.int.config.ts.
  *
- * Cubre el puente tabla <-> memoria: siembra (solo si la tabla está vacía,
- * respetando la columna que corresponda según typeof), la guarda WHERE NOT
- * EXISTS (no revive alias borrados) y la carga a memoria (setAliasLeyes).
+ * Cubre dos cosas separadas: la siembra desde ALIAS_LEYES vía
+ * ejecutarMigraciones() (cada entrada en su columna, ON CONFLICT DO NOTHING
+ * — no pisa ediciones a mano ni mata alias agregados aparte) y el puente
+ * tabla -> memoria de recargarAliasLeyes() (ya no siembra nada, solo lee).
  *
  * ALIAS_LEYES se importa como un objeto (no una función) — busqueda.ts lo
  * exporta `export const`, así que la referencia es fija pero sus propiedades
@@ -42,59 +44,73 @@ suite("recargarAliasLeyes (alias-leyes-db.ts)", () => {
 
   afterAll(async () => {
     reemplazarAliasLeyes(ALIAS_LEYES_ORIGINAL);
+    // TRUNCATE + ejecutarMigraciones() (no solo recargarAliasLeyes, que ya
+    // no siembra) para que la tabla quede repoblada con el mapa real, tal
+    // como la esperan otros *.int.test.ts que corren después.
     await pool.query(`TRUNCATE alias_leyes`);
+    await ejecutarMigraciones();
     await recargarAliasLeyes();
   });
 
-  it("siembra mixta con la tabla vacía: cada entrada queda en SU columna (numero_ley o fuente_id) con la otra en NULL", async () => {
-    await pool.query(`TRUNCATE alias_leyes`);
-    reemplazarAliasLeyes({
-      "termino numero test": 20000,
-      "termino fuente test": "impo-codigo-alias-test",
-    });
+  it("ejecutarMigraciones() siembra alias_leyes desde ALIAS_LEYES, cada entrada en SU columna", async () => {
+    // ALIAS_LEYES real (no reemplazado): alcanza con verificar que después
+    // de migrar, cada alias del mapa hardcodeado está en la tabla y respeta
+    // el CHECK alias_leyes_un_solo_destino (nunca las dos columnas a la vez).
+    const terminos = Object.keys(ALIAS_LEYES);
+    expect(terminos.length).toBeGreaterThan(0);
 
-    await recargarAliasLeyes();
+    await ejecutarMigraciones();
 
     const { rows } = await pool.query<{ termino: string; numero_ley: number | null; fuente_id: string | null }>(
-      `SELECT termino, numero_ley, fuente_id FROM alias_leyes WHERE termino IN ($1, $2)`,
-      ["termino numero test", "termino fuente test"]
+      `SELECT termino, numero_ley, fuente_id FROM alias_leyes WHERE termino = ANY($1::text[])`,
+      [terminos]
     );
-    const filaNumero = rows.find(r => r.termino === "termino numero test");
-    const filaFuente = rows.find(r => r.termino === "termino fuente test");
-    expect(filaNumero).toBeDefined();
-    expect(filaNumero!.numero_ley).toBe(20000);
-    expect(filaNumero!.fuente_id).toBeNull();
-    expect(filaFuente).toBeDefined();
-    expect(filaFuente!.numero_ley).toBeNull();
-    expect(filaFuente!.fuente_id).toBe("impo-codigo-alias-test");
+    expect(rows.length).toBe(terminos.length);
+    for (const fila of rows) {
+      const valorEsperado = ALIAS_LEYES[fila.termino];
+      if (typeof valorEsperado === "number") {
+        expect(fila.numero_ley).toBe(valorEsperado);
+        expect(fila.fuente_id).toBeNull();
+      } else {
+        expect(fila.fuente_id).toBe(valorEsperado);
+        expect(fila.numero_ley).toBeNull();
+      }
+    }
   });
 
-  it("guarda WHERE NOT EXISTS: con la tabla NO vacía, recargarAliasLeyes() no inserta nada nuevo", async () => {
-    // Intencional: evita que un alias borrado desde el panel resucite en
-    // cada reinicio del server (la siembra desde ALIAS_LEYES solo corre
-    // cuando la tabla está VACÍA, nunca "completa" los faltantes). Es
-    // exactamente lo que hace que los 27 alias de códigos no se siembren
-    // en prod, donde la tabla ya tiene filas (la LUC entre otras) —
-    // decisión pendiente sobre cómo poblarlos, no es un bug a arreglar acá.
-    await pool.query(`TRUNCATE alias_leyes`);
+  it("re-ejecutar las migraciones no pisa un alias de la lista base editado a mano", async () => {
+    const [termino] = Object.keys(ALIAS_LEYES);
+    // Lo edito a mano a un numero_ley distinto del hardcodeado.
     await pool.query(
-      `INSERT INTO alias_leyes (termino, numero_ley, fuente_id) VALUES ($1, $2, NULL)`,
-      ["preexistente", 20000]
+      `UPDATE alias_leyes SET numero_ley = 99999, fuente_id = NULL WHERE termino = $1`,
+      [termino]
     );
-    reemplazarAliasLeyes({
-      "termino que no deberia entrar": "impo-codigo-no-deberia-entrar",
-    });
 
-    await recargarAliasLeyes();
+    await ejecutarMigraciones();
+
+    const { rows } = await pool.query<{ numero_ley: number | null }>(
+      `SELECT numero_ley FROM alias_leyes WHERE termino = $1`,
+      [termino]
+    );
+    expect(rows[0].numero_ley).toBe(99999);
+  });
+
+  it("un alias agregado a mano que no está en ALIAS_LEYES sobrevive a re-migrar", async () => {
+    await pool.query(
+      `INSERT INTO alias_leyes (termino, numero_ley, fuente_id) VALUES ($1, $2, NULL)
+       ON CONFLICT (termino) DO NOTHING`,
+      ["termino agregado a mano test", 20000]
+    );
+
+    await ejecutarMigraciones();
 
     const { rows } = await pool.query(
       `SELECT termino FROM alias_leyes WHERE termino = $1`,
-      ["termino que no deberia entrar"]
+      ["termino agregado a mano test"]
     );
-    expect(rows.length).toBe(0);
+    expect(rows.length).toBe(1);
 
-    const total = await pool.query(`SELECT count(*)::int AS n FROM alias_leyes`);
-    expect(total.rows[0].n).toBe(1);
+    await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, ["termino agregado a mano test"]);
   });
 
   it("carga a memoria: el mapa que arma setAliasLeyes tiene number para numero_ley y string para fuente_id", async () => {

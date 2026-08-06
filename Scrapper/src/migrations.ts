@@ -7,6 +7,7 @@
  */
 
 import { pool } from "./db";
+import { ALIAS_LEYES } from "./busqueda";
 
 /**
  * Extensión unaccent + configuración FTS 'spanish_unaccent'
@@ -573,11 +574,52 @@ const SQL_VECTOR = `
       ON sentencias USING hnsw (embedding vector_cosine_ops);
 `;
 
+/**
+ * Siembra `alias_leyes` desde el mapa hardcodeado ALIAS_LEYES (busqueda.ts).
+ * Va ACÁ y no en alias-leyes-db.ts (que antes tenía esta misma lógica con
+ * una guarda `WHERE NOT EXISTS (SELECT 1 FROM alias_leyes)`) porque esa
+ * guarda solo sembraba con la tabla TOTALMENTE vacía: en prod la tabla ya
+ * tenía 6 filas (los alias de la LUC) desde antes de que existiera esta
+ * siembra, así que nunca corría — el feature quedaba muerto en silencio
+ * salvo que alguien corriera un script a mano contra prod. Las migraciones,
+ * en cambio, corren en TODO arranque del server, en cualquier entorno, sin
+ * pasos manuales: así la lista base queda garantizada siempre.
+ *
+ * Semántica (decidida explícitamente, no un efecto colateral): ALIAS_LEYES
+ * es la lista base gestionada por código; el panel interno agrega y edita
+ * ENCIMA vía /api/admin/alias. El ON CONFLICT DO NOTHING hace que un alias
+ * de la lista base editado a mano NO se pise en el próximo arranque — pero
+ * si se BORRA desde el panel, vuelve a aparecer en el próximo arranque
+ * (la migración no sabe que fue borrado, solo que falta). Eso es aceptado:
+ * son alias ya probados, no algo que tenga sentido borrar permanentemente.
+ * Cada entrada va a numero_ley o a fuente_id según typeof, nunca las dos
+ * (mismo CHECK alias_leyes_un_solo_destino de SQL_ALIAS_LEYES_AUTOCURA).
+ */
+async function sembrarAliasLeyes(): Promise<void> {
+  const terminos = Object.keys(ALIAS_LEYES);
+  if (terminos.length === 0) return;
+  const numerosLey = terminos.map(t => {
+    const v = ALIAS_LEYES[t];
+    return typeof v === "number" ? v : null;
+  });
+  const fuenteIds = terminos.map(t => {
+    const v = ALIAS_LEYES[t];
+    return typeof v === "string" ? v : null;
+  });
+  await pool.query(
+    `INSERT INTO alias_leyes (termino, numero_ley, fuente_id)
+     SELECT * FROM unnest($1::text[], $2::int[], $3::text[])
+     ON CONFLICT (termino) DO NOTHING`,
+    [terminos, numerosLey, fuenteIds]
+  );
+}
+
 export async function ejecutarMigraciones(): Promise<void> {
   await pool.query(SQL_FTS_CONFIG);
   await pool.query(SQL_FEEDBACK_AUTOCURA);
   await pool.query(SQL_ALIAS_LEYES_AUTOCURA);
   await pool.query(SQL_TABLAS);
+  await sembrarAliasLeyes();
   try {
     await pool.query(SQL_VECTOR);
   } catch (err) {
