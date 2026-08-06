@@ -19,15 +19,23 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { recargarSinonimosSeguro } from "./sinonimos-db";
 import { recargarAliasLeyesSeguro } from "./alias-leyes-db";
-import { interpretarQuery, QueryInterpretada, CorrectorTypos, normalizarParaFeedback } from "./busqueda";
-import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
-import { fusionarRRF, factorBoost } from "./ranking";
 import {
-  cascadaArticulos,
-  construirFiltrosArticulos,
-  totalCoincidenciasCascada,
+  interpretarQuery,
+  QueryInterpretada,
+  CorrectorTypos,
+  normalizarParaFeedback,
+  type TipoNorma,
   type FnTsquery,
-} from "./articulos-matching";
+} from "./busqueda";
+import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
+import { fusionarRRF, factorBoost } from "./ranking";
+import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
+import {
+  cascadaLeyes,
+  construirFiltrosLeyes,
+  totalCoincidenciasCascadaLeyes,
+  type ResultadoCascadaLeyes,
+} from "./leyes-matching";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
@@ -69,6 +77,12 @@ const DEFAULT_PAGE_SIZE = 20;
 /** parseInt de una variable de entorno con guardia de NaN (cae al default). */
 function intEnv(nombre: string, def: number): number {
   const v = parseInt(process.env[nombre] ?? "", 10);
+  return Number.isFinite(v) ? v : def;
+}
+
+/** Igual que intEnv pero para perillas fraccionarias (umbrales, pesos). */
+function floatEnv(nombre: string, def: number): number {
+  const v = parseFloat(process.env[nombre] ?? "");
   return Number.isFinite(v) ? v : def;
 }
 
@@ -188,6 +202,18 @@ export function hashIp(ip: string): string {
  * de res.json() (nunca antes, nunca con await) para que un fallo o una
  * lentitud del INSERT jamás afecten la respuesta al cliente. El catch solo
  * loguea a consola.
+ *
+ * `total` debe ser siempre el conteo de COINCIDENCIAS reales (equivalente al
+ * `count(*)` exacto que se guardaba antes de la búsqueda híbrida), NUNCA el
+ * tamaño de la lista navegable devuelta al cliente — en /api/buscar/leyes y
+ * /api/buscar/articulos eso significa pasar `resultado.totalCoincidencias`,
+ * no `resultado.total` (la ventana de candidatos, topeada a ~250). Así la
+ * columna significa lo mismo en los cuatro endpoints y sigue siendo
+ * comparable con lo que se registró antes de la híbrida. El único consumidor
+ * real de esta columna hoy es la métrica `total = 0` ("sin resultados") de
+ * /api/admin/busquedas/agregados, que es insensible a esta diferencia (ambos
+ * valores dan 0 exactamente en el mismo caso) — pero la magnitud sí cambia
+ * en el resto de los casos, y por eso importa cuál de los dos se guarda acá.
  */
 function registrarBusqueda(
   req: express.Request,
@@ -431,7 +457,6 @@ function parseQ(req: express.Request, res: express.Response): string | null {
   return q;
 }
 
-type TipoNorma = "ley" | "decreto" | "constitucion";
 const TIPOS_NORMA_VALIDOS: readonly TipoNorma[] = ["ley", "decreto", "constitucion"];
 
 /**
@@ -476,9 +501,9 @@ const CANDIDATOS_FTS = intEnv("BUSCAR_CANDIDATOS_FTS", 200);
  * arriba (no la espina dorsal), y traer muchos de HNSW es caro y de baja
  * calidad bajo el umbral de similitud, así que se mantiene acotado.
  */
-const CANDIDATOS_SEMANTICA = 50;
+const CANDIDATOS_SEMANTICA = intEnv("BUSCAR_CANDIDATOS_SEMANTICA", 50);
 /** Constante k de Reciprocal Rank Fusion (valor estándar). */
-const RRF_K = 60;
+const RRF_K = intEnv("BUSCAR_RRF_K", 60);
 /**
  * Piso de similitud coseno para que un artículo entre al pool semántico.
  * Ojo: e5-small comprime las similitudes (~0.85-0.88 para casi todo lo
@@ -486,7 +511,7 @@ const RRF_K = 60;
  * realmente lejanos — no separa fino. La separación fina la hace
  * PESO_RAMA_SEMANTICA.
  */
-const UMBRAL_SIM_SEMANTICA = 0.85;
+const UMBRAL_SIM_SEMANTICA = floatEnv("BUSCAR_UMBRAL_SIM_SEMANTICA", 0.85);
 /**
  * Peso de la rama semántica en el RRF (la FTS pesa 1). Con 0.5, un hit
  * solo-semántico rankea como un hit FTS de posición ~2x: la semántica
@@ -494,7 +519,32 @@ const UMBRAL_SIM_SEMANTICA = 0.85;
  * — reduce el ruido de candidatos cercanos-en-coseno pero irrelevantes
  * (presupuestos, rendiciones de cuentas con vocabulario laboral).
  */
-const PESO_RAMA_SEMANTICA = 0.5;
+const PESO_RAMA_SEMANTICA = floatEnv("BUSCAR_PESO_RAMA_SEMANTICA", 0.5);
+/**
+ * Las tres constantes de arriba están calibradas para la unidad ARTÍCULO
+ * (texto corto y específico). `/api/buscar/leyes` rankea NORMAS, cuyo
+ * embedding se arma de "Ley N: título\nresumen" — una query coloquial
+ * corta contra el resumen de una ley entera da similitudes bastante más
+ * bajas, así que el piso de 0.85 heredado de artículos deja la rama
+ * semántica de leyes en CERO candidatos (medido el 2026-07-31 con
+ * scripts/eval-ranking.ts sobre un snapshot de prod: "alquiler inquilino
+ * paga" devolvía 150 resultados, todos origen 'fts'). De ahí que la unidad
+ * NORMA tenga sus propias perillas — el default tiene que ser el valor
+ * correcto para ESTA unidad, no el heredado de artículos.
+ *
+ * PESO_RAMA_SEMANTICA_LEYES default es 0.25 (no hereda el 0.5 de artículos):
+ * `leyes.embedding` solo cubre ~7,5% del corpus (3.203 de 42.458 normas —
+ * el backfill de resúmenes sigue en curso), contra el 100% de los artículos,
+ * así que la rama semántica de leyes solo puede proponer normas de esa
+ * fracción embebida. Medido el 2026-08-05 sobre las 50 queries reales más
+ * frecuentes: con 0.5 la ley 14219 (Arrendamientos Urbanos) queda FUERA del
+ * top-5 de "arrendamiento", desplazada por leyes modernas periféricas que sí
+ * están embebidas; con 0.25 vuelve a aparecer. Subir este valor a medida que
+ * el backfill de resúmenes avance y la cobertura de `leyes.embedding` crezca.
+ */
+const UMBRAL_SIM_SEMANTICA_LEYES = floatEnv("BUSCAR_UMBRAL_SIM_SEMANTICA_LEYES", UMBRAL_SIM_SEMANTICA);
+const PESO_RAMA_SEMANTICA_LEYES = floatEnv("BUSCAR_PESO_RAMA_SEMANTICA_LEYES", 0.25);
+const CANDIDATOS_SEMANTICA_LEYES = intEnv("BUSCAR_CANDIDATOS_SEMANTICA_LEYES", CANDIDATOS_SEMANTICA);
 /**
  * Factor que multiplica el score de una norma derogada en las búsquedas
  * CONCEPTUALES (leyes y artículos): las hunde por debajo de las vigentes
@@ -734,226 +784,191 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
     : new Map<string, number>();
 
-  /**
-   * Filtros estructurados compartidos (numero_ley/artículo/decreto/
-   * constitución/fechas/tipo) SIN el filtro de texto — separado de
-   * construirWhereBase para que contarPorTipo pueda combinar el texto con
-   * la rama semántica en un OR en vez de un AND (ver más abajo).
-   * `incluirTipo` se apaga para el conteo por tipo_norma, que necesita el
-   * mismo filtro de fecha/identificador pero SIN restringir por tipo — si
-   * no, la pestaña inactiva siempre contaría 0.
-   *
-   * `opts.tipoOverride` fuerza `l.tipo_norma` a un valor específico
-   * (ignorando el `?tipo=` de la query) y `opts.interpArg` permite pasar
-   * una interpretación distinta a la del cierre (`interp`) — ambos los usa
-   * `recontarTipoEscopado()` para recontar UN tipo puntual con la
-   * interpretación ORIGINAL de la query, no la que ganó a nivel de corpus
-   * completo (ver comentario ahí).
-   */
-  function construirFiltrosBase(
-    params: unknown[],
-    incluirTipo: boolean,
-    opts?: { interpArg?: QueryInterpretada; tipoOverride?: TipoNorma }
-  ): string[] {
-    const ia = opts?.interpArg ?? interp;
-    const where: string[] = [];
-    if (opts?.tipoOverride) {
-      params.push(opts.tipoOverride);
-      where.push(`l.tipo_norma = $${params.length}`);
-    } else {
-      // Si la query trae un identificador que ya impone el tipo
-      // (numero_ley, numero_decreto, constitución), ese identificador gana:
-      // un ?tipo= contradictorio del cliente se ignora en vez de generar un
-      // WHERE imposible (l.tipo_norma = 'ley' AND l.tipo_norma = 'decreto').
-      const tipoImpuestoPorIdentificador = ia.numeroLey !== null || ia.numeroDecreto !== null || ia.soloConstitucion;
-      if (incluirTipo && tipo && !tipoImpuestoPorIdentificador) {
-        params.push(tipo);
-        where.push(`l.tipo_norma = $${params.length}`);
-      }
-    }
-    if (ia.numeroLey !== null) {
-      params.push(ia.numeroLey);
-      // numero_ley no es global para decretos (la numeración reinicia cada
-      // año), así que una búsqueda por número de ley nunca debe matchear
-      // decretos con ese mismo número.
-      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'ley'`);
-    }
-    if (ia.numeroArticulo !== null) {
-      // "ley N artículo M" combina ambos filtros: la ley debe tener ese
-      // artículo. Identificador exacto (leyes_articulos.numero es TEXT),
-      // nunca fuzzy.
-      params.push(String(ia.numeroArticulo));
-      where.push(
-        `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
-      );
-    }
-    if (ia.numeroDecreto !== null) {
-      params.push(ia.numeroDecreto);
-      // Igual que numero_ley: el identificador de decreto ya impone el
-      // tipo, incondicionalmente (no se apaga con incluirTipo, mismo
-      // criterio que solo_constitucion) — el filtro de decreto gana aunque
-      // el cliente haya mandado ?tipo= contradictorio.
-      where.push(`l.numero_ley = $${params.length} AND l.tipo_norma = 'decreto'`);
-      if (ia.anioDecreto !== null) {
-        params.push(ia.anioDecreto);
-        where.push(`l.anio_norma = $${params.length}`);
-      }
-    }
-    if (ia.soloConstitucion) {
-      where.push(`l.tipo_norma = 'constitucion'`);
-    }
-    if (ia.fechaDesde) {
-      params.push(ia.fechaDesde);
-      where.push(`l.fecha_promulgacion >= $${params.length}`);
-    }
-    if (ia.fechaHasta) {
-      params.push(ia.fechaHasta);
-      where.push(`l.fecha_promulgacion <= $${params.length}`);
-    }
-    return where;
-  }
+  // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
+  // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
+  // hundía /api/buscar/leyes bajo carga (ver docs/prueba-carga.md). Lo
+  // acotamos a un prefijo: ~20× más rápido (≈15-20ms) y el fragmento sigue
+  // siendo útil para casi todas las leyes (las grandes pierden el resaltado
+  // solo si el término aparece muy profundo; el título pesa A).
+  const HEADLINE_MAX_CHARS = 8000;
 
-  /** Arma el WHERE compartido (texto + filtros). Usado por `ejecutar()`. */
-  function construirWhereBase(texto: string | null, params: unknown[], incluirTipo: boolean) {
-    const where: string[] = [];
-    let expr: string | null = null;
-
-    if (texto && plan.fn) {
-      params.push(texto);
-      expr = `${plan.fn}('spanish_unaccent', $${params.length})`;
-      where.push(`l.tsv @@ ${expr}`);
+  /** Detalle + headline de un conjunto de ids de `leyes`, en el orden dado. */
+  async function detallesLeyes(ids: number[], textoTsquery: string | null) {
+    if (ids.length === 0) return [];
+    const params: unknown[] = [ids];
+    let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
+    if (textoTsquery && plan.fn) {
+      params.push(textoTsquery);
+      const expr = `${plan.fn}('spanish_unaccent', $2)`;
+      columnas = `ts_rank(l.tsv, ${expr}) AS rank,
+                  ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
+                              'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
     }
-    where.push(...construirFiltrosBase(params, incluirTipo));
-    return { where, expr };
-  }
-
-  /**
-   * Conteo de resultados por tipo_norma (para los contadores de las
-   * pestañas Leyes/Decretos del frontend, sin que el usuario tenga que
-   * visitar cada una — el de Constitución se calcula aparte, en unidad
-   * ARTÍCULOS, ver contarArticulosConstitucion más abajo). Un solo GROUP
-   * BY, no varias queries separadas.
-   *
-   * SOLO FTS, a propósito: las pestañas Leyes/Decretos listan resultados
-   * de /api/buscar/leyes (ejecutar()/construirWhereBase, más abajo), que es
-   * FTS puro — nunca tuvo rama semántica y no la tiene ahora. Este conteo
-   * tiene que usar EXACTAMENTE el mismo criterio que esa lista: contar acá
-   * una norma que solo matchea por embedding (y no por FTS) infla el
-   * contador por encima de lo que la pestaña realmente muestra.
-   */
-  async function contarPorTipo(texto: string | null): Promise<{ ley: number; decreto: number; constitucion: number }> {
-    const params: unknown[] = [];
-    const where = construirFiltrosBase(params, false);
-    if (texto && plan.fn) {
-      params.push(texto);
-      where.push(`l.tsv @@ ${plan.fn}('spanish_unaccent', $${params.length})`);
-    }
-    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const r = await pool.query<{ tipo_norma: TipoNorma; total: number }>(
-      `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
+    const r = await pool.query(
+      `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
+              l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
+              l.derogada_por, ${columnas}
+       FROM leyes l
+       WHERE l.id = ANY($1::int[])
+       ORDER BY array_position($1::int[], l.id)`,
       params
     );
-    const conteos = { ley: 0, decreto: 0, constitucion: 0 };
-    for (const fila of r.rows) conteos[fila.tipo_norma] = fila.total;
-    return conteos;
+    return r.rows;
+  }
+
+  /** Ids de `leyes` derogadas dentro de un conjunto de candidatos, para penalizar su score en la fusión. */
+  async function idsDerogadosLeyes(ids: number[]): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const r = await pool.query<{ id: number }>(
+      `SELECT l.id FROM leyes l WHERE l.id = ANY($1::int[]) AND l.vigencia = 'derogada'`,
+      [ids]
+    );
+    return new Set(r.rows.map(f => f.id));
   }
 
   /**
-   * Cuenta normas de UN tipo_norma puntual (forzado, nunca el `?tipo=` de
-   * la query) con un texto/función arbitrarios y una interpretación
-   * arbitraria (`interpArg`) — building block de `recontarTipoEscopado()`,
-   * que necesita recontar con la interpretación ORIGINAL de la query, no
-   * la que ganó a nivel de corpus completo (`interp`/`plan` del cierre).
-   * SOLO FTS, mismo criterio (y misma razón) que `contarPorTipo`.
+   * Boost por feedback de relevancia, traducido de fuente_id a `leyes.id` —
+   * mismo criterio que `buscarPromovidos` de /api/buscar/articulos, pero acá
+   * `factoresPorFuente` ya está calculado una sola vez arriba (con la q
+   * ORIGINAL), así que solo hace falta el mapeo a ids candidatos.
    */
-  async function contarUnTipo(
-    tipoNorma: TipoNorma,
-    texto: string | null,
-    fn: "to_tsquery" | "websearch_to_tsquery" | null,
-    interpArg: QueryInterpretada
-  ): Promise<number> {
-    const params: unknown[] = [];
-    const where = construirFiltrosBase(params, false, { interpArg, tipoOverride: tipoNorma });
-    if (texto && fn) {
-      params.push(texto);
-      where.push(`l.tsv @@ ${fn}('spanish_unaccent', $${params.length})`);
+  async function promovidosLeyes(candidatos: number[]): Promise<Map<number, number>> {
+    const promovidos = new Map<number, number>();
+    if (candidatos.length === 0 || factoresPorFuente.size === 0) return promovidos;
+    try {
+      const r = await pool.query<{ id: number; fuente_id: string }>(
+        `SELECT id, fuente_id FROM leyes WHERE id = ANY($1::int[])`,
+        [candidatos]
+      );
+      for (const fila of r.rows) {
+        const factor = factoresPorFuente.get(fila.fuente_id);
+        if (factor !== undefined) promovidos.set(fila.id, factor);
+      }
+    } catch (e) {
+      console.warn(`⚠ Boost de feedback omitido (mapeo a leyes): ${(e as Error).message}`);
     }
-    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const r = await pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM leyes l ${whereSql}`, params);
-    return r.rows[0]?.total ?? 0;
+    return promovidos;
   }
 
-  async function ejecutar(texto: string | null) {
-    const params: unknown[] = [];
-    const { where, expr } = construirWhereBase(texto, params, true);
-    if (where.length === 0) return null;
+  /**
+   * `leyes.id` de la norma promovida por un alias de fuente_id (los códigos),
+   * o null si no hay alias o si la norma NO pasa los filtros activos.
+   *
+   * Lo segundo importa: la promoción INSERTA la norma en la lista aunque no
+   * la haya traído ninguna rama, así que sin este chequeo un `?tipo=decreto`
+   * o un rango de fechas podrían devolver una norma que los viola. Con un
+   * numero_ley explícito en la query directamente no se promueve: el usuario
+   * pidió un identificador exacto y eso manda sobre cualquier apodo.
+   */
+  async function idPromovidoLeyes(): Promise<number | null> {
+    if (!interp.fuenteIdPromovido) return null;
+    if (interp.numeroLey !== null) return null;
+    const cond = ["fuente_id = $1"];
+    const params: unknown[] = [interp.fuenteIdPromovido];
+    if (tipo) {
+      params.push(tipo);
+      cond.push(`tipo_norma = $${params.length}`);
+    }
+    if (interp.fechaDesde) {
+      params.push(interp.fechaDesde);
+      cond.push(`fecha_promulgacion >= $${params.length}`);
+    }
+    if (interp.fechaHasta) {
+      params.push(interp.fechaHasta);
+      cond.push(`fecha_promulgacion <= $${params.length}`);
+    }
+    try {
+      const r = await pool.query<{ id: number }>(
+        `SELECT id FROM leyes WHERE ${cond.join(" AND ")}`,
+        params
+      );
+      return r.rows[0]?.id ?? null;
+    } catch (e) {
+      console.warn(`⚠ Promoción por alias omitida: ${(e as Error).message}`);
+      return null;
+    }
+  }
 
-    // Snapshot de params ANTES de agregar los arrays del boost: la query de
-    // conteo no necesita el JOIN de factores (no cambia cuántas filas matchean),
-    // así que usa este snapshot y no los params extra de abajo.
-    const paramsConteo = [...params];
+  /**
+   * Cascada FTS(and→or)+semántica sobre NORMAS (leyes-matching.ts) + fusión
+   * RRF + paginación, para el plan/interp ACTUALES (lee `plan`/`interp`/
+   * `tipo` del scope externo, igual que `computarResultados` de
+   * /api/buscar/articulos, para que la re-interpretación "sin comillas" de
+   * abajo la reuse sin duplicar la función).
+   */
+  async function computarLeyes(): Promise<{
+    modo: "and" | "or";
+    textoUsado: string;
+    total: number;
+    totalCoincidencias: number;
+    filas: unknown[];
+    ftsVacio: boolean;
+  }> {
+    const textoInicial = plan.texto as string;
+    const rc = await cascadaLeyes(pool, textoInicial, plan.textoOr, plan.fn as FnTsquery, interp, tipo as TipoNorma | undefined, {
+      usarSemantica: usarSemanticaLeyes,
+      vec: usarSemanticaLeyes ? await obtenerVecConsultaLeyes() : null,
+      candidatosFts: CANDIDATOS_FTS,
+      candidatosSemantica: CANDIDATOS_SEMANTICA_LEYES,
+      umbralSemantica: UMBRAL_SIM_SEMANTICA_LEYES,
+    });
+    const { modo, textoUsado, ftsIds, semIds, ftsVacio } = rc;
 
-    const whereSql = where.join(" AND ");
-    // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
-    // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
-    // hundía /api/buscar/leyes bajo carga (ver docs/prueba-carga.md). Lo
-    // acotamos a un prefijo: ~20× más rápido (≈15-20ms) y el fragmento
-    // sigue siendo útil para casi todas las leyes (las grandes pierden el
-    // resaltado solo si el término aparece muy profundo; el título pesa A).
-    const HEADLINE_MAX_CHARS = 8000;
+    const candidatos = [...new Set([...ftsIds, ...semIds])];
+    const penalizados = await idsDerogadosLeyes(candidatos);
+    const promovidos = await promovidosLeyes(candidatos);
 
-    // Boost por feedback aprobado: SOLO cuando hay expr (nunca en modo
-    // 'filtros'). Join paramétrico con arrays paralelos fuente_id/factor vía
-    // unnest — nada de interpolar strings. Si el mapa está vacío (no hubo
-    // match aprobado, o pgvector no disponible), el JOIN ni se agrega.
-    let joinFactor = "";
-    let factorExpr = "1";
-    if (expr && factoresPorFuente.size > 0) {
-      const fuentes = [...factoresPorFuente.keys()];
-      const factoresArr = fuentes.map(f => factoresPorFuente.get(f) as number);
-      params.push(fuentes, factoresArr);
-      joinFactor = `LEFT JOIN (SELECT * FROM unnest($${params.length - 1}::text[], $${params.length}::float[]) AS ff(fuente_id, factor)) ff ON ff.fuente_id = l.fuente_id`;
-      factorExpr = "COALESCE(ff.factor, 1)";
+    const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
+      k: RRF_K,
+      pesoSemantica: PESO_RAMA_SEMANTICA_LEYES,
+      penalizados,
+      factorPenalizacion: PENALIZACION_DEROGADA,
+      promovidos,
+    });
+
+    // Alias de fuente_id (los códigos, ver ALIAS_LEYES en busqueda.ts): la
+    // norma aliaseada va al primer puesto, DESPUÉS de la fusión RRF y ANTES
+    // de paginar. Un factor multiplicativo no alcanzaría: los scores RRF de
+    // los primeros puestos están pegados, igual que pasaba con ts_rank. Y se
+    // INSERTA aunque no haya salido de ninguna de las dos ramas (era el caso
+    // original: "codigo civil" no traía el Código Civil), porque un alias es
+    // una afirmación explícita de qué norma quiere el usuario — si dependiera
+    // de que el FTS igual la encuentre, no resolvería nada.
+    const idPromovido = await idPromovidoLeyes();
+    let insertado = false;
+    if (idPromovido !== null) {
+      const yaEstaba = ordenados.indexOf(idPromovido);
+      if (yaEstaba >= 0) ordenados.splice(yaEstaba, 1);
+      else insertado = true;
+      ordenados.unshift(idPromovido);
     }
 
-    // El rank publicado ya incluye la penalización por derogación y el boost
-    // de feedback, así el orden que ve el cliente es exactamente el rank que
-    // se le informa.
-    const columnas = expr
-      ? `ts_rank(l.tsv, ${expr})
-           * CASE WHEN l.vigencia = 'derogada' THEN ${PENALIZACION_DEROGADA} ELSE 1 END
-           * ${factorExpr} AS rank,
-         ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
-                     'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`
-      : `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
-    const ordenBase = expr ? "rank DESC, l.numero_ley DESC" : "l.numero_ley DESC";
-    // Alias de fuente_id (los códigos, ver ALIAS_LEYES en busqueda.ts): con
-    // ts_rank saturado (varios resultados por encima de 0,99) ningún factor
-    // multiplicativo garantiza el primer puesto de forma confiable — hace
-    // falta un término de orden. Si no hay alias de fuente_id para esta
-    // query, el ORDER BY queda EXACTAMENTE igual que antes.
-    let orden = ordenBase;
-    if (interp.fuenteIdPromovido) {
-      params.push(interp.fuenteIdPromovido);
-      orden = `CASE WHEN l.fuente_id = $${params.length} THEN 0 ELSE 1 END, ${ordenBase}`;
-    }
+    const total = ordenados.length;
+    const totalCoinc = await totalCoincidenciasCascadaLeyes(
+      pool,
+      rc,
+      plan.fn as FnTsquery,
+      interp,
+      tipo as TipoNorma | undefined,
+      CANDIDATOS_FTS
+    );
 
-    const [filasRes, totalRes] = await Promise.all([
-      pool.query(
-        `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
-                l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
-                l.derogada_por, ${columnas}
-         FROM leyes l
-         ${joinFactor}
-         WHERE ${whereSql}
-         ORDER BY ${orden}
-         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, pageSize, offset]
-      ),
-      pool.query(`SELECT count(*)::int AS total FROM leyes l WHERE ${whereSql}`, paramsConteo),
-    ]);
+    const pagina = ordenados.slice(offset, offset + pageSize);
+    const filas = (await detallesLeyes(pagina, textoUsado)).map(f => ({
+      ...(f as { id: number }),
+      origen: origen.get((f as { id: number }).id) ?? "fts",
+    }));
 
-    return { filas: filasRes.rows, total: totalRes.rows[0].total as number };
+    return {
+      modo,
+      textoUsado,
+      total,
+      // La promovida que no venía de ninguna rama suma una coincidencia real
+      // que el conteo de la cascada no vio (no matcheó el tsquery).
+      totalCoincidencias: totalCoinc + (insertado ? 1 : 0),
+      filas,
+      ftsVacio,
+    };
   }
 
   // "Frase exacta" solo cuando la sintaxis explícita vino de comillas: un
@@ -970,55 +985,91 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   const planOriginal = plan;
   const fraseExactaOriginal = fraseExacta;
 
+  // Vector de la rama semántica para el conteo por tipo: memoizado aparte
+  // del de la búsqueda principal, con el textoConceptual ORIGINAL (mismo
+  // criterio que contarArticulosConstitucion más abajo).
+  let vecContMemo: number[] | null = null;
+  async function vecCont(): Promise<number[]> {
+    if (!vecContMemo) vecContMemo = await embeberConsulta(interpOriginal.textoConceptual);
+    return vecContMemo;
+  }
+
   /**
-   * Reconteo acotado a UN tipo_norma: replica la cascada and→or(→sin
-   * comillas) que correría /api/buscar/articulos?tipo=T al abrir esa
-   * pestaña — arrancando SIEMPRE desde la interpretación ORIGINAL de la
-   * query (interpOriginal/planOriginal/fraseExactaOriginal de arriba), no
-   * desde la que ganó a nivel de corpus completo.
-   *
-   * Por qué hace falta: la cascada de /api/buscar/leyes (arriba y abajo)
-   * se decide GLOBALMENTE sobre el corpus entero — si el AND ya matchea
-   * leyes o decretos, el fallback a OR/sin_comillas nunca se dispara, y
-   * `contarPorTipo` cuenta con ese texto AND para los tres tipos. Pero un
-   * tipo minoritario (típicamente Constitución, una sola norma) puede
-   * necesitar un nivel más profundo de la MISMA cascada: si el usuario
-   * entra a esa pestaña, /api/buscar/articulos?tipo=constitucion corre su
-   * propia cascada ACOTADA a ese tipo, donde el AND sí puede dar 0 y caer a
-   * OR con resultados — dejando el contador global en 0 mientras la
-   * pestaña trae artículos. Solo se invoca para los tipos que el conteo
-   * global dejó en 0 (a lo sumo 3 queries extra, aceptable).
+   * Tamaño de la lista fusionada (|ftsIds ∪ semIds|) para UN tipo_norma —
+   * el badge de la pestaña Leyes/Decretos es el tamaño de esa lista, no un
+   * count(*) estructural: tiene que coincidir con lo que traería esa pestaña
+   * si el usuario la abriera con `?tipo=T`. Corre la MISMA cascada
+   * and→or(→sin_comillas) que `computarLeyes()`, pero ACOTADA a ese tipo y
+   * arrancando siempre desde la interpretación ORIGINAL de la query
+   * (interpOriginal/planOriginal/fraseExactaOriginal), no desde la que ganó
+   * a nivel de corpus completo — mismo criterio que contarArticulosConstitucion.
    */
-  async function recontarTipoEscopado(tipoNorma: TipoNorma): Promise<number> {
-    // Nivel 1: AND con la interpretación original. SOLO FTS (ver
-    // contarPorTipo/contarUnTipo más arriba): esta pestaña no tiene rama
-    // semántica.
-    let total = await contarUnTipo(tipoNorma, planOriginal.texto, planOriginal.fn, interpOriginal);
-    if (total > 0) return total;
+  async function tamanoListaTipo(t: TipoNorma): Promise<number> {
+    const vec = usarSemanticaLeyes ? await vecCont() : null;
+    const corrida = async (
+      textoAnd: string,
+      textoOr: string | null,
+      fn: FnTsquery,
+      interpArg: QueryInterpretada
+    ): Promise<ResultadoCascadaLeyes> =>
+      cascadaLeyes(pool, textoAnd, textoOr, fn, interpArg, undefined, {
+        usarSemantica: usarSemanticaLeyes,
+        vec,
+        candidatosFts: CANDIDATOS_FTS,
+        candidatosSemantica: CANDIDATOS_SEMANTICA_LEYES,
+        umbralSemantica: UMBRAL_SIM_SEMANTICA_LEYES,
+        filtros: { tipoOverride: t, incluirTipo: false },
+      });
+    const union = (rc: ResultadoCascadaLeyes) => new Set([...rc.ftsIds, ...rc.semIds]).size;
 
-    // Nivel 2: OR.
-    if (planOriginal.textoOr) {
-      total = await contarUnTipo(tipoNorma, planOriginal.textoOr, planOriginal.fn, interpOriginal);
-      if (total > 0) return total;
-    }
+    // Nivel and→or (cascadaLeyes ya hace el and→or interno).
+    const rc = await corrida(planOriginal.texto as string, planOriginal.textoOr, planOriginal.fn as FnTsquery, interpOriginal);
 
-    // Nivel 3: sin comillas — solo si la query original traía una frase
-    // entre comillas (mismo gate que la cascada global de abajo).
-    if (fraseExactaOriginal) {
+    // Profundizar a "sin comillas" depende SOLO de ftsVacio (+ que la query
+    // original traiga una frase entre comillas), igual que computarLeyes: que
+    // la rama semántica haya traído candidatos NO es motivo para no
+    // reinterpretar, porque la pestaña (?tipo=T) sí los reinterpreta y
+    // terminaría mostrando más resultados que los que anuncia este badge.
+    if (rc.ftsVacio && fraseExactaOriginal) {
       // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
       // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
-      const interpSinComillas = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
-      const planSinComillas = planificarTsquery(interpSinComillas);
-      if (planSinComillas.texto) {
-        total = await contarUnTipo(tipoNorma, planSinComillas.texto, planSinComillas.fn, interpSinComillas);
-        if (total > 0) return total;
-        if (planSinComillas.textoOr) {
-          total = await contarUnTipo(tipoNorma, planSinComillas.textoOr, planSinComillas.fn, interpSinComillas);
-          if (total > 0) return total;
-        }
+      const interpSC = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
+      const planSC = planificarTsquery(interpSC);
+      if (planSC.texto && planSC.fn) {
+        const rcSC = await corrida(planSC.texto, planSC.textoOr, planSC.fn as FnTsquery, interpSC);
+        return union(rcSC);
       }
+      // Sin comillas no quedó texto (frase de puras stopwords): computarLeyes
+      // revierte y conserva el resultado de la vía CON comillas, así que acá
+      // se devuelve el de `rc`, no 0.
     }
-    return 0;
+    return union(rc);
+  }
+
+  /**
+   * Conteo de resultados por tipo_norma (badges de las pestañas Leyes/
+   * Decretos; el de Constitución se calcula aparte, en unidad ARTÍCULOS —
+   * ver contarArticulosConstitucion más abajo). Sin texto conceptual (modo
+   * 'filtros'), es un count(*) estructural exacto (GROUP BY); con texto,
+   * cada tipo es el tamaño de su propia lista fusionada FTS+semántica
+   * (tamanoListaTipo).
+   */
+  async function contarPorTipo(): Promise<{ ley: number; decreto: number; constitucion: number }> {
+    const conteos = { ley: 0, decreto: 0, constitucion: 0 };
+    if (!planOriginal.texto) {
+      const params: unknown[] = [];
+      const where = construirFiltrosLeyes(interpOriginal, undefined, params, { incluirTipo: false });
+      const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const r = await pool.query<{ tipo_norma: TipoNorma; total: number }>(
+        `SELECT l.tipo_norma, count(*)::int AS total FROM leyes l ${whereSql} GROUP BY l.tipo_norma`,
+        params
+      );
+      for (const f of r.rows) conteos[f.tipo_norma] = f.total;
+      return conteos;
+    }
+    conteos.ley = await tamanoListaTipo("ley");
+    conteos.decreto = await tamanoListaTipo("decreto");
+    return conteos;
   }
 
   /**
@@ -1114,107 +1165,83 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     return resultado.total;
   }
 
-  let modo: "and" | "or" | "filtros" | "sin_comillas" = plan.texto ? "and" : "filtros";
-  let textoUsado = plan.texto;
-  let resultado = await ejecutar(plan.texto);
-  if (resultado === null) {
-    res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
-    return;
-  }
-  if (resultado.total === 0 && plan.textoOr) {
-    const conOr = await ejecutar(plan.textoOr);
-    if (conOr && conOr.total > 0) {
-      modo = "or";
-      textoUsado = plan.textoOr;
-      resultado = conOr;
+  let modo: "and" | "or" | "filtros" | "sin_comillas";
+  let resultado: { filas: unknown[]; total: number; totalCoincidencias: number };
+
+  if (!plan.texto) {
+    // ── Camino sin texto conceptual: solo filtros estructurados ──
+    const params: unknown[] = [];
+    const where = construirFiltrosLeyes(interp, tipo as TipoNorma | undefined, params);
+    if (where.length === 0) {
+      res.status(400).json({ error: "No se pudo interpretar la búsqueda (sin términos ni filtros)" });
+      return;
     }
-  }
-
-  // Fallback "sin comillas": la frase exacta entre comillas no machea nada
-  // (ni en AND ni en el OR de arriba, que para una sola frase entre comillas
-  // no aplica). Reinterpretamos la query sin las comillas —sinónimos y typos
-  // vuelven a jugar— y repetimos la cascada AND→OR con el plan nuevo.
-  if (resultado.total === 0 && fraseExacta) {
-    const interpComillas = interp;
-    const planComillas = plan;
-    interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
-    plan = planificarTsquery(interp);
-    const sinComillas = await ejecutar(plan.texto);
-    if (sinComillas !== null) {
-      // Recién acá confirmamos que la reinterpretación sin comillas produjo
-      // una búsqueda ejecutable — si no, el else de abajo revierte todo
-      // (interp, plan Y modo) y nunca llegamos a este punto.
-      modo = "sin_comillas";
-      textoUsado = plan.texto;
-      resultado = sinComillas;
-      if (resultado.total === 0 && plan.textoOr) {
-        const conOr = await ejecutar(plan.textoOr);
-        if (conOr && conOr.total > 0) {
-          textoUsado = plan.textoOr;
-          resultado = conOr;
-        }
-      }
-    } else {
-      // Sin comillas no quedó texto ni filtros (frase de puras stopwords):
-      // volvemos al plan original para que contarPorTipo siga contando con
-      // el filtro de texto de la vía con comillas y no el corpus entero.
-      interp = interpComillas;
-      plan = planComillas;
-    }
-  }
-
-  // conteos.ley/decreto (SOLO FTS, ver contarPorTipo) y conteos.constitucion
-  // (FTS+semántica en unidad ARTÍCULOS, ver contarArticulosConstitucion) se
-  // calculan sobre tablas independientes (`leyes` vs `leyes_articulos`) y no
-  // dependen uno del otro — se lanzan en paralelo para no pagar en serie el
-  // costo de la cascada de Constitución (hasta ~4-6 queries, incluido un
-  // scan HNSW) detrás del conteo de ley/decreto. El reconteo acotado de
-  // ley/decreto (recontarTipoEscopado) SÍ depende del resultado de
-  // contarPorTipo (solo profundiza los tipos que dieron 0), así que ese
-  // sigue secuencial — pero es a lo sumo 2 queries extra.
-  //
-  // No se salteó el cálculo cuando `?tipo=` viene seteado (ej. la pestaña
-  // Leyes pide tipo=ley): el frontend (Buscador.tsx, aplicarResultado) usa
-  // el `conteos` de CUALQUIER respuesta de /api/buscar/leyes para las 3
-  // pestañas, tipo-scoped o no — saltear el cálculo dejaría en blanco los
-  // contadores de las pestañas que el usuario todavía no visitó.
-  const [conteos, conteoConstitucion] = await Promise.all([
-    contarPorTipo(textoUsado),
-    contarArticulosConstitucion(),
-  ]);
-
-  // Reconteo acotado por tipo — SOLO ley/decreto (ver recontarTipoEscopado
-  // más arriba): la cascada de arriba se resuelve GLOBALMENTE sobre el
-  // corpus completo, así que un tipo que quedó en 0 puede necesitar un
-  // nivel más profundo de esa MISMA cascada acotado a sí mismo —
-  // exactamente lo que traería su pestaña al abrirse. Si no hay texto
-  // conceptual (modo 'filtros'), no hay cascada que profundizar: los dos
-  // tipos comparten el mismo filtro estructural.
-  if (planOriginal.texto !== null) {
-    for (const tipoNorma of ["ley", "decreto"] as const) {
-      if (conteos[tipoNorma] === 0) {
-        conteos[tipoNorma] = await recontarTipoEscopado(tipoNorma);
+    modo = "filtros";
+    const whereSql = where.join(" AND ");
+    const [filasRes, totalRes] = await Promise.all([
+      pool.query(
+        `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
+                l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
+                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento
+         FROM leyes l WHERE ${whereSql} ORDER BY l.numero_ley DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset]
+      ),
+      pool.query(`SELECT count(*)::int AS total FROM leyes l WHERE ${whereSql}`, params),
+    ]);
+    const total = totalRes.rows[0].total as number;
+    resultado = { filas: filasRes.rows, total, totalCoincidencias: total };
+  } else {
+    // ── Camino con texto: cascada híbrida (FTS+semántica, RRF) + fallback
+    // "sin comillas" (mismo criterio que /api/buscar/articulos) ──
+    let r = await computarLeyes();
+    modo = r.modo;
+    if (fraseExacta && r.ftsVacio) {
+      const interpComillas = interp;
+      const planComillas = plan;
+      interp = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
+      plan = planificarTsquery(interp);
+      if (plan.texto) {
+        modo = "sin_comillas";
+        r = await computarLeyes();
+      } else {
+        // Sin comillas no quedó texto ni filtros (frase de puras
+        // stopwords): revertimos interp/plan, mismo criterio que
+        // /api/buscar/articulos — `modo` conserva el de la vía con comillas.
+        interp = interpComillas;
+        plan = planComillas;
       }
     }
+    resultado = { filas: r.filas, total: r.total, totalCoincidencias: r.totalCoincidencias };
   }
 
-  // conteos.constitucion es un caso aparte: a diferencia de ley/decreto (que
-  // listan NORMAS en su pestaña), la pestaña Constitución del frontend lista
-  // ARTÍCULOS (Buscador.tsx: /api/buscar/articulos?tipo=constitucion — una
-  // "norma" con 1 resultado sería inútil para buscar dentro de ella). Ya se
-  // calculó en paralelo arriba, en esa unidad distinta.
+  // conteos.ley/decreto (FTS+semántica en unidad NORMA, ver contarPorTipo) y
+  // conteos.constitucion (FTS+semántica en unidad ARTÍCULOS, ver
+  // contarArticulosConstitucion) se calculan sobre tablas independientes
+  // (`leyes` vs `leyes_articulos`) y no dependen uno del otro — se lanzan en
+  // paralelo. No se saltea el cálculo cuando `?tipo=` viene seteado (ej. la
+  // pestaña Leyes pide tipo=ley): el frontend (Buscador.tsx,
+  // aplicarResultado) usa el `conteos` de CUALQUIER respuesta de
+  // /api/buscar/leyes para las 3 pestañas, tipo-scoped o no.
+  const [conteos, conteoConstitucion] = await Promise.all([contarPorTipo(), contarArticulosConstitucion()]);
   conteos.constitucion = conteoConstitucion;
 
+  // Nunca reportamos frase_exacta=true si los resultados vinieron de la vía
+  // "sin comillas" — mismo criterio que /api/buscar/articulos.
+  const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
+
   res.json({
-    ...metaBusqueda(q, interp, modo, modo === "sin_comillas" ? false : fraseExacta, tipo),
+    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
     conteos,
+    semantica: usarSemanticaLeyes,
     data: resultado.filas,
     page,
     pageSize,
     total: resultado.total,
+    totalCoincidencias: resultado.totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  if (registrarLog) registrarBusqueda(req, "leyes", q, modo, resultado.total);
+  if (registrarLog) registrarBusqueda(req, "leyes", q, modo, resultado.totalCoincidencias);
   };
 }
 
@@ -1564,7 +1591,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     totalCoincidencias: resultado.totalCoincidencias,
     totalPages: Math.max(1, Math.ceil(resultado.total / pageSize)),
   });
-  if (registrarLog) registrarBusqueda(req, "articulos", q, modo, resultado.total);
+  if (registrarLog) registrarBusqueda(req, "articulos", q, modo, resultado.totalCoincidencias);
   };
 }
 
@@ -2108,6 +2135,16 @@ async function precalentar() {
       if (interp.textoConceptual) conceptuales.push(interp.textoConceptual);
     }
     await precalentarConsultas(conceptuales);
+    if (estadoPool() !== "activo") {
+      console.warn(
+        `  ✗ Pool de embeddings NO ACTIVO (estado: ${estadoPool()}) — la inferencia de` +
+          ` embeddings está corriendo en el proceso principal del API, no en workers.` +
+          ` Bajo ráfaga eso carga el event loop y puede degradar la latencia de` +
+          ` /api/buscar/*. Es un problema de CONFIGURACIÓN del worker (revisar` +
+          ` execArgv en src/embeddings.ts), no una falla puntual — no se va a` +
+          ` autorresolver reintentando.`
+      );
+    }
   } catch (e) {
     console.warn(`  ⚠ Pre-calentamiento omitido: ${(e as Error).message}`);
   }

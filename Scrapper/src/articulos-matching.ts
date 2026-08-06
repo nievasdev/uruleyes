@@ -34,13 +34,9 @@
  * ──────────────────────────────────────────────────────────
  */
 import type { Pool } from "pg";
-import { QueryInterpretada } from "./busqueda";
+import { QueryInterpretada, type TipoNorma, type FnTsquery } from "./busqueda";
 import { vectorALiteral } from "./embeddings-core";
 import { totalCoincidencias } from "./ranking";
-
-/** Idéntico al `TipoNorma` de server.ts (unión de strings, compatible estructuralmente — sin ciclo de import). */
-export type TipoNorma = "ley" | "decreto" | "constitucion";
-export type FnTsquery = "to_tsquery" | "websearch_to_tsquery";
 
 /**
  * Filtros estructurados (numero_ley/artículo/decreto/constitución/fechas/

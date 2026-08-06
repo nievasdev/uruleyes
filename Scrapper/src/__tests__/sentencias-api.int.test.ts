@@ -9,13 +9,14 @@
  * 'test-bjn-ley-*' (la ley de cruce) para poder limpiarlos con un DELETE
  * dirigido en afterAll sin pisar otras suites que compartan la base.
  */
-import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { describe, it, beforeAll, afterAll, beforeEach, expect } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { crearApp } from "../server";
+import { limpiarCacheBusqueda } from "../middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -131,6 +132,11 @@ suite("API de jurisprudencia (/api/sentencias*, /api/buscar/sentencias)", () => 
     await sembrar(pool);
     app = crearApp();
   });
+
+  // Cada test parte con el cache de búsquedas vacío: si no, un test que
+  // siembra datos nuevos y repite una URL ya pedida antes lee la respuesta
+  // cacheada (ver limpiarCacheBusqueda en middleware.ts).
+  beforeEach(() => limpiarCacheBusqueda());
 
   afterAll(async () => {
     await pool.query(`DELETE FROM sentencias WHERE fuente_id LIKE 'test-bjn-%'`);
