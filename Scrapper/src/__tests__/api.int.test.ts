@@ -1853,6 +1853,56 @@ suite("API de integración (/api/*)", () => {
       expect(ids).not.toContain(FUENTE_HUERFANA);
       expect(ids).toContain("parlamento-ley-20000");
     });
+
+    // Las tres pruebas de abajo agregan "administrativo" (palabra real del
+    // texto de la huérfana) además del alias + la fecha: si la query queda
+    // en SOLO alias + fecha, aplicarAliasLeyes() borra el alias del texto
+    // ANTES de que se extraiga la fecha, el residuo conceptual queda vacío,
+    // el handler cae al camino "sin texto conceptual" (modo 'filtros') — que
+    // es un SELECT estructural directo, no pasa por computarLeyes() ni por
+    // idPromovidoLeyes() — y la promoción no se ejecuta en absoluto. Eso
+    // haría que estas pruebas fueran vacuas (pasarían igual sin el chequeo
+    // de fechas). "administrativo" asegura texto conceptual no vacío para
+    // forzar el camino con cascada + promoción, que es lo que se quiere
+    // cubrir; el guard sobre `modo` lo deja explícito.
+    it("respeta el filtro de fecha: no inserta una norma fuera del rango pedido", async () => {
+      // La huérfana es de 1990-01-01. Como la promoción INSERTA en vez de
+      // reordenar (no viene de ninguna rama de búsqueda), sin el chequeo de
+      // fechaDesde/fechaHasta en idPromovidoLeyes() devolveríamos una norma
+      // que viola "después de 2020" — el mismo riesgo que ya se cubre para
+      // ?tipo= y numero_ley, pero para el tercer filtro (fechas).
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} administrativo despues de 2020`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).not.toContain(FUENTE_HUERFANA);
+    });
+
+    it("con un rango de fechas que SÍ la incluye, la norma promovida sale primera", async () => {
+      // Mismo escenario que el anterior pero con "antes de 1995": la
+      // huérfana (1990-01-01) cae dentro del rango, así que la inserción
+      // debe seguir funcionando con el filtro activo.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} administrativo antes de 1995`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      expect(r.body.data[0].fuente_id).toBe(FUENTE_HUERFANA);
+    });
+
+    it("con un rango cerrado ('entre X y Y') que la incluye, la norma promovida sale primera", async () => {
+      // Cubre la tercera forma en que el pre-parser puebla fechaDesde Y
+      // fechaHasta a la vez (en vez de una sola punta), asegurando que
+      // idPromovidoLeyes() aplica ambas condiciones juntas.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} administrativo entre 1985 y 1995`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      expect(r.body.data[0].fuente_id).toBe(FUENTE_HUERFANA);
+    });
   });
 
   describe("/api/buscar/articulos con alias pelado de código (soloAlias): filtra en vez de boostear", () => {
