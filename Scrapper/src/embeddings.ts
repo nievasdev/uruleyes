@@ -60,10 +60,15 @@ function initPool(): WorkerHandle[] | null {
   try {
     const archivo = path.join(__dirname, "embeddings-worker.ts");
     workers = Array.from({ length: Math.max(1, EMBED_WORKERS) }, () => {
-      // El worker es un .ts: sin execArgv el thread no hereda el loader de tsx
-      // y falla con "Cannot use import statement outside a module" (visto en el
-      // container), cayendo siempre al fallback en proceso que infla la memoria.
-      const worker = new Worker(archivo, { execArgv: ["--import", "tsx"] });
+      // El worker es un .ts, y package.json declara "type": "commonjs". En Node 22
+      // (la imagen de prod Y el CI) el hook ESM (--import tsx) no alcanza para cargar
+      // un archivo CJS y el worker falla con "Cannot use import statement outside a
+      // module", cayendo siempre al fallback en proceso que infla la memoria. El hook
+      // que corresponde es el CJS (--require tsx/cjs): funciona tanto en Node 22 (imagen
+      // y CI) como en Node 26 (dev) — verificado empíricamente contra la imagen real.
+      // Esta asimetría de versiones (Node 26 en desarrollo tolera --import tsx, Node 22
+      // no) es justo lo que hizo invisible el bug hasta ahora.
+      const worker = new Worker(archivo, { execArgv: ["--require", "tsx/cjs"] });
       const h: WorkerHandle = { worker, enVuelo: 0 };
       worker.on("message", (m: { id: number; vectors?: number[][]; error?: string }) => {
         const p = pendientes.get(m.id);
@@ -89,6 +94,51 @@ function initPool(): WorkerHandle[] | null {
     poolRoto = true;
     return null;
   }
+}
+
+/**
+ * Confirma que el pool arrancó de verdad SIN pedir ninguna inferencia: espera a que
+ * cada worker emita "online" (el script terminó de cargar y el thread está corriendo)
+ * o, si el spawn es inválido, a que el pool se marque roto. Justo el fallo que motiva
+ * este chequeo (execArgv incorrecto) revienta ANTES de "online" con un error de carga
+ * del módulo, así que esto alcanza para distinguir "pool activo" de "pool degradado"
+ * sin cargar el modelo ONNX ni tocar @huggingface/transformers en el proceso principal.
+ * Uso: tests (embeddings-pool.test.ts) y, opcionalmente, el pre-calentamiento del server.
+ */
+export async function esperarPoolListo(): Promise<void> {
+  const wp = initPool();
+  if (!wp) return; // ya degradado (o no se pudo crear) — nada que esperar
+  await Promise.all(
+    wp.map(
+      h =>
+        new Promise<void>(resolve => {
+          if (poolRoto) return resolve();
+          h.worker.once("online", () => resolve());
+          h.worker.once("error", () => resolve()); // el listener de arriba ya marca poolRoto
+        })
+    )
+  );
+}
+
+/** Termina todos los workers del pool. Para tests / apagado limpio; no fatal si no hay pool. */
+export async function cerrarPool(): Promise<void> {
+  if (!workers) return;
+  await Promise.all(workers.map(h => h.worker.terminate()));
+  workers = null;
+}
+
+/**
+ * Estado observable del pool, para que el arranque del server pueda avisar si la
+ * inferencia va a terminar corriendo en el proceso principal (ver precalentarConsultas
+ * en server.ts). "sin-inicializar": todavía no se intentó crear el pool (initPool()
+ * no corrió). "activo": el pool existe y no se marcó roto. "degradado": se intentó y
+ * falló (poolRoto), o el pool nunca se creó igual — la inferencia cae al fallback en
+ * proceso, silenciosamente correcto pero con el costo de performance que el pool existe
+ * para evitar.
+ */
+export function estadoPool(): "activo" | "degradado" | "sin-inicializar" {
+  if (workers) return poolRoto ? "degradado" : "activo";
+  return poolRoto ? "degradado" : "sin-inicializar";
 }
 
 /** Vectoriza vía worker (elige el menos ocupado). Fallback a in-process. */

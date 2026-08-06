@@ -27,7 +27,7 @@ import {
   type TipoNorma,
   type FnTsquery,
 } from "./busqueda";
-import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas } from "./embeddings";
+import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
 import {
@@ -2053,6 +2053,16 @@ async function precalentar() {
       if (interp.textoConceptual) conceptuales.push(interp.textoConceptual);
     }
     await precalentarConsultas(conceptuales);
+    if (estadoPool() !== "activo") {
+      console.warn(
+        `  ✗ Pool de embeddings NO ACTIVO (estado: ${estadoPool()}) — la inferencia de` +
+          ` embeddings está corriendo en el proceso principal del API, no en workers.` +
+          ` Bajo ráfaga eso carga el event loop y puede degradar la latencia de` +
+          ` /api/buscar/*. Es un problema de CONFIGURACIÓN del worker (revisar` +
+          ` execArgv en src/embeddings.ts), no una falla puntual — no se va a` +
+          ` autorresolver reintentando.`
+      );
+    }
   } catch (e) {
     console.warn(`  ⚠ Pre-calentamiento omitido: ${(e as Error).message}`);
   }
