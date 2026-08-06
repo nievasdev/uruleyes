@@ -532,8 +532,8 @@ routerAdmin.delete("/sinonimos/:termino", async (req, res) => {
 /**
  * GET /api/admin/alias — diccionario completo de alias de leyes (apodo→
  * numero_ley o apodo→fuente_id, es chico, sin paginar), ordenado
- * alfabéticamente. La tabla se siembra desde el mapa hardcodeado ALIAS_LEYES
- * de busqueda.ts en el primer arranque (ver alias-leyes-db.ts).
+ * alfabéticamente. La tabla se siembra desde el mapa hardcodeado de
+ * migrations.ts en el primer arranque (ver alias-leyes-db.ts).
  */
 routerAdmin.get("/alias", async (_req, res) => {
   const { rows } = await pool.query(

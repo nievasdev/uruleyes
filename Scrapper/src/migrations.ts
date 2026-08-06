@@ -7,7 +7,6 @@
  */
 
 import { pool } from "./db";
-import { ALIAS_LEYES } from "./busqueda";
 
 /**
  * Extensión unaccent + configuración FTS 'spanish_unaccent'
@@ -496,7 +495,7 @@ const SQL_TABLAS = `
 
   -- Diccionario de alias de leyes (apodo→numero_ley O apodo→fuente_id) editable
   -- desde el panel interno (/api/admin/alias). Se siembra desde el mapa
-  -- hardcodeado ALIAS_LEYES de busqueda.ts la primera vez que el server lo
+  -- hardcodeado ALIAS_LEYES de migrations.ts la primera vez que el server lo
   -- carga vacío (alias-leyes-db.ts); desde entonces la tabla es la fuente de
   -- verdad en query-time. Solo la usa el server (búsqueda, aplicarAliasLeyes)
   -- — el pipeline del scraper no la toca. Un alias apunta a UNA de las dos
@@ -575,15 +574,78 @@ const SQL_VECTOR = `
 `;
 
 /**
- * Siembra `alias_leyes` desde el mapa hardcodeado ALIAS_LEYES (busqueda.ts).
- * Va ACÁ y no en alias-leyes-db.ts (que antes tenía esta misma lógica con
- * una guarda `WHERE NOT EXISTS (SELECT 1 FROM alias_leyes)`) porque esa
- * guarda solo sembraba con la tabla TOTALMENTE vacía: en prod la tabla ya
- * tenía 6 filas (los alias de la LUC) desde antes de que existiera esta
- * siembra, así que nunca corría — el feature quedaba muerto en silencio
- * salvo que alguien corriera un script a mano contra prod. Las migraciones,
- * en cambio, corren en TODO arranque del server, en cualquier entorno, sin
- * pasos manuales: así la lista base queda garantizada siempre.
+ * Alias de leyes hardcodeados: apodo → numero_ley (identificador exacto,
+ * reescribe la query como "ley N") o apodo → fuente_id (sin numero_ley, caso
+ * de los códigos; ver el comentario de fuenteIdPromovido en busqueda.ts para
+ * el detalle de cómo se resuelve cada tipo de destino).
+ *
+ * Vive ACÁ, no en busqueda.ts, porque este es el ÚNICO lugar que lo usa: en
+ * runtime el diccionario de alias sale de la TABLA `alias_leyes`
+ * (alias-leyes-db.ts → setAliasLeyes, cargada al arrancar el server y tras
+ * cada mutación de /api/admin/alias), no de este mapa. Este literal solo
+ * sirve para sembrar esa tabla la primera vez.
+ */
+export const ALIAS_LEYES: Record<string, number | string> = {
+  "luc": 19889,
+  "ley de urgente consideracion": 19889,
+
+  // Códigos (tipo_norma='codigo', sin numero_ley) — 2 a 4 variantes por
+  // código: forma canónica sin tilde, variantes de fraseo usuales y el
+  // nombre largo. Sin siglas de 2 letras ("cc", "cp", "ct" — ambiguas,
+  // pisarían búsquedas legítimas); siglas de 3+ letras sí ("cgp", "cpp", "cna").
+  "codigo civil": "impo-codigo-codigo-civil",
+  "codigo civil uruguayo": "impo-codigo-codigo-civil",
+
+  "codigo penal": "impo-codigo-codigo-penal",
+  "codigo penal uruguayo": "impo-codigo-codigo-penal",
+
+  "codigo de comercio": "impo-codigo-codigo-comercio",
+  "codigo comercial": "impo-codigo-codigo-comercio",
+
+  "codigo general del proceso": "impo-codigo-codigo-general-proceso",
+  "cgp": "impo-codigo-codigo-general-proceso",
+
+  "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "cpp 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "nuevo codigo del proceso penal": "impo-codigo-codigo-proceso-penal-2017",
+
+  "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
+  "cpp": "impo-codigo-codigo-proceso-penal",
+
+  "codigo tributario": "impo-codigo-codigo-tributario",
+
+  "codigo aduanero": "impo-codigo-codigo-aduanero",
+
+  "codigo de la ninez y la adolescencia": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo de la ninez": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo del nino": "impo-codigo-codigo-ninez-adolescencia",
+  "cna": "impo-codigo-codigo-ninez-adolescencia",
+
+  "codigo aeronautico": "impo-codigo-codigo-aeronautico",
+
+  "codigo de lo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+  "codigo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+
+  "codigo de aguas": "impo-codigo-codigo-aguas",
+
+  "codigo de mineria": "impo-codigo-codigo-mineria",
+  "codigo minero": "impo-codigo-codigo-mineria",
+
+  "codigo rural actualizado": "impo-codigo-codigo-rural",
+  "codigo rural": "impo-codigo-codigo-rural",
+};
+
+/**
+ * Siembra `alias_leyes` desde el mapa hardcodeado ALIAS_LEYES (de este mismo
+ * archivo — ver arriba). Va ACÁ y no en alias-leyes-db.ts (que antes tenía
+ * esta misma lógica con una guarda `WHERE NOT EXISTS (SELECT 1 FROM
+ * alias_leyes)`) porque esa guarda solo sembraba con la tabla TOTALMENTE
+ * vacía: en prod la tabla ya tenía 6 filas (los alias de la LUC) desde antes
+ * de que existiera esta siembra, así que nunca corría — el feature quedaba
+ * muerto en silencio salvo que alguien corriera un script a mano contra
+ * prod. Las migraciones, en cambio, corren en TODO arranque del server, en
+ * cualquier entorno, sin pasos manuales: así la lista base queda garantizada
+ * siempre.
  *
  * Semántica (decidida explícitamente, no un efecto colateral): ALIAS_LEYES
  * es la lista base gestionada por código; el panel interno agrega y edita

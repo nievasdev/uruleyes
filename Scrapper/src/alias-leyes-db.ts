@@ -5,7 +5,7 @@
  * /api/admin/alias) y el diccionario en memoria que usa interpretarQuery
  * (busqueda.ts, que sigue siendo puro — no sabe de la DB).
  *
- * La siembra desde el mapa hardcodeado ALIAS_LEYES vive en migrations.ts
+ * La siembra desde el mapa hardcodeado vive en migrations.ts
  * (corre en todo arranque, garantizada en cualquier entorno) — este módulo
  * ya NO siembra nada, solo lee la tabla tal cual está y la vuelca en
  * memoria con setAliasLeyes(). Se llama al arrancar el server y tras cada

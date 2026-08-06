@@ -575,7 +575,7 @@ const UMBRAL_SIM_FEEDBACK = 0.92;
 
 /**
  * Boost (no promoción) para artículos de una norma con alias de fuente_id
- * (los códigos, ver ALIAS_LEYES en busqueda.ts) en /api/buscar/articulos.
+ * (los códigos, ver la tabla alias_leyes / migrations.ts) en /api/buscar/articulos.
  * A diferencia de /api/buscar/leyes, acá NO se fuerza el primer puesto: una
  * norma con miles de artículos (el Código Civil tiene 2334) pondría todos
  * por encima de cualquier otro resultado si se promoviera igual. Factor alto
@@ -974,7 +974,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       promovidos,
     });
 
-    // Alias de fuente_id (los códigos, ver ALIAS_LEYES en busqueda.ts): la
+    // Alias de fuente_id (los códigos, ver la tabla alias_leyes / migrations.ts): la
     // norma aliaseada va al primer puesto, DESPUÉS de la fusión RRF y ANTES
     // de paginar. Un factor multiplicativo no alcanzaría: los scores RRF de
     // los primeros puestos están pegados, igual que pasaba con ts_rank. Y se

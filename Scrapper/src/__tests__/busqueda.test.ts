@@ -2,17 +2,34 @@
  * Tests del intérprete de queries (busqueda.ts) — el corazón del buscador.
  * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
  */
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   interpretarQuery,
   normalizarParaFeedback,
   debeAplicarSemantica,
   SINONIMOS,
   setSinonimos,
-  ALIAS_LEYES,
   setAliasLeyes,
   type CorrectorTypos,
 } from "../busqueda";
+
+/**
+ * Fixture local de alias de leyes para estos tests. El diccionario real vive
+ * en la tabla `alias_leyes` (sembrada desde el mapa hardcodeado de
+ * migrations.ts) y busqueda.ts arranca con el diccionario VACÍO — no hay
+ * fallback en memoria. Como es estado de módulo compartido, se resetea con
+ * este fixture antes de cada test para que no haya fugas entre tests.
+ */
+const ALIAS_FIXTURE: Record<string, number | string> = {
+  luc: 19889,
+  "ley de urgente consideracion": 19889,
+  "codigo civil": "impo-codigo-codigo-civil",
+  cgp: "impo-codigo-codigo-general-proceso",
+};
+
+beforeEach(() => {
+  setAliasLeyes(ALIAS_FIXTURE);
+});
 
 describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   it("extrae 'ley 19.889' como numeroLey y deja el texto vacío", async () => {
@@ -38,7 +55,7 @@ describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   });
 });
 
-describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
+describe("interpretarQuery — alias de leyes conocidas", () => {
   it("'luc articulo 150' resuelve numeroLey 19889 + numeroArticulo 150, sin FTS", async () => {
     const r = await interpretarQuery("luc articulo 150");
     expect(r.numeroLey).toBe(19889);
@@ -75,7 +92,7 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
       const r = await interpretarQuery("cdpd");
       expect(r.numeroLey).toBe(18418);
     } finally {
-      setAliasLeyes(ALIAS_LEYES);
+      setAliasLeyes(ALIAS_FIXTURE);
     }
     expect((await interpretarQuery("luc")).numeroLey).toBe(19889);
   });
@@ -104,7 +121,7 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
 
 describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", () => {
   afterEach(() => {
-    setAliasLeyes(ALIAS_LEYES);
+    setAliasLeyes(ALIAS_FIXTURE);
   });
 
   it("si la query es SOLO el alias (multi-palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {

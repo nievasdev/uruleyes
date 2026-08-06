@@ -90,76 +90,6 @@ export const SINONIMOS: Record<string, string[]> = {
 };
 
 /**
- * Alias coloquiales de leyes/códigos conocidos → número de ley (number) o
- * fuente_id (string). No van en SINONIMOS porque no son conceptos FTS — "luc"
- * no aparece en el texto de los artículos, es el apodo de un identificador.
- * Curado a mano; crece con quejas reales de búsquedas fallidas.
- *
- * Dos destinos posibles, según el tipo del valor:
- * - number (numero_ley): el alias se reescribe como "ley <numero>" ANTES del
- *   pre-parser de identificadores y entra por el camino de match exacto
- *   (extraerNumeroLey). Pensado para leyes propiamente dichas.
- * - string (fuente_id): la norma NO tiene numero_ley (es el caso de los
- *   códigos, tipo_norma='codigo') así que no hay "ley N" que reescribir.
- *   El término matcheado se SACA del texto de búsqueda (si no, seguiría
- *   compitiendo como texto libre y ensuciaría el ranking del resto de las
- *   palabras) y el fuente_id queda en `fuenteIdPromovido`: server.ts lo usa
- *   para promover esa norma al primer puesto del ORDER BY en
- *   /api/buscar/leyes (ts_rank satura con pocas palabras — un factor
- *   multiplicativo no garantiza el primer puesto, hace falta un término de
- *   orden) y como boost (no promoción) en /api/buscar/articulos.
- */
-export const ALIAS_LEYES: Record<string, number | string> = {
-  "luc": 19889,
-  "ley de urgente consideracion": 19889,
-
-  // Códigos (tipo_norma='codigo', sin numero_ley) — 2 a 4 variantes por
-  // código: forma canónica sin tilde, variantes de fraseo usuales y el
-  // nombre largo. Sin siglas de 2 letras ("cc", "cp", "ct" — ambiguas,
-  // pisarían búsquedas legítimas); siglas de 3+ letras sí ("cgp", "cpp", "cna").
-  "codigo civil": "impo-codigo-codigo-civil",
-  "codigo civil uruguayo": "impo-codigo-codigo-civil",
-
-  "codigo penal": "impo-codigo-codigo-penal",
-  "codigo penal uruguayo": "impo-codigo-codigo-penal",
-
-  "codigo de comercio": "impo-codigo-codigo-comercio",
-  "codigo comercial": "impo-codigo-codigo-comercio",
-
-  "codigo general del proceso": "impo-codigo-codigo-general-proceso",
-  "cgp": "impo-codigo-codigo-general-proceso",
-
-  "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
-  "cpp 2017": "impo-codigo-codigo-proceso-penal-2017",
-  "nuevo codigo del proceso penal": "impo-codigo-codigo-proceso-penal-2017",
-
-  "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
-  "cpp": "impo-codigo-codigo-proceso-penal",
-
-  "codigo tributario": "impo-codigo-codigo-tributario",
-
-  "codigo aduanero": "impo-codigo-codigo-aduanero",
-
-  "codigo de la ninez y la adolescencia": "impo-codigo-codigo-ninez-adolescencia",
-  "codigo de la ninez": "impo-codigo-codigo-ninez-adolescencia",
-  "codigo del nino": "impo-codigo-codigo-ninez-adolescencia",
-  "cna": "impo-codigo-codigo-ninez-adolescencia",
-
-  "codigo aeronautico": "impo-codigo-codigo-aeronautico",
-
-  "codigo de lo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
-  "codigo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
-
-  "codigo de aguas": "impo-codigo-codigo-aguas",
-
-  "codigo de mineria": "impo-codigo-codigo-mineria",
-  "codigo minero": "impo-codigo-codigo-mineria",
-
-  "codigo rural actualizado": "impo-codigo-codigo-rural",
-  "codigo rural": "impo-codigo-codigo-rural",
-};
-
-/**
  * Vocabulario compartido de la búsqueda: tipos usados tanto por el
  * matching de normas (leyes-matching.ts) como por el de artículos
  * (articulos-matching.ts) y por server.ts. Viven acá (módulo hoja, sin
@@ -201,7 +131,7 @@ export interface QueryInterpretada {
   /** Typos corregidos vía pg_trgm: token original → palabra del corpus ("¿quisiste decir…?"). */
   correcciones: Record<string, string>;
   /**
-   * fuente_id de una norma promovida por un alias de ALIAS_LEYES sin
+   * fuente_id de una norma promovida por un alias de la tabla alias_leyes sin
    * numero_ley (los códigos). null si la query no matcheó ningún alias de
    * ese tipo. server.ts lo usa para promover la norma al primer puesto del
    * ORDER BY en /api/buscar/leyes y como boost en /api/buscar/articulos.
@@ -210,7 +140,7 @@ export interface QueryInterpretada {
   /**
    * true SOLO cuando la query era ÚNICAMENTE un alias de código (destino
    * fuente_id, ej. "cgp", "codigo civil") sin ningún término extra — el
-   * caso "apodo pelado" de ALIAS_LEYES. false en cualquier otro caso,
+   * caso "apodo pelado" de la tabla alias_leyes. false en cualquier otro caso,
    * incluidos los alias numéricos ("luc": esos ya se resuelven solos vía
    * numeroLey, que entra por el camino de match exacto de siempre) y los
    * alias de código CON términos extra ("codigo civil arrendamiento": ahí
@@ -253,7 +183,7 @@ function compilarAlias(mapa: Record<string, number | string>): Array<{ re: RegEx
     .map(([alias, destino]) => ({ re: regexAlias(alias), destino }));
 }
 
-let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
+let ALIAS_COMPILADOS = compilarAlias({});
 
 /**
  * Aplica el primer alias conocido que matchee ("la luc", "codigo civil"):
@@ -442,11 +372,16 @@ export function setSinonimos(mapa: Record<string, string[]>): void {
 }
 
 /**
- * Reemplaza el diccionario de alias de leyes activo (por defecto, el
- * ALIAS_LEYES hardcodeado de arriba, que queda como semilla/fallback). Lo
- * llama alias-leyes-db.ts al cargar la tabla `alias_leyes` (editable desde
- * el panel interno) al arrancar el server y tras cada mutación de
- * /api/admin/alias.
+ * Reemplaza el diccionario de alias de leyes activo. Arranca VACÍO
+ * (`compilarAlias({})` al cargar el módulo) — lo llena alias-leyes-db.ts
+ * leyendo la tabla `alias_leyes` (editable desde el panel interno) al
+ * arrancar el server y tras cada mutación de /api/admin/alias.
+ *
+ * Consecuencia de no tener fallback en memoria: si esa carga inicial falla,
+ * el buscador queda SIN alias hasta el próximo intento (antes degradaba a
+ * una lista base hardcodeada; ya no existe ese fallback — el literal base
+ * sigue existiendo en migrations.ts, pero solo como semilla de la tabla,
+ * no como fallback en memoria de este módulo).
  */
 export function setAliasLeyes(mapa: Record<string, number | string>): void {
   ALIAS_COMPILADOS = compilarAlias(mapa);
