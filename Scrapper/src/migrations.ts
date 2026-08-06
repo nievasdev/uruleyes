@@ -77,6 +77,33 @@ const SQL_FEEDBACK_AUTOCURA = `
   $$;
 `;
 
+/**
+ * Autocuración de alias_leyes: la tabla en prod ya existe con los alias de la
+ * LUC (numero_ley NOT NULL, sin columna fuente_id) — a diferencia de
+ * SQL_FEEDBACK_AUTOCURA de arriba, acá SÍ hay datos reales que preservar, así
+ * que en vez de DROPear se relaja la NOT NULL y se agrega la columna nueva.
+ * Un CHECK constraint no soporta ADD CONSTRAINT IF NOT EXISTS en Postgres, así
+ * que se chequea contra pg_constraint antes de agregarlo (mismo patrón de
+ * "chequear antes de actuar" que el resto de este archivo). Debe correr ANTES
+ * de SQL_TABLAS: si la tabla no existe todavía, el IF EXISTS de acá es un
+ * no-op y CREATE TABLE IF NOT EXISTS de abajo la crea directo con el esquema
+ * final (numero_ley/fuente_id nullable + CHECK).
+ */
+const SQL_ALIAS_LEYES_AUTOCURA = `
+  DO $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'alias_leyes') THEN
+      ALTER TABLE alias_leyes ALTER COLUMN numero_ley DROP NOT NULL;
+      ALTER TABLE alias_leyes ADD COLUMN IF NOT EXISTS fuente_id TEXT;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alias_leyes_un_solo_destino') THEN
+        ALTER TABLE alias_leyes ADD CONSTRAINT alias_leyes_un_solo_destino
+          CHECK (num_nonnulls(numero_ley, fuente_id) = 1);
+      END IF;
+    END IF;
+  END
+  $$;
+`;
+
 const SQL_TABLAS = `
   CREATE TABLE IF NOT EXISTS raw_parlamento_leyes_promulgadas (
       id              SERIAL PRIMARY KEY,
@@ -466,15 +493,22 @@ const SQL_TABLAS = `
       actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
   );
 
-  -- Diccionario de alias de leyes (apodo→numero_ley) editable desde el panel
-  -- interno (/api/admin/alias). Se siembra desde el mapa hardcodeado ALIAS_LEYES
-  -- de busqueda.ts la primera vez que el server lo carga vacío (alias-leyes-db.ts);
-  -- desde entonces la tabla es la fuente de verdad en query-time. Solo la usa
-  -- el server (búsqueda, aplicarAliasLeyes) — el pipeline del scraper no la toca.
+  -- Diccionario de alias de leyes (apodo→numero_ley O apodo→fuente_id) editable
+  -- desde el panel interno (/api/admin/alias). Se siembra desde el mapa
+  -- hardcodeado ALIAS_LEYES de migrations.ts la primera vez que el server lo
+  -- carga vacío (alias-leyes-db.ts); desde entonces la tabla es la fuente de
+  -- verdad en query-time. Solo la usa el server (búsqueda, aplicarAliasLeyes)
+  -- — el pipeline del scraper no la toca. Un alias apunta a UNA de las dos
+  -- columnas: numero_ley (reescribe la query como "ley N", camino de match
+  -- exacto) o fuente_id (promueve esa norma al primer puesto del ORDER BY —
+  -- pensado para los códigos, que no tienen numero_ley por no ser tipo 'ley').
+  -- El CHECK exige exactamente una de las dos no nula.
   CREATE TABLE IF NOT EXISTS alias_leyes (
       termino     TEXT PRIMARY KEY,
-      numero_ley  INTEGER NOT NULL,
-      actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
+      numero_ley  INTEGER,
+      fuente_id   TEXT,
+      actualizado TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT alias_leyes_un_solo_destino CHECK (num_nonnulls(numero_ley, fuente_id) = 1)
   );
 
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
@@ -539,10 +573,115 @@ const SQL_VECTOR = `
       ON sentencias USING hnsw (embedding vector_cosine_ops);
 `;
 
+/**
+ * Alias de leyes hardcodeados: apodo → numero_ley (identificador exacto,
+ * reescribe la query como "ley N") o apodo → fuente_id (sin numero_ley, caso
+ * de los códigos; ver el comentario de fuenteIdPromovido en busqueda.ts para
+ * el detalle de cómo se resuelve cada tipo de destino).
+ *
+ * Vive ACÁ, no en busqueda.ts, porque este es el ÚNICO lugar que lo usa: en
+ * runtime el diccionario de alias sale de la TABLA `alias_leyes`
+ * (alias-leyes-db.ts → setAliasLeyes, cargada al arrancar el server y tras
+ * cada mutación de /api/admin/alias), no de este mapa. Este literal solo
+ * sirve para sembrar esa tabla la primera vez.
+ */
+export const ALIAS_LEYES: Record<string, number | string> = {
+  "luc": 19889,
+  "ley de urgente consideracion": 19889,
+
+  // Códigos (tipo_norma='codigo', sin numero_ley) — 2 a 4 variantes por
+  // código: forma canónica sin tilde, variantes de fraseo usuales y el
+  // nombre largo. Sin siglas de 2 letras ("cc", "cp", "ct" — ambiguas,
+  // pisarían búsquedas legítimas); siglas de 3+ letras sí ("cgp", "cpp", "cna").
+  "codigo civil": "impo-codigo-codigo-civil",
+  "codigo civil uruguayo": "impo-codigo-codigo-civil",
+
+  "codigo penal": "impo-codigo-codigo-penal",
+  "codigo penal uruguayo": "impo-codigo-codigo-penal",
+
+  "codigo de comercio": "impo-codigo-codigo-comercio",
+  "codigo comercial": "impo-codigo-codigo-comercio",
+
+  "codigo general del proceso": "impo-codigo-codigo-general-proceso",
+  "cgp": "impo-codigo-codigo-general-proceso",
+
+  "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "cpp 2017": "impo-codigo-codigo-proceso-penal-2017",
+  "nuevo codigo del proceso penal": "impo-codigo-codigo-proceso-penal-2017",
+
+  "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
+  "cpp": "impo-codigo-codigo-proceso-penal",
+
+  "codigo tributario": "impo-codigo-codigo-tributario",
+
+  "codigo aduanero": "impo-codigo-codigo-aduanero",
+
+  "codigo de la ninez y la adolescencia": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo de la ninez": "impo-codigo-codigo-ninez-adolescencia",
+  "codigo del nino": "impo-codigo-codigo-ninez-adolescencia",
+  "cna": "impo-codigo-codigo-ninez-adolescencia",
+
+  "codigo aeronautico": "impo-codigo-codigo-aeronautico",
+
+  "codigo de lo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+  "codigo contencioso administrativo": "impo-codigo-codigo-contencioso-administrativo",
+
+  "codigo de aguas": "impo-codigo-codigo-aguas",
+
+  "codigo de mineria": "impo-codigo-codigo-mineria",
+  "codigo minero": "impo-codigo-codigo-mineria",
+
+  "codigo rural actualizado": "impo-codigo-codigo-rural",
+  "codigo rural": "impo-codigo-codigo-rural",
+};
+
+/**
+ * Siembra `alias_leyes` desde el mapa hardcodeado ALIAS_LEYES (de este mismo
+ * archivo — ver arriba). Va ACÁ y no en alias-leyes-db.ts (que antes tenía
+ * esta misma lógica con una guarda `WHERE NOT EXISTS (SELECT 1 FROM
+ * alias_leyes)`) porque esa guarda solo sembraba con la tabla TOTALMENTE
+ * vacía: en prod la tabla ya tenía 6 filas (los alias de la LUC) desde antes
+ * de que existiera esta siembra, así que nunca corría — el feature quedaba
+ * muerto en silencio salvo que alguien corriera un script a mano contra
+ * prod. Las migraciones, en cambio, corren en TODO arranque del server, en
+ * cualquier entorno, sin pasos manuales: así la lista base queda garantizada
+ * siempre.
+ *
+ * Semántica (decidida explícitamente, no un efecto colateral): ALIAS_LEYES
+ * es la lista base gestionada por código; el panel interno agrega y edita
+ * ENCIMA vía /api/admin/alias. El ON CONFLICT DO NOTHING hace que un alias
+ * de la lista base editado a mano NO se pise en el próximo arranque — pero
+ * si se BORRA desde el panel, vuelve a aparecer en el próximo arranque
+ * (la migración no sabe que fue borrado, solo que falta). Eso es aceptado:
+ * son alias ya probados, no algo que tenga sentido borrar permanentemente.
+ * Cada entrada va a numero_ley o a fuente_id según typeof, nunca las dos
+ * (mismo CHECK alias_leyes_un_solo_destino de SQL_ALIAS_LEYES_AUTOCURA).
+ */
+async function sembrarAliasLeyes(): Promise<void> {
+  const terminos = Object.keys(ALIAS_LEYES);
+  if (terminos.length === 0) return;
+  const numerosLey = terminos.map(t => {
+    const v = ALIAS_LEYES[t];
+    return typeof v === "number" ? v : null;
+  });
+  const fuenteIds = terminos.map(t => {
+    const v = ALIAS_LEYES[t];
+    return typeof v === "string" ? v : null;
+  });
+  await pool.query(
+    `INSERT INTO alias_leyes (termino, numero_ley, fuente_id)
+     SELECT * FROM unnest($1::text[], $2::int[], $3::text[])
+     ON CONFLICT (termino) DO NOTHING`,
+    [terminos, numerosLey, fuenteIds]
+  );
+}
+
 export async function ejecutarMigraciones(): Promise<void> {
   await pool.query(SQL_FTS_CONFIG);
   await pool.query(SQL_FEEDBACK_AUTOCURA);
+  await pool.query(SQL_ALIAS_LEYES_AUTOCURA);
   await pool.query(SQL_TABLAS);
+  await sembrarAliasLeyes();
   try {
     await pool.query(SQL_VECTOR);
   } catch (err) {
