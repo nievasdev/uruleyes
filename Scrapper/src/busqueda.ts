@@ -207,6 +207,23 @@ export interface QueryInterpretada {
    * ORDER BY en /api/buscar/leyes y como boost en /api/buscar/articulos.
    */
   fuenteIdPromovido: string | null;
+  /**
+   * true SOLO cuando la query era ÚNICAMENTE un alias de código (destino
+   * fuente_id, ej. "cgp", "codigo civil") sin ningún término extra — el
+   * caso "apodo pelado" de ALIAS_LEYES. false en cualquier otro caso,
+   * incluidos los alias numéricos ("luc": esos ya se resuelven solos vía
+   * numeroLey, que entra por el camino de match exacto de siempre) y los
+   * alias de código CON términos extra ("codigo civil arrendamiento": ahí
+   * fuenteIdPromovido se usa como boost, no como filtro exclusivo).
+   * Hoy solo lo consume /api/buscar/articulos (construirFiltrosArticulos):
+   * con la query pelada, el texto conceptual son las palabras del alias
+   * mismo ("cgp", "codigo"/"civil") y meterlas al FTS filtraría los
+   * artículos del código que casualmente las contienen, en vez de listar
+   * el código entero — mismo resultado que "luc" ya da hoy. /api/buscar/leyes
+   * NO lo usa: ahí `fuenteIdPromovido` sigue promoviendo (unshift) en vez
+   * de filtrar, a propósito (ver comentario de fuenteIdPromovido arriba).
+   */
+  soloAlias: boolean;
 }
 
 /**
@@ -252,20 +269,20 @@ let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
  *   la promoción por fuente_id ya alcanza para poner la norma primera.
  * Una sola promoción por query, igual que hay una sola ley por query.
  */
-function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: string | null } {
+function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: string | null; soloAlias: boolean } {
   for (const { re, destino } of ALIAS_COMPILADOS) {
     if (re.test(q)) {
       if (typeof destino === "number") {
-        return { resto: q.replace(re, ` ley ${destino} `), fuenteIdPromovido: null };
+        return { resto: q.replace(re, ` ley ${destino} `), fuenteIdPromovido: null, soloAlias: false };
       }
       const sinTermino = q.replace(re, " ").trim();
       if (sinTermino === "") {
-        return { resto: q, fuenteIdPromovido: destino };
+        return { resto: q, fuenteIdPromovido: destino, soloAlias: true };
       }
-      return { resto: q.replace(re, " "), fuenteIdPromovido: destino };
+      return { resto: q.replace(re, " "), fuenteIdPromovido: destino, soloAlias: false };
     }
   }
-  return { resto: q, fuenteIdPromovido: null };
+  return { resto: q, fuenteIdPromovido: null, soloAlias: false };
 }
 
 /** Extrae "ley 19.889" / "ley nº 19889" / q numérico puro. */
@@ -620,5 +637,6 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     sinonimosAplicados,
     correcciones,
     fuenteIdPromovido: alias.fuenteIdPromovido,
+    soloAlias: alias.soloAlias,
   };
 }

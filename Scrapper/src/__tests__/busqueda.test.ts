@@ -86,11 +86,19 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
     expect(r.numeroLey).toBe(19889);
     expect(r.numeroArticulo).toBe(150);
     expect(r.textoConceptual).toBe("");
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("un alias numérico pelado ('luc') tampoco activa soloAlias — ya se resuelve solo por numeroLey", async () => {
+    const r = await interpretarQuery("luc");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.soloAlias).toBe(false);
   });
 
   it("una query sin ningún alias deja fuenteIdPromovido en null", async () => {
     const r = await interpretarQuery("despido injustificado");
     expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.soloAlias).toBe(false);
   });
 });
 
@@ -107,6 +115,7 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     expect(r.textoConceptual).not.toBe("");
     expect(r.textoConceptual).toBe("codigo civil");
     expect(r.tsquery).not.toBeNull();
+    expect(r.soloAlias).toBe(true);
   });
 
   it("si la query es SOLO el alias (una palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {
@@ -116,6 +125,7 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     expect(r.textoConceptual).not.toBe("");
     expect(r.textoConceptual).toBe("cgp");
     expect(r.tsquery).not.toBeNull();
+    expect(r.soloAlias).toBe(true);
   });
 
   it("saca solo el término matcheado, dejando el resto como texto conceptual (no-regresión del fix)", async () => {
@@ -123,6 +133,7 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     const r = await interpretarQuery("codigo civil arrendamiento");
     expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
     expect(r.textoConceptual).toBe("arrendamiento");
+    expect(r.soloAlias).toBe(false);
   });
 
   it("el alias más largo gana: 'codigo del proceso penal 2017' no matchea como 'codigo del proceso penal'", async () => {
@@ -132,9 +143,11 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     });
     const conAnio = await interpretarQuery("codigo del proceso penal 2017");
     expect(conAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal-2017");
+    expect(conAnio.soloAlias).toBe(true);
 
     const sinAnio = await interpretarQuery("codigo del proceso penal");
     expect(sinAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal");
+    expect(sinAnio.soloAlias).toBe(true);
   });
 
   it.each([
@@ -160,6 +173,7 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
       // juntas — así que no debe promover nada ni vaciar el texto.
       expect(r.fuenteIdPromovido).toBeNull();
       expect(r.textoConceptual).not.toBe("");
+      expect(r.soloAlias).toBe(false);
     }
   );
 });

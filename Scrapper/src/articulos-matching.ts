@@ -41,12 +41,12 @@ import { totalCoincidencias } from "./ranking";
 /**
  * Filtros estructurados (numero_ley/artículo/decreto/constitución/fechas/
  * tipo) para el JOIN `leyes_articulos a ↔ leyes l`. Precedencia: si la
- * query trae un identificador (numero_ley, numero_decreto o soloConstitucion),
- * ESE manda y el `tipo` explícito se IGNORA — un `?tipo=constitucion` con
- * q="ley 19889" no arma un WHERE imposible; en cambio, devuelve los
- * artículos de la ley 19889 (el identificador gana). Mismo criterio,
- * exactamente, que espera un usuario que tipea un número de ley estando
- * parado en cualquier pestaña.
+ * query trae un identificador (numero_ley, numero_decreto, soloConstitucion
+ * o el apodo pelado de un código — soloAlias), ESE manda y el `tipo`
+ * explícito se IGNORA — un `?tipo=constitucion` con q="ley 19889" no arma
+ * un WHERE imposible; en cambio, devuelve los artículos de la ley 19889
+ * (el identificador gana). Mismo criterio, exactamente, que espera un
+ * usuario que tipea un número de ley estando parado en cualquier pestaña.
  */
 export function construirFiltrosArticulos(
   interp: QueryInterpretada,
@@ -55,10 +55,19 @@ export function construirFiltrosArticulos(
 ): string[] {
   const where: string[] = [];
   const tipoImpuestoPorIdentificador =
-    interp.numeroLey !== null || interp.numeroDecreto !== null || interp.soloConstitucion;
+    interp.numeroLey !== null ||
+    interp.numeroDecreto !== null ||
+    interp.soloConstitucion ||
+    (interp.soloAlias && interp.fuenteIdPromovido !== null);
   if (tipo && !tipoImpuestoPorIdentificador) {
     params.push(tipo);
     where.push(`l.tipo_norma = $${params.length}`);
+  }
+  if (interp.soloAlias && interp.fuenteIdPromovido !== null) {
+    // Apodo pelado de un código ("cgp", "codigo civil"): filtra por su
+    // fuente_id directo, igual que numeroLey/numeroDecreto imponen el suyo.
+    params.push(interp.fuenteIdPromovido);
+    where.push(`l.fuente_id = $${params.length}`);
   }
   if (interp.numeroLey !== null) {
     params.push(interp.numeroLey);

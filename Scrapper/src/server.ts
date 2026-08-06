@@ -1289,6 +1289,17 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
 
   let interp = await interpretarQuery(q, corregirTypos);
   let plan = planificarTsquery(interp);
+  if (interp.soloAlias) {
+    // Apodo pelado de un código ("cgp", "codigo civil"): el texto conceptual
+    // que quedó son las palabras del alias mismo (ver aplicarAliasLeyes en
+    // busqueda.ts) — si entrara al FTS, filtraría los artículos del código
+    // que casualmente las contienen (ej. los que dicen "codigo"/"civil") en
+    // vez de listar el código entero. El filtro l.fuente_id que
+    // construirFiltrosArticulos agrega para soloAlias ya alcanza, así que
+    // se descarta el texto y se cae al camino "solo filtros" de abajo —
+    // mismo camino que ya usa "luc" (alias numérico) hoy.
+    plan = { fn: null, texto: null, textoOr: null };
+  }
   // Ver comentario equivalente en /api/buscar/leyes: solo comillas activan
   // la cascada sin comillas de abajo.
   const fraseExacta = interp.usarWebsearch && interp.textoConceptual.includes('"');

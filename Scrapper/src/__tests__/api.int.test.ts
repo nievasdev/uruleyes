@@ -1765,6 +1765,98 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("/api/buscar/articulos con alias pelado de código (soloAlias): filtra en vez de boostear", () => {
+    // Caso real que motivó soloAlias: "cgp"/"codigo civil" PELADOS (sin
+    // términos extra) en /api/buscar/articulos NO deben entrar al FTS con
+    // las palabras del alias mismo (filtrarían solo los artículos que las
+    // contienen por casualidad) — tienen que listar el código ENTERO, en
+    // orden de ordinal, igual que ya hace "luc" con las leyes numeradas.
+    // Por eso ninguno de los 3 artículos de prueba contiene "cgp"/"proceso"/
+    // "civil"/"general": si el filtro no funcionara, ninguno aparecería.
+    const ADMIN_KEY = "clave-test-solo-alias-articulos";
+    const TERMINO = "zzz codigo prueba solo alias";
+    const FUENTE_CODIGO = "test-solo-alias-codigo";
+    const FUENTE_OTRA_NORMA = "test-solo-alias-otra-norma";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, NULL, 'codigo', 'Código de prueba para soloAlias', '1990-01-01', 'Texto de prueba.', 'completo')`,
+        [FUENTE_CODIGO]
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+           ($1, 1, '1', 'Regula las obligaciones de las partes contratantes.'),
+           ($1, 2, '2', 'Establece los plazos para presentar la demanda.'),
+           ($1, 3, '3', 'Define las excepciones que puede oponer el demandado.')`,
+        [FUENTE_CODIGO]
+      );
+      // Otra norma que SÍ matchea el término extra usado en el test (b),
+      // para confirmar que el boost (no-filtro) sigue trayendo resultados
+      // de otras normas cuando hay texto extra.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, 20101, 'Ley de prueba sobre arrendamiento', '2015-01-01', 'Regula el arrendamiento urbano.', 'completo')`,
+        [FUENTE_OTRA_NORMA]
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+           ($1, 1, '1', 'El arrendamiento urbano se rige por esta ley.')`,
+        [FUENTE_OTRA_NORMA]
+      );
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      const put = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE_CODIGO });
+      expect(put.status).toBe(200);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      await pool.query(`DELETE FROM leyes WHERE fuente_id = ANY($1)`, [[FUENTE_CODIGO, FUENTE_OTRA_NORMA]]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("a) alias pelado en /articulos: modo 'filtros', TODOS los resultados son del código, ordenados por ordinal", async () => {
+      const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("filtros");
+      expect(r.body.data.length).toBe(3);
+      expect(r.body.data.every((f: { fuente_id: string }) => f.fuente_id === FUENTE_CODIGO)).toBe(true);
+      expect(r.body.data.map((f: { numero: string }) => f.numero)).toEqual(["1", "2", "3"]);
+    });
+
+    it("b) alias + término extra: sigue siendo búsqueda, entran artículos de otras normas (no-regresión del boost)", async () => {
+      const r = await request(app).get(
+        `/api/buscar/articulos?q=${encodeURIComponent(`${TERMINO} arrendamiento`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).toContain(FUENTE_OTRA_NORMA);
+    });
+
+    it("c) alias pelado en /leyes: NO cambia — sigue promoviendo (no filtrando), total > 1 con la norma primera", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeGreaterThan(0);
+      expect(r.body.data[0].fuente_id).toBe(FUENTE_CODIGO);
+      // Decisión de producto explícita: acá NO filtramos, solo promovemos.
+      expect(r.body.modo).not.toBe("filtros");
+    });
+
+    it("d) ?tipo= se ignora cuando el alias pelado manda (mismo criterio que numeroLey)", async () => {
+      const r = await request(app).get(
+        `/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}&tipo=decreto`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBe(3);
+      expect(r.body.data.every((f: { fuente_id: string }) => f.fuente_id === FUENTE_CODIGO)).toBe(true);
+    });
+  });
+
   describe("admin: /api/admin/alias — cambiar de destino (numero_ley <-> fuente_id) sobre el MISMO término", () => {
     // Cubre el ON CONFLICT DO UPDATE de admin.ts: cambiar el destino de un
     // alias existente tiene que dejar la OTRA columna en NULL explícito (no

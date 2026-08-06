@@ -29,6 +29,7 @@ function interp(overrides: Partial<QueryInterpretada> = {}): QueryInterpretada {
     sinonimosAplicados: {},
     correcciones: {},
     fuenteIdPromovido: null,
+    soloAlias: false,
     ...overrides,
   };
 }
