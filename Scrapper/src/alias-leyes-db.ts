@@ -5,30 +5,23 @@
  * /api/admin/alias) y el diccionario en memoria que usa interpretarQuery
  * (busqueda.ts, que sigue siendo puro — no sabe de la DB).
  *
- * Ciclo: al arrancar el server (y tras cada mutación admin) se llama
- * recargarAliasLeyes(): si la tabla está vacía se siembra desde el mapa
- * hardcodeado ALIAS_LEYES (que queda como semilla/fallback), y luego el
- * contenido completo se vuelca en memoria con setAliasLeyes(). Si la carga
- * falla por cualquier motivo, se avisa y el buscador sigue con el mapa
- * en memoria vigente — nunca es fatal.
+ * La siembra desde el mapa hardcodeado vive en migrations.ts
+ * (corre en todo arranque, garantizada en cualquier entorno) — este módulo
+ * ya NO siembra nada, solo lee la tabla tal cual está y la vuelca en
+ * memoria con setAliasLeyes(). Se llama al arrancar el server y tras cada
+ * mutación admin. Si la carga falla por cualquier motivo, se avisa y el
+ * buscador sigue con el mapa en memoria vigente — nunca es fatal.
  * ──────────────────────────────────────────────────────────
  */
 import { pool } from "./db";
-import { ALIAS_LEYES, setAliasLeyes } from "./busqueda";
+import { setAliasLeyes } from "./busqueda";
 
-/** Siembra la tabla desde el mapa hardcodeado si está vacía, y carga todo a memoria. */
+/** Lee la tabla completa y la vuelca en memoria (numero_ley o fuente_id según cuál esté seteado). */
 export async function recargarAliasLeyes(): Promise<void> {
-  await pool.query(
-    `INSERT INTO alias_leyes (termino, numero_ley)
-     SELECT key, value::int FROM jsonb_each_text($1::jsonb)
-     WHERE NOT EXISTS (SELECT 1 FROM alias_leyes)
-     ON CONFLICT (termino) DO NOTHING`,
-    [JSON.stringify(ALIAS_LEYES)]
+  const { rows } = await pool.query<{ termino: string; numero_ley: number | null; fuente_id: string | null }>(
+    `SELECT termino, numero_ley, fuente_id FROM alias_leyes`
   );
-  const { rows } = await pool.query<{ termino: string; numero_ley: number }>(
-    `SELECT termino, numero_ley FROM alias_leyes`
-  );
-  setAliasLeyes(Object.fromEntries(rows.map(r => [r.termino, r.numero_ley])));
+  setAliasLeyes(Object.fromEntries(rows.map(r => [r.termino, r.numero_ley ?? (r.fuente_id as string)])));
 }
 
 /** recargarAliasLeyes con degradación: warn en vez de romper el arranque. */

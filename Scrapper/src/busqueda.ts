@@ -90,19 +90,6 @@ export const SINONIMOS: Record<string, string[]> = {
 };
 
 /**
- * Alias coloquiales de leyes conocidas → número de ley. Se aplican ANTES
- * del pre-parser de identificadores: el alias se reescribe como
- * "ley <numero>" y entra por el camino de match exacto sobre numero_ley.
- * No van en SINONIMOS porque no son conceptos FTS — "luc" no aparece en
- * el texto de los artículos, es el apodo de un identificador.
- * Curado a mano; crece con quejas reales de búsquedas fallidas.
- */
-export const ALIAS_LEYES: Record<string, number> = {
-  "luc": 19889,
-  "ley de urgente consideracion": 19889,
-};
-
-/**
  * Vocabulario compartido de la búsqueda: tipos usados tanto por el
  * matching de normas (leyes-matching.ts) como por el de artículos
  * (articulos-matching.ts) y por server.ts. Viven acá (módulo hoja, sin
@@ -143,6 +130,30 @@ export interface QueryInterpretada {
   sinonimosAplicados: Record<string, string[]>;
   /** Typos corregidos vía pg_trgm: token original → palabra del corpus ("¿quisiste decir…?"). */
   correcciones: Record<string, string>;
+  /**
+   * fuente_id de una norma promovida por un alias de la tabla alias_leyes sin
+   * numero_ley (los códigos). null si la query no matcheó ningún alias de
+   * ese tipo. server.ts lo usa para promover la norma al primer puesto del
+   * ORDER BY en /api/buscar/leyes y como boost en /api/buscar/articulos.
+   */
+  fuenteIdPromovido: string | null;
+  /**
+   * true SOLO cuando la query era ÚNICAMENTE un alias de código (destino
+   * fuente_id, ej. "cgp", "codigo civil") sin ningún término extra — el
+   * caso "apodo pelado" de la tabla alias_leyes. false en cualquier otro caso,
+   * incluidos los alias numéricos ("luc": esos ya se resuelven solos vía
+   * numeroLey, que entra por el camino de match exacto de siempre) y los
+   * alias de código CON términos extra ("codigo civil arrendamiento": ahí
+   * fuenteIdPromovido se usa como boost, no como filtro exclusivo).
+   * Hoy solo lo consume /api/buscar/articulos (construirFiltrosArticulos):
+   * con la query pelada, el texto conceptual son las palabras del alias
+   * mismo ("cgp", "codigo"/"civil") y meterlas al FTS filtraría los
+   * artículos del código que casualmente las contienen, en vez de listar
+   * el código entero — mismo resultado que "luc" ya da hoy. /api/buscar/leyes
+   * NO lo usa: ahí `fuenteIdPromovido` sigue promoviendo (unshift) en vez
+   * de filtrar, a propósito (ver comentario de fuenteIdPromovido arriba).
+   */
+  soloAlias: boolean;
 }
 
 /**
@@ -163,23 +174,45 @@ function regexAlias(alias: string): RegExp {
   return new RegExp(`\\b${cuerpo}\\b`, "i");
 }
 
-/** Compila un mapa alias→numero_ley a la forma que usa aplicarAliasLeyes:
- * alias más largos primero, para que la forma frase gane sobre la sigla. */
-function compilarAlias(mapa: Record<string, number>): Array<{ re: RegExp; numero: number }> {
+/** Compila un mapa alias→destino (numero_ley o fuente_id) a la forma que usa
+ * aplicarAliasLeyes: alias más largos primero, para que la forma frase gane
+ * sobre la sigla (o el año gane sobre la variante sin año). */
+function compilarAlias(mapa: Record<string, number | string>): Array<{ re: RegExp; destino: number | string }> {
   return Object.entries(mapa)
     .sort(([a], [b]) => b.length - a.length)
-    .map(([alias, numero]) => ({ re: regexAlias(alias), numero }));
+    .map(([alias, destino]) => ({ re: regexAlias(alias), destino }));
 }
 
-let ALIAS_COMPILADOS = compilarAlias(ALIAS_LEYES);
+let ALIAS_COMPILADOS = compilarAlias({});
 
-/** Reescribe el primer alias conocido ("la luc") como "ley <numero>" para
- * que lo capture extraerNumeroLey (una sola ley por query, igual que ahí). */
-function aplicarAliasLeyes(q: string): string {
-  for (const { re, numero } of ALIAS_COMPILADOS) {
-    if (re.test(q)) return q.replace(re, ` ley ${numero} `);
+/**
+ * Aplica el primer alias conocido que matchee ("la luc", "codigo civil"):
+ * - destino number (numero_ley): reescribe el match como "ley <numero>" para
+ *   que lo capture extraerNumeroLey (una sola ley por query, igual que ahí).
+ * - destino string (fuente_id): SACA el match del texto (si no, seguiría
+ *   compitiendo como texto libre) y lo devuelve en fuenteIdPromovido, para
+ *   que server.ts promueva esa norma en el ranking. Excepción: si la query
+ *   es ÚNICAMENTE el alias (nada queda después de sacarlo), NO se saca —
+ *   se deja el texto conceptual tal cual para que el FTS siga corriendo
+ *   con algo (si no, texto vacío + sin filtros dispara el 400 de "sin
+ *   términos ni filtros" en server.ts, peor que el problema original) y
+ *   la promoción por fuente_id ya alcanza para poner la norma primera.
+ * Una sola promoción por query, igual que hay una sola ley por query.
+ */
+function aplicarAliasLeyes(q: string): { resto: string; fuenteIdPromovido: string | null; soloAlias: boolean } {
+  for (const { re, destino } of ALIAS_COMPILADOS) {
+    if (re.test(q)) {
+      if (typeof destino === "number") {
+        return { resto: q.replace(re, ` ley ${destino} `), fuenteIdPromovido: null, soloAlias: false };
+      }
+      const sinTermino = q.replace(re, " ").trim();
+      if (sinTermino === "") {
+        return { resto: q, fuenteIdPromovido: destino, soloAlias: true };
+      }
+      return { resto: q.replace(re, " "), fuenteIdPromovido: destino, soloAlias: false };
+    }
   }
-  return q;
+  return { resto: q, fuenteIdPromovido: null, soloAlias: false };
 }
 
 /** Extrae "ley 19.889" / "ley nº 19889" / q numérico puro. */
@@ -339,13 +372,18 @@ export function setSinonimos(mapa: Record<string, string[]>): void {
 }
 
 /**
- * Reemplaza el diccionario de alias de leyes activo (por defecto, el
- * ALIAS_LEYES hardcodeado de arriba, que queda como semilla/fallback). Lo
- * llama alias-leyes-db.ts al cargar la tabla `alias_leyes` (editable desde
- * el panel interno) al arrancar el server y tras cada mutación de
- * /api/admin/alias.
+ * Reemplaza el diccionario de alias de leyes activo. Arranca VACÍO
+ * (`compilarAlias({})` al cargar el módulo) — lo llena alias-leyes-db.ts
+ * leyendo la tabla `alias_leyes` (editable desde el panel interno) al
+ * arrancar el server y tras cada mutación de /api/admin/alias.
+ *
+ * Consecuencia de no tener fallback en memoria: si esa carga inicial falla,
+ * el buscador queda SIN alias hasta el próximo intento (antes degradaba a
+ * una lista base hardcodeada; ya no existe ese fallback — el literal base
+ * sigue existiendo en migrations.ts, pero solo como semilla de la tabla,
+ * no como fallback en memoria de este módulo).
  */
-export function setAliasLeyes(mapa: Record<string, number>): void {
+export function setAliasLeyes(mapa: Record<string, number | string>): void {
   ALIAS_COMPILADOS = compilarAlias(mapa);
 }
 
@@ -431,7 +469,7 @@ function comillasTsquery(termino: string): string {
  * caso en el que ni el log ni el feedback aplican sobre texto.
  */
 export function normalizarParaFeedback(q: string): string {
-  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
+  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q).resto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
@@ -468,13 +506,56 @@ export function debeAplicarSemantica(texto: string | null, semanticaOperativa: b
  * pasar por el diccionario de sinónimos ("inqilino" → inquilino →
  * arrendatario).
  */
-export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
-  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q));
+/**
+ * Corre la cadena de extractores de filtros (número de ley, artículo, decreto,
+ * Constitución, fechas) sobre un texto y devuelve todos los filtros más el
+ * texto conceptual que queda. Extraído para poder correrla dos veces en
+ * interpretarQuery (ver comentario de la segunda pasada más abajo) sin
+ * duplicar la cadena.
+ */
+function extraerFiltros(texto: string) {
+  const conNumero = extraerNumeroLey(texto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
   const conFechas = extraerFechas(conConstitucion.resto);
   const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
+  return { conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual };
+}
+
+export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
+  let alias = aplicarAliasLeyes(q);
+  let { conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual } =
+    extraerFiltros(alias.resto);
+
+  // Segunda pasada: aplicarAliasLeyes decide soloAlias mirando el residuo
+  // CRUDO del apodo ("codigo civil despues de 2020" deja "despues de 2020"
+  // ≠ "" → no es soloAlias → el apodo se saca del texto). Pero ese residuo
+  // no es sólo texto del usuario: puede ser enteramente un filtro (fecha,
+  // artículo...) que el pre-parser consume acá abajo. Caso real medido: sin
+  // esta segunda pasada, "codigo civil despues de 2020" quedaba con
+  // textoConceptual VACÍO (el apodo se sacó, "despues de 2020" lo consumió
+  // extraerFechas) y sólo el filtro de fecha → 2.846 resultados sin relación
+  // con el Código Civil (matchea cualquier norma posterior a 2021). El alias
+  // numérico ("luc despues de 2020") no tenía este problema porque ahí el
+  // apodo se reescribe como "ley <numero>", que extraerNumeroLey sí vuelve a
+  // dejar en el texto — la asimetría entre alias numérico y alias de código
+  // era el bug. La verdad de "soloAlias" (¿quedó texto propio del usuario
+  // más allá del apodo?) sólo se conoce DESPUÉS de extraer los filtros, así
+  // que si la primera pasada sacó el apodo (fuenteIdPromovido no nulo,
+  // soloAlias false) y no quedó texto conceptual, recomputamos los filtros
+  // partiendo de la query CON el apodo adentro (mismo trato que ya recibe
+  // el caso "apodo pelado" en aplicarAliasLeyes) y marcamos soloAlias true.
+  // Excepción: si además hay un numero_ley EXPLÍCITO en la query ("zzz-alias
+  // ley 20000"), no se dispara — el identificador exacto ya gana sobre
+  // cualquier apodo (idPromovidoLeyes en server.ts lo respeta con
+  // interp.numeroLey !== null), y reintroducir el texto del apodo ahí
+  // rompería ese caso: el numero_ley pasaría a exigirse en AND junto al
+  // tsquery del apodo, que la ley identificada no tiene por qué contener.
+  if (alias.fuenteIdPromovido !== null && !alias.soloAlias && textoConceptual === "" && conNumero.numero === null) {
+    alias = { ...alias, soloAlias: true };
+    ({ conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual } = extraerFiltros(q));
+  }
 
   // Sintaxis explícita de buscador: respetar tal cual, sin sinónimos.
   const usarWebsearch = /["]|(\s|^)-\S|\bor\b/i.test(textoConceptual);
@@ -532,5 +613,7 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     fechaHasta: conFechas.hasta,
     sinonimosAplicados,
     correcciones,
+    fuenteIdPromovido: alias.fuenteIdPromovido,
+    soloAlias: alias.soloAlias,
   };
 }

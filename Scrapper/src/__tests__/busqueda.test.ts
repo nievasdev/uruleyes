@@ -2,17 +2,34 @@
  * Tests del intérprete de queries (busqueda.ts) — el corazón del buscador.
  * Todo puro: no toca la DB. El corrector de typos se inyecta como mock.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   interpretarQuery,
   normalizarParaFeedback,
   debeAplicarSemantica,
   SINONIMOS,
   setSinonimos,
-  ALIAS_LEYES,
   setAliasLeyes,
   type CorrectorTypos,
 } from "../busqueda";
+
+/**
+ * Fixture local de alias de leyes para estos tests. El diccionario real vive
+ * en la tabla `alias_leyes` (sembrada desde el mapa hardcodeado de
+ * migrations.ts) y busqueda.ts arranca con el diccionario VACÍO — no hay
+ * fallback en memoria. Como es estado de módulo compartido, se resetea con
+ * este fixture antes de cada test para que no haya fugas entre tests.
+ */
+const ALIAS_FIXTURE: Record<string, number | string> = {
+  luc: 19889,
+  "ley de urgente consideracion": 19889,
+  "codigo civil": "impo-codigo-codigo-civil",
+  cgp: "impo-codigo-codigo-general-proceso",
+};
+
+beforeEach(() => {
+  setAliasLeyes(ALIAS_FIXTURE);
+});
 
 describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   it("extrae 'ley 19.889' como numeroLey y deja el texto vacío", async () => {
@@ -38,7 +55,7 @@ describe("interpretarQuery — número de ley (exacto, nunca fuzzy)", () => {
   });
 });
 
-describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
+describe("interpretarQuery — alias de leyes conocidas", () => {
   it("'luc articulo 150' resuelve numeroLey 19889 + numeroArticulo 150, sin FTS", async () => {
     const r = await interpretarQuery("luc articulo 150");
     expect(r.numeroLey).toBe(19889);
@@ -75,9 +92,155 @@ describe("interpretarQuery — alias de leyes conocidas (ALIAS_LEYES)", () => {
       const r = await interpretarQuery("cdpd");
       expect(r.numeroLey).toBe(18418);
     } finally {
-      setAliasLeyes(ALIAS_LEYES);
+      setAliasLeyes(ALIAS_FIXTURE);
     }
     expect((await interpretarQuery("luc")).numeroLey).toBe(19889);
+  });
+
+  it("un alias numérico (destino number) no toca fuenteIdPromovido — no-regresión", async () => {
+    const r = await interpretarQuery("luc articulo 150");
+    expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.numeroLey).toBe(19889);
+    expect(r.numeroArticulo).toBe(150);
+    expect(r.textoConceptual).toBe("");
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("un alias numérico pelado ('luc') tampoco activa soloAlias — ya se resuelve solo por numeroLey", async () => {
+    const r = await interpretarQuery("luc");
+    expect(r.numeroLey).toBe(19889);
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("una query sin ningún alias deja fuenteIdPromovido en null", async () => {
+    const r = await interpretarQuery("despido injustificado");
+    expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.soloAlias).toBe(false);
+  });
+});
+
+describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", () => {
+  afterEach(() => {
+    setAliasLeyes(ALIAS_FIXTURE);
+  });
+
+  it("si la query es SOLO el alias (multi-palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.numeroLey).toBeNull();
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toBe("codigo civil");
+    expect(r.tsquery).not.toBeNull();
+    expect(r.soloAlias).toBe(true);
+  });
+
+  it("si la query es SOLO el alias (una palabra), no vacía el texto: fuenteIdPromovido queda seteado y el texto conceptual se conserva", async () => {
+    setAliasLeyes({ cgp: "impo-codigo-codigo-proceso-civil" });
+    const r = await interpretarQuery("cgp");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-civil");
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toBe("cgp");
+    expect(r.tsquery).not.toBeNull();
+    expect(r.soloAlias).toBe(true);
+  });
+
+  it("saca solo el término matcheado, dejando el resto como texto conceptual (no-regresión del fix)", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil arrendamiento");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.textoConceptual).toBe("arrendamiento");
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("el alias más largo gana: 'codigo del proceso penal 2017' no matchea como 'codigo del proceso penal'", async () => {
+    setAliasLeyes({
+      "codigo del proceso penal": "impo-codigo-codigo-proceso-penal",
+      "codigo del proceso penal 2017": "impo-codigo-codigo-proceso-penal-2017",
+    });
+    const conAnio = await interpretarQuery("codigo del proceso penal 2017");
+    expect(conAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal-2017");
+    expect(conAnio.soloAlias).toBe(true);
+
+    const sinAnio = await interpretarQuery("codigo del proceso penal");
+    expect(sinAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal");
+    expect(sinAnio.soloAlias).toBe(true);
+  });
+
+  it.each([
+    "responsabilidad civil",
+    "estado civil",
+    "union civil",
+    "codigo de barras",
+    "registro civil",
+  ])(
+    "no matchea alias dentro de frases más largas (falsos positivos): %s",
+    async (q) => {
+      setAliasLeyes({
+        "codigo civil": "impo-codigo-codigo-civil",
+        "codigo penal": "impo-codigo-codigo-penal",
+      });
+      const r = await interpretarQuery(q);
+      // Ojo: acá NO se afirma nada sobre qué ley trae la búsqueda por FTS
+      // ("union civil" bien puede terminar trayendo el Código Civil por
+      // relevancia semántica/textual legítima, eso no es un falso
+      // positivo). Lo que se testea es que el REGEX del alias (que exige
+      // "codigo civil"/"codigo penal" como frase, con \b) no matcheó
+      // dentro de una frase más larga que no contiene esas dos palabras
+      // juntas — así que no debe promover nada ni vaciar el texto.
+      expect(r.fuenteIdPromovido).toBeNull();
+      expect(r.textoConceptual).not.toBe("");
+      expect(r.soloAlias).toBe(false);
+    }
+  );
+});
+
+describe("interpretarQuery — segunda pasada de soloAlias (bug real: alias de código + filtro que se come todo el residuo)", () => {
+  afterEach(() => {
+    setAliasLeyes(ALIAS_FIXTURE);
+  });
+
+  it("'codigo civil despues de 2020': el residuo tras sacar el apodo es SOLO un filtro de fecha → se recomputa con el apodo adentro (soloAlias true, texto conceptual conserva el apodo)", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil despues de 2020");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.fechaDesde).toBe("2021-01-01");
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toContain("codigo civil");
+  });
+
+  it("'codigo civil arrendamiento': sin cambios — queda 'arrendamiento' como texto real, no dispara la segunda pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil arrendamiento");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(false);
+    expect(r.textoConceptual).toBe("arrendamiento");
+  });
+
+  it("'codigo civil': sin cambios — ya era soloAlias desde la primera pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.textoConceptual).toBe("codigo civil");
+  });
+
+  it("'luc despues de 2020': sin cambios — alias numérico, no pasa por aplicarAliasLeyes con fuenteIdPromovido", async () => {
+    const r = await interpretarQuery("luc despues de 2020");
+    expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.numeroLey).toBe(19889);
+    expect(r.fechaDesde).toBe("2021-01-01");
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("no es específico de fechas: 'codigo civil articulo 5' — el residuo es SOLO un filtro de artículo, también dispara la segunda pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil articulo 5");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.numeroArticulo).toBe(5);
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toContain("codigo civil");
   });
 });
 

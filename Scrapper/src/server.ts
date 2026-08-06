@@ -574,6 +574,17 @@ const PENALIZACION_DEROGADA = 0.5;
 const UMBRAL_SIM_FEEDBACK = 0.92;
 
 /**
+ * Boost (no promoción) para artículos de una norma con alias de fuente_id
+ * (los códigos, ver la tabla alias_leyes / migrations.ts) en /api/buscar/articulos.
+ * A diferencia de /api/buscar/leyes, acá NO se fuerza el primer puesto: una
+ * norma con miles de artículos (el Código Civil tiene 2334) pondría todos
+ * por encima de cualquier otro resultado si se promoviera igual. Factor alto
+ * pero acotado, por encima del techo del boost de feedback (factorBoost(),
+ * que satura en 1,5) para que gane en caso de empate con feedback normal.
+ */
+const BOOST_ALIAS_FUENTE = 3;
+
+/**
  * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
  * cuya q_normalizada matchea la query actual (exacto primero; si no hay
  * ninguno y hay embeddings operativos, cae a similitud coseno del embedding
@@ -696,14 +707,51 @@ function planificarTsquery(interp: QueryInterpretada): {
   return { fn: null, texto: null, textoOr: null };
 }
 
-/** Campos de transparencia que acompañan toda respuesta de búsqueda. */
-function metaBusqueda(
+/**
+ * Título de la norma a la que un apodo de código acotó la búsqueda (ver
+ * `acotoBusqueda` en metaBusqueda), para que el frontend arme el cartel
+ * "estás buscando dentro del Código X". Consulta extra, nunca debe romper
+ * la búsqueda: si falla o no encuentra nada, se degrada a null con un
+ * warning — mismo criterio defensivo que el resto del archivo para datos
+ * "extra" (ver buscarFactoresAprobados, contarPorTipo, etc.).
+ */
+async function tituloDeNorma(fuenteId: string): Promise<string | null> {
+  try {
+    const res = await pool.query<{ titulo: string | null }>(`SELECT titulo FROM leyes WHERE fuente_id = $1`, [
+      fuenteId,
+    ]);
+    return res.rows[0]?.titulo ?? null;
+  } catch (e) {
+    console.warn(`⚠ No se pudo resolver el título de ${fuenteId} para filtros.titulo_norma: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * Campos de transparencia que acompañan toda respuesta de búsqueda.
+ *
+ * `acotoBusqueda`: true SOLO cuando la búsqueda quedó REALMENTE acotada
+ * (filtrada) a una norma por un apodo de código pelado — hoy eso pasa
+ * únicamente en /api/buscar/articulos con interp.soloAlias (ver el
+ * comentario largo de soloAlias en busqueda.ts: ahí construirFiltrosArticulos
+ * filtra por fuente_id). En /api/buscar/leyes el mismo alias PROMUEVE la
+ * norma al primer puesto del ORDER BY en vez de acotar — no es lo mismo, así
+ * que ese endpoint (y /api/buscar/sentencias, que ni siquiera tiene el
+ * concepto) siempre llaman con acotoBusqueda=false y filtros.fuente_id/
+ * titulo_norma viajan null. Aditivo a propósito (fuente_id/titulo_norma/
+ * texto_conceptual son campos nuevos): el backend se despliega antes que el
+ * frontend, y un frontend viejo que no los conoce tiene que seguir andando
+ * igual con el resto del envelope intacto.
+ */
+async function metaBusqueda(
   q: string,
   interp: QueryInterpretada,
   modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
   fraseExacta: boolean,
-  tipo?: TipoNorma
+  tipo?: TipoNorma,
+  acotoBusqueda = false
 ) {
+  const fuenteId = acotoBusqueda ? interp.fuenteIdPromovido : null;
   return {
     q,
     modo,
@@ -717,6 +765,17 @@ function metaBusqueda(
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
       tipo: tipo ?? null,
+      fuente_id: fuenteId,
+      titulo_norma: fuenteId ? await tituloDeNorma(fuenteId) : null,
+      // Cuando la query ERA solo el apodo, no hay texto residual: se informa
+      // vacío aunque `interp.textoConceptual` lo conserve. El texto se
+      // conserva a propósito (lo necesita la promoción de /buscar/leyes,
+      // que si no se quedaría sin FTS), pero como residuo es engañoso —
+      // el frontend ofrecería «Buscar "codigo civil" en todas las normas»,
+      // y esa búsqueda vuelve a disparar el mismo alias: un callejón sin
+      // salida. Sin residuo, el frontend no ofrece la salida y hace bien:
+      // no hay nada más que buscar.
+      texto_conceptual: interp.soloAlias ? "" : interp.textoConceptual,
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
@@ -840,6 +899,45 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   }
 
   /**
+   * `leyes.id` de la norma promovida por un alias de fuente_id (los códigos),
+   * o null si no hay alias o si la norma NO pasa los filtros activos.
+   *
+   * Lo segundo importa: la promoción INSERTA la norma en la lista aunque no
+   * la haya traído ninguna rama, así que sin este chequeo un `?tipo=decreto`
+   * o un rango de fechas podrían devolver una norma que los viola. Con un
+   * numero_ley explícito en la query directamente no se promueve: el usuario
+   * pidió un identificador exacto y eso manda sobre cualquier apodo.
+   */
+  async function idPromovidoLeyes(): Promise<number | null> {
+    if (!interp.fuenteIdPromovido) return null;
+    if (interp.numeroLey !== null) return null;
+    const cond = ["fuente_id = $1"];
+    const params: unknown[] = [interp.fuenteIdPromovido];
+    if (tipo) {
+      params.push(tipo);
+      cond.push(`tipo_norma = $${params.length}`);
+    }
+    if (interp.fechaDesde) {
+      params.push(interp.fechaDesde);
+      cond.push(`fecha_promulgacion >= $${params.length}`);
+    }
+    if (interp.fechaHasta) {
+      params.push(interp.fechaHasta);
+      cond.push(`fecha_promulgacion <= $${params.length}`);
+    }
+    try {
+      const r = await pool.query<{ id: number }>(
+        `SELECT id FROM leyes WHERE ${cond.join(" AND ")}`,
+        params
+      );
+      return r.rows[0]?.id ?? null;
+    } catch (e) {
+      console.warn(`⚠ Promoción por alias omitida: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
    * Cascada FTS(and→or)+semántica sobre NORMAS (leyes-matching.ts) + fusión
    * RRF + paginación, para el plan/interp ACTUALES (lee `plan`/`interp`/
    * `tipo` del scope externo, igual que `computarResultados` de
@@ -876,6 +974,23 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       promovidos,
     });
 
+    // Alias de fuente_id (los códigos, ver la tabla alias_leyes / migrations.ts): la
+    // norma aliaseada va al primer puesto, DESPUÉS de la fusión RRF y ANTES
+    // de paginar. Un factor multiplicativo no alcanzaría: los scores RRF de
+    // los primeros puestos están pegados, igual que pasaba con ts_rank. Y se
+    // INSERTA aunque no haya salido de ninguna de las dos ramas (era el caso
+    // original: "codigo civil" no traía el Código Civil), porque un alias es
+    // una afirmación explícita de qué norma quiere el usuario — si dependiera
+    // de que el FTS igual la encuentre, no resolvería nada.
+    const idPromovido = await idPromovidoLeyes();
+    let insertado = false;
+    if (idPromovido !== null) {
+      const yaEstaba = ordenados.indexOf(idPromovido);
+      if (yaEstaba >= 0) ordenados.splice(yaEstaba, 1);
+      else insertado = true;
+      ordenados.unshift(idPromovido);
+    }
+
     const total = ordenados.length;
     const totalCoinc = await totalCoincidenciasCascadaLeyes(
       pool,
@@ -892,7 +1007,16 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       origen: origen.get((f as { id: number }).id) ?? "fts",
     }));
 
-    return { modo, textoUsado, total, totalCoincidencias: totalCoinc, filas, ftsVacio };
+    return {
+      modo,
+      textoUsado,
+      total,
+      // La promovida que no venía de ninguna rama suma una coincidencia real
+      // que el conteo de la cascada no vio (no matcheó el tsquery).
+      totalCoincidencias: totalCoinc + (insertado ? 1 : 0),
+      filas,
+      ftsVacio,
+    };
   }
 
   // "Frase exacta" solo cuando la sintaxis explícita vino de comillas: un
@@ -1155,7 +1279,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
 
   res.json({
-    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
+    ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo)),
     conteos,
     semantica: usarSemanticaLeyes,
     data: resultado.filas,
@@ -1213,6 +1337,17 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
 
   let interp = await interpretarQuery(q, corregirTypos);
   let plan = planificarTsquery(interp);
+  if (interp.soloAlias) {
+    // Apodo pelado de un código ("cgp", "codigo civil"): el texto conceptual
+    // que quedó son las palabras del alias mismo (ver aplicarAliasLeyes en
+    // busqueda.ts) — si entrara al FTS, filtraría los artículos del código
+    // que casualmente las contienen (ej. los que dicen "codigo"/"civil") en
+    // vez de listar el código entero. El filtro l.fuente_id que
+    // construirFiltrosArticulos agrega para soloAlias ya alcanza, así que
+    // se descarta el texto y se cae al camino "solo filtros" de abajo —
+    // mismo camino que ya usa "luc" (alias numérico) hoy.
+    plan = { fn: null, texto: null, textoOr: null };
+  }
   // Ver comentario equivalente en /api/buscar/leyes: solo comillas activan
   // la cascada sin comillas de abajo.
   const fraseExacta = interp.usarWebsearch && interp.textoConceptual.includes('"');
@@ -1284,7 +1419,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     ]);
     const total = totalRes.rows[0].total as number;
     res.json({
-      ...metaBusqueda(q, interp, "filtros", false, tipo),
+      ...(await metaBusqueda(q, interp, "filtros", false, tipo, interp.soloAlias)),
       semantica: false,
       data: filasRes.rows,
       page,
@@ -1363,18 +1498,24 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     const promovidos = new Map<number, number>();
     if (candidatosIds.length === 0) return promovidos;
     const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecConsulta);
-    if (factoresPorFuente.size === 0) return promovidos;
+    // Alias de fuente_id (los códigos): mismo mecanismo de mapeo id→fuente_id
+    // que el boost de feedback, pero acá el factor es fijo (BOOST_ALIAS_FUENTE)
+    // en vez de venir de votos — así que una sola query cubre ambos casos.
+    if (factoresPorFuente.size === 0 && !interp.fuenteIdPromovido) return promovidos;
     try {
       const r = await pool.query<{ id: number; fuente_id: string }>(
         `SELECT id, fuente_id FROM leyes_articulos WHERE id = ANY($1)`,
         [candidatosIds]
       );
       for (const fila of r.rows) {
-        const factor = factoresPorFuente.get(fila.fuente_id);
+        let factor = factoresPorFuente.get(fila.fuente_id);
+        if (fila.fuente_id === interp.fuenteIdPromovido) {
+          factor = Math.max(factor ?? 1, BOOST_ALIAS_FUENTE);
+        }
         if (factor !== undefined) promovidos.set(fila.id, factor);
       }
     } catch (e) {
-      console.warn(`⚠ Boost de feedback omitido (mapeo a artículos): ${(e as Error).message}`);
+      console.warn(`⚠ Boost de feedback/alias omitido (mapeo a artículos): ${(e as Error).message}`);
     }
     return promovidos;
   }
@@ -1500,7 +1641,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
   const fraseExactaFinal = fraseExacta && modo !== "sin_comillas" && !resultado.ftsVacio;
 
   res.json({
-    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
+    ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo, interp.soloAlias)),
     semantica: usarSemantica,
     data: resultado.filas,
     page,
@@ -1686,13 +1827,13 @@ function crearHandlerBuscarSentencias(registrarLog: boolean) {
       clausulas.push(`s.fecha_sentencia <= $${params.length}`);
     }
 
-    const responder = (
+    const responder = async (
       modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
       total: number,
       data: unknown[]
     ) => {
       res.json({
-        ...metaBusqueda(q, interp, modo, false),
+        ...(await metaBusqueda(q, interp, modo, false)),
         data,
         page,
         pageSize,

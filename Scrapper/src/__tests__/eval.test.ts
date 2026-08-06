@@ -75,9 +75,9 @@ describe("GOLDEN (lista semilla)", () => {
     expect(GOLDEN.length).toBeGreaterThan(0);
   });
 
-  it("cada `esperado` es un fuente_id válido (ley o decreto)", () => {
+  it("cada `esperado` es un fuente_id válido (ley, decreto o código)", () => {
     for (const g of GOLDEN) {
-      expect(g.esperado).toMatch(/^(parlamento-ley-\d+|impo-decreto-\d+-\d+)$/);
+      expect(g.esperado).toMatch(/^(parlamento-ley-\d+|impo-decreto-\d+-\d+|impo-codigo-[a-z0-9-]+)$/);
     }
   });
 
