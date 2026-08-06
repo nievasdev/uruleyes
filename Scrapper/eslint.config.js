@@ -2,6 +2,7 @@
 // Correr: npm run lint   ·   autofix: npm run lint:fix
 const js = require("@eslint/js");
 const tseslint = require("typescript-eslint");
+const sqlNoUnsafeInterpolation = require("./eslint-rules/sql-no-unsafe-interpolation");
 
 module.exports = tseslint.config(
   {
@@ -12,11 +13,15 @@ module.exports = tseslint.config(
       "loadtest/**",
       "coverage/**",
       "eslint.config.js", // este archivo es CommonJS y se autoexcluye
+      "eslint-rules/**", // reglas propias, CommonJS igual que este config
     ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    plugins: {
+      local: { rules: { "sql-no-unsafe-interpolation": sqlNoUnsafeInterpolation } },
+    },
     languageOptions: {
       globals: {
         // Node + APIs web usadas por el scraper (fetch, AbortController…).
@@ -41,6 +46,12 @@ module.exports = tseslint.config(
       // normalizar.ts usa a propósito un espacio no-rompible ( ) en un regex
       // para limpiar el texto de IMPO; no es un error de tipeo.
       "no-irregular-whitespace": ["error", { skipStrings: true, skipRegExps: true, skipTemplates: true }],
+      // Ver eslint-rules/sql-no-unsafe-interpolation.js: prohíbe pegar valores
+      // de `req` en el TEXTO de una query SQL en vez de pasarlos como
+      // parámetro ($1, $2...). No prohíbe interpolar fragmentos de SQL ya
+      // armados de forma segura (where/whereSql/expr), ni $${idx}, ni
+      // constantes ALL_CAPS.
+      "local/sql-no-unsafe-interpolation": "error",
     },
   },
   {

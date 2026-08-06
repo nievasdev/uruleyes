@@ -18,7 +18,8 @@ import type { Express } from "express";
 import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
-import { crearApp, hashIp } from "../server";
+import { crearApp } from "../server";
+import { hashIp } from "../server-comun";
 import { limpiarCacheBusqueda } from "../middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
