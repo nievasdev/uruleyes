@@ -3,77 +3,106 @@
  * /api/buscar/leyes. Puro: sin DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { tituloCoincideConQuery, esModificatoria } from "../titulo-matching";
-
-describe("tituloCoincideConQuery", () => {
-  it("coincide con el título completo tras sacar el prefijo 'ley de'", () => {
-    expect(tituloCoincideConQuery("LEY DE INCLUSION FINANCIERA", "inclusion financiera")).toBe(true);
-  });
-
-  it("coincide con el título completo tras sacar el prefijo 'ley de' (sociedades comerciales)", () => {
-    expect(tituloCoincideConQuery("LEY DE SOCIEDADES COMERCIALES", "sociedades comerciales")).toBe(true);
-  });
-
-  it("normaliza mayúsculas/tildes", () => {
-    expect(tituloCoincideConQuery("Código Civil", "codigo civil")).toBe(true);
-  });
-
-  it("segmenta por ';' — 'eutanasia' matchea el segundo segmento, no el título entero", () => {
-    expect(tituloCoincideConQuery("LEY DE MUERTE DIGNA; EUTANASIA", "eutanasia")).toBe(true);
-  });
-
-  it("segmenta por '.' — matchea el último segmento de un título largo", () => {
-    expect(
-      tituloCoincideConQuery(
-        "TRABAJADORES. REGIMEN LABORAL. DESCANSO SEMANAL. SEMANA INGLESA",
-        "semana inglesa"
-      )
-    ).toBe(true);
-  });
-
-  it("NO promueve por contención de substring — caso ley 19580 (violencia de género)", () => {
-    // El segmento completo es "modificacion a disposiciones del codigo
-    // civil y codigo penal" ≠ "codigo civil": con contención (.includes())
-    // esto matchearía y promovería una norma de violencia de género como si
-    // fuera de código civil. Con igualdad exacta de segmento, no.
-    const titulo =
-      "LEY DE VIOLENCIA HACIA LAS MUJERES BASADA EN GENERO. MODIFICACION A DISPOSICIONES DEL CODIGO CIVIL Y CODIGO PENAL. DEROGACION DE LOS ARTS. 24 A 29 DE LA LEY 17.514";
-    expect(tituloCoincideConQuery(titulo, "codigo civil")).toBe(false);
-    // Tampoco es "modificatoria" en el sentido penalizable: "modificacion"
-    // aparece en el SEGUNDO segmento, no al principio del título completo.
-    expect(esModificatoria(titulo)).toBe(false);
-  });
-});
+import { esModificatoria, tituloPromovible } from "../titulo-matching";
 
 describe("esModificatoria", () => {
   it("un título que arranca con 'modificaciones' es modificatoria", () => {
     expect(esModificatoria("MODIFICACIONES DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA")).toBe(true);
   });
+
+  it("NO es modificatoria si 'modificacion' aparece en un segmento que no es el primero — caso ley 19580", () => {
+    // "modificacion" aparece en el SEGUNDO segmento, no al principio del
+    // título completo: sin el ancla `^`, esta ley (la norma central de
+    // violencia de género) quedaría marcada como modificatoria y penalizada.
+    const titulo =
+      "LEY DE VIOLENCIA HACIA LAS MUJERES BASADA EN GENERO. MODIFICACION A DISPOSICIONES DEL CODIGO CIVIL Y CODIGO PENAL. DEROGACION DE LOS ARTS. 24 A 29 DE LA LEY 17.514";
+    expect(esModificatoria(titulo)).toBe(false);
+  });
 });
 
-describe("hallazgo de diseño: título de modificatoria que también matchea por segmento", () => {
-  it("'MODIFICACIONES DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA' vs 'inclusion financiera'", () => {
-    const titulo = "MODIFICACIONES DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA";
-    const resultado = tituloCoincideConQuery(titulo, "inclusion financiera");
+describe("tituloPromovible", () => {
+  it("SÍ promueve: 'LEY DE INCLUSION FINANCIERA' vs 'inclusion financiera' — el prefijo 'ley de' se pela", () => {
+    expect(tituloPromovible("LEY DE INCLUSION FINANCIERA", "inclusion financiera")).toBe(true);
+  });
 
-    // Razonado con las reglas tal como están especificadas:
-    // El título tiene 2 segmentos (separados por '.'):
-    //   1) "modificaciones de la ley 19 210" (puntuación de "19.210" limpiada a "19 210")
-    //   2) "ley de inclusion financiera" → tras sacar el prefijo "ley de " → "inclusion financiera"
-    // El segundo segmento limpio ES IGUAL a la query "inclusion financiera"
-    // → tituloCoincideConQuery da TRUE.
-    //
-    // Esto es una TENSIÓN DE DISEÑO conocida, no un bug: intuitivamente uno
-    // esperaría que esta norma (que ES una modificatoria — esModificatoria
-    // da true) NO se promocionara por título, porque es justamente el caso
-    // que motivó la Regla 1 (la ley 19210 original queda enterrada bajo
-    // modificatorias como esta). Pero la Regla 1 solo mira SEGMENTOS de
-    // título por igualdad exacta, sin cruzar con esModificatoria — así que
-    // una modificatoria cuyo título repite "Ley de X" en un segmento propio
-    // también matchea. Se documenta acá tal como sale, sin hackear el test
-    // para que dé lo "intuitivo": si en producción esto genera ruido, la
-    // solución de diseño sería que server.ts excluya explícitamente a las
-    // modificatorias de la promoción por título (no tocar acá).
-    expect(resultado).toBe(true);
+  it("SÍ promueve: 'SOCIEDADES COMERCIALES' vs 'sociedades comerciales' — título completo sin prefijo, igual a la query", () => {
+    expect(tituloPromovible("SOCIEDADES COMERCIALES", "sociedades comerciales")).toBe(true);
+  });
+
+  it("SÍ promueve: 'LEY DE SOCIEDADES COMERCIALES' vs 'sociedades comerciales' — el prefijo 'ley de' se pela y sigue coincidiendo", () => {
+    expect(tituloPromovible("LEY DE SOCIEDADES COMERCIALES", "sociedades comerciales")).toBe(true);
+  });
+
+  it("SÍ promueve: 'Código Civil' vs 'codigo civil' — normaliza mayúsculas/tildes", () => {
+    expect(tituloPromovible("Código Civil", "codigo civil")).toBe(true);
+  });
+
+  it("NO promueve la modificatoria 'MODIFICACIONES DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA'", () => {
+    expect(
+      tituloPromovible(
+        "MODIFICACIONES DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA",
+        "inclusion financiera"
+      )
+    ).toBe(false);
+  });
+
+  it("NO promueve la prórroga 'PRORROGA DE LA VIGENCIA DE LOS ARTS. 35, 36, 39, 40, 41 Y 43 DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA'", () => {
+    expect(
+      tituloPromovible(
+        "PRORROGA DE LA VIGENCIA DE LOS ARTS. 35, 36, 39, 40, 41 Y 43 DE LA LEY 19.210. LEY DE INCLUSION FINANCIERA",
+        "inclusion financiera"
+      )
+    ).toBe(false);
+  });
+
+  // Regresión que se quiere impedir: la versión anterior también promovía
+  // cuando algún SEGMENTO del título (no el título completo) coincidía con
+  // la query. Se probó contra 120 queries reales del log de producción y
+  // esa promoción por segmento empeoró 3 de ellas (ver la cabecera de
+  // titulo-matching.ts para el detalle completo). Estos son esos casos.
+
+  it("NO promueve 'LEY DE MUERTE DIGNA; EUTANASIA' vs 'eutanasia' — coincide solo por segmento", () => {
+    // No perjudica: esta ley ya sale PRIMERA por FTS sin ninguna promoción
+    // (medido), así que no promoverla acá no la entierra.
+    expect(tituloPromovible("LEY DE MUERTE DIGNA; EUTANASIA", "eutanasia")).toBe(false);
+  });
+
+  it("NO promueve 'TRABAJADORES. REGIMEN LABORAL. DESCANSO SEMANAL. SEMANA INGLESA' vs 'semana inglesa' — coincide solo por segmento", () => {
+    // No perjudica: esta ley ya sale PRIMERA por FTS sin ninguna promoción
+    // (medido), así que no promoverla acá no la entierra.
+    expect(
+      tituloPromovible(
+        "TRABAJADORES. REGIMEN LABORAL. DESCANSO SEMANAL. SEMANA INGLESA",
+        "semana inglesa"
+      )
+    ).toBe(false);
+  });
+
+  it("NO promueve 'DENOMINACION DE LICEO PUBLICO. LIBERTAD. SAN JOSE' vs 'libertad' — caso real medido", () => {
+    // Medido en prod: promover por segmento acá desplazaba las normas de
+    // libertad provisional y sistema carcelario, porque "Libertad" es una
+    // CIUDAD de San José, no el concepto jurídico buscado.
+    expect(tituloPromovible("DENOMINACION DE LICEO PUBLICO. LIBERTAD. SAN JOSE", "libertad")).toBe(false);
+  });
+
+  it("NO promueve 'TRABAJO. PANADERIAS Y CONFITERIAS. REGULACION' vs 'trabajo' — caso real medido", () => {
+    // Medido en prod: promover por segmento acá ponía esta norma sectorial
+    // en el puesto 1 para la query "trabajo".
+    expect(tituloPromovible("TRABAJO. PANADERIAS Y CONFITERIAS. REGULACION", "trabajo")).toBe(false);
+  });
+
+  it("NO promueve 'SEGURIDAD SOCIAL. SUELDO FICTO PATRONAL. REGIMEN JUBILATORIO' vs 'regimen jubilatorio' — caso real medido", () => {
+    // Medido en prod: promover por segmento acá desplazaba la Ley de
+    // Reforma de la Seguridad Social (junto con "ACTIVIDAD HIPICA. REGIMEN
+    // JUBILATORIO", mismo problema).
+    expect(
+      tituloPromovible("SEGURIDAD SOCIAL. SUELDO FICTO PATRONAL. REGIMEN JUBILATORIO", "regimen jubilatorio")
+    ).toBe(false);
+  });
+
+  it("NO promueve la ley 19580 vs 'codigo civil' — sin coincidencia alguna", () => {
+    const titulo =
+      "LEY DE VIOLENCIA HACIA LAS MUJERES BASADA EN GENERO. MODIFICACION A DISPOSICIONES DEL CODIGO CIVIL Y CODIGO PENAL. DEROGACION DE LOS ARTS. 24 A 29 DE LA LEY 17.514";
+    expect(tituloPromovible(titulo, "codigo civil")).toBe(false);
   });
 });

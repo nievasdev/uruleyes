@@ -29,7 +29,7 @@ import {
 } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
-import { tituloCoincideConQuery, esModificatoria } from "./titulo-matching";
+import { tituloPromovible, esModificatoria } from "./titulo-matching";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
 import {
   cascadaLeyes,
@@ -490,9 +490,9 @@ function reescribirComoOr(q: string): string | null {
 }
 
 /**
- * Normaliza la query del usuario para compararla contra un segmento de
- * título ya limpiado por `tituloCoincideConQuery` (titulo-matching.ts):
- * minúsculas, sin tildes, sin puntuación, espacios colapsados. No reusa el
+ * Normaliza la query del usuario para compararla contra el título completo
+ * ya limpiado por `tituloPromovible` (titulo-matching.ts): minúsculas, sin
+ * tildes, sin puntuación, espacios colapsados. No reusa el
  * prefijo "ley (general) de " porque eso es limpieza de TÍTULO, no de query
  * de usuario (nadie busca "ley de X" esperando que se le saque el prefijo).
  */
@@ -585,12 +585,13 @@ const PENALIZACION_DEROGADA = 0.5;
  */
 const PENALIZACION_MODIFICATORIA_LEYES = floatEnv("BUSCAR_PENALIZACION_MODIFICATORIA", 1.0);
 /**
- * REGLA 1: si un candidato ya presente en `ordenados` tiene un segmento de
- * título IGUAL, letra por letra, a la query normalizada (ver
- * tituloCoincideConQuery), se lo sube al frente — reordena, nunca inserta
- * ids nuevos. Prendida por default (1): es la norma central de un tema
- * quedando enterrada bajo sus modificatorias (ver titulo-matching.ts para
- * los casos reales que motivaron esto).
+ * REGLA 1: si un candidato ya presente en `ordenados` tiene el título
+ * COMPLETO IGUAL, letra por letra, a la query normalizada (ver
+ * `tituloPromovible`, titulo-matching.ts), se lo sube al frente — reordena,
+ * nunca inserta ids nuevos. Prendida por default (1): es la norma central
+ * de un tema quedando enterrada bajo sus modificatorias (ver
+ * titulo-matching.ts para los casos reales que motivaron esto, y para por
+ * qué la coincidencia se exige contra el título COMPLETO y no por segmento).
  */
 const PROMOVER_TITULO_EXACTO_LEYES = intEnv("BUSCAR_PROMOVER_TITULO_EXACTO", 1);
 
@@ -901,9 +902,11 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
    * cae en las dos, se MULTIPLICAN los factores antes de entrar al Map
    * (fusionarRRF no combina, ver JSDoc de OpcionesRRF en ranking.ts). Orden
    * de aplicación: la penalización entra a fusionarRRF (afecta el score);
-   * la promoción por título exacto (REGLA 1) se aplica DESPUÉS de fusionar,
-   * sobre `ordenados` ya armado, y ANTES de paginar — solo reordena ids que
-   * ya están presentes, nunca inserta ninguno nuevo.
+   * la promoción por título (REGLA 1, vía `tituloPromovible` — exige
+   * coincidencia con el título COMPLETO, excluye modificatorias, ver
+   * titulo-matching.ts para el porqué) se aplica DESPUÉS de fusionar, sobre
+   * `ordenados` ya armado, y ANTES de paginar — solo reordena ids que ya
+   * están presentes, nunca inserta ninguno nuevo.
    */
   async function computarLeyes(): Promise<{
     modo: "and" | "or";
@@ -943,26 +946,33 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       promovidos,
     });
 
-    // REGLA 1: promoción por coincidencia exacta de segmento de título —
-    // reordena candidatos ya presentes en `fusionados`, nunca inserta ids
-    // nuevos. Se normaliza la q ORIGINAL del usuario (mismo criterio que
-    // `factoresPorFuente`/promovidosLeyes arriba, que también usan `q`
-    // original y no la reinterpretación "sin comillas").
+    // REGLA 1: promoción por título (tituloPromovible, titulo-matching.ts)
+    // — exige que el título COMPLETO (no por segmento, ver el porqué en la
+    // cabecera de titulo-matching.ts) sea igual a la query normalizada, y
+    // EXCLUYE modificatorias (si no se excluyeran, esta regla promovería
+    // exactamente a las modificatorias que la penalización de arriba viene
+    // a hundir). Se calcula el booleano UNA sola vez por id (Map) para no
+    // llamar dos veces a la función por id al armar los dos buckets. Los
+    // dos `filter` sobre `fusionados` PRESERVAN el orden RRF dentro de cada
+    // bucket (filter no reordena) — solo reordena candidatos ya presentes
+    // en `fusionados`, nunca inserta ids nuevos. Se normaliza la q ORIGINAL
+    // del usuario (mismo criterio que `factoresPorFuente`/promovidosLeyes
+    // arriba, que también usan `q` original y no la reinterpretación "sin
+    // comillas").
     let ordenados = fusionados;
     if (PROMOVER_TITULO_EXACTO_LEYES === 1) {
       const queryNormalizada = normalizarQueryParaTitulo(q ?? "");
       if (queryNormalizada) {
-        const promoverIds = new Set(
-          fusionados.filter(id => {
+        const esPromovibleId = new Map<number, boolean>(
+          fusionados.map(id => {
             const titulo = tituloPorId.get(id);
-            return titulo !== undefined && tituloCoincideConQuery(titulo, queryNormalizada);
+            return [id, titulo === undefined ? false : tituloPromovible(titulo, queryNormalizada)];
           })
         );
-        if (promoverIds.size > 0) {
-          const frente = fusionados.filter(id => promoverIds.has(id));
-          const resto = fusionados.filter(id => !promoverIds.has(id));
-          ordenados = [...frente, ...resto];
-        }
+        const esPromovible = (id: number): boolean => esPromovibleId.get(id) ?? false;
+        const frente = fusionados.filter(id => esPromovible(id));
+        const resto = fusionados.filter(id => !esPromovible(id));
+        ordenados = [...frente, ...resto];
       }
     }
 
