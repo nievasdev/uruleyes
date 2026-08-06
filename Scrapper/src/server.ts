@@ -767,7 +767,15 @@ async function metaBusqueda(
       tipo: tipo ?? null,
       fuente_id: fuenteId,
       titulo_norma: fuenteId ? await tituloDeNorma(fuenteId) : null,
-      texto_conceptual: interp.textoConceptual,
+      // Cuando la query ERA solo el apodo, no hay texto residual: se informa
+      // vacío aunque `interp.textoConceptual` lo conserve. El texto se
+      // conserva a propósito (lo necesita la promoción de /buscar/leyes,
+      // que si no se quedaría sin FTS), pero como residuo es engañoso —
+      // el frontend ofrecería «Buscar "codigo civil" en todas las normas»,
+      // y esa búsqueda vuelve a disparar el mismo alias: un callejón sin
+      // salida. Sin residuo, el frontend no ofrece la salida y hace bien:
+      // no hay nada más que buscar.
+      texto_conceptual: interp.soloAlias ? "" : interp.textoConceptual,
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,

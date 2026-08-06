@@ -1732,8 +1732,37 @@ suite("API de integración (/api/*)", () => {
         `/api/buscar/articulos?q=${encodeURIComponent(`${TERMINO} compraventa`)}`
       );
       expect(r.status).toBe(200);
+      // No-regresión: con término extra el residuo tiene que seguir viajando
+      // (es el caso útil del botón "Buscar «residuo» en todas las normas").
+      expect(r.body.filtros.texto_conceptual).not.toBe("");
       expect(r.body.filtros.texto_conceptual).toContain("compraventa");
       expect(r.body.filtros.texto_conceptual.toLowerCase()).not.toContain("envelope");
+    });
+
+    it("apodo PELADO (soloAlias) -> filtros.texto_conceptual vacío, aunque fuente_id/titulo_norma sí vengan poblados", async () => {
+      // Bug arreglado: interp.textoConceptual conserva el apodo a propósito
+      // (lo necesita la promoción de /buscar/leyes para tener FTS), así que
+      // antes del fix el residuo salía "codigo envelope test" — el mismo
+      // apodo — y el frontend habría ofrecido un botón "Buscar «codigo
+      // envelope test» en todas las normas" que vuelve a disparar el mismo
+      // alias: un callejón sin salida. Con interp.soloAlias se informa "".
+      const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.texto_conceptual).toBe("");
+      expect(r.body.filtros.fuente_id).toBe(FUENTE);
+      expect(r.body.filtros.titulo_norma).toBe(TITULO);
+    });
+
+    it("identificador numérico (numero_ley) + término extra -> el residuo es el término, camino de numero_ley intacto", async () => {
+      // No-regresión del otro lado: el fix tocó soloAlias (apodos de
+      // código), no el camino de numero_ley, que ya andaba bien. Usa el
+      // fixture global de la ley 20000 ("despido").
+      const r = await request(app).get(
+        `/api/buscar/articulos?q=${encodeURIComponent("ley 20000 despido")}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.texto_conceptual).not.toBe("");
+      expect(r.body.filtros.texto_conceptual).toContain("despido");
     });
   });
 
