@@ -128,6 +128,26 @@ async function sembrar(pool: Pool): Promise<void> {
     );
   }
 
+  // Par para probar REGLA 1 (promoción por título exacto, titulo-matching.ts):
+  // la 20006 tiene título EXACTO "Ley de custodia compartida" pero menciona
+  // el término una sola vez en el texto (peor ts_rank); la 20007 NO tiene el
+  // término en el título pero lo repite varias veces en el texto (mejor
+  // ts_rank) → sin la regla, la 20007 rankearía primero por texto; con la
+  // regla prendida (default), la 20006 debe salir primero por título exacto.
+  // Término propio ("custodia compartida") para no interferir con despido/
+  // concurso/decomiso, ya usados arriba.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
+     VALUES ('parlamento-ley-20006', 20006, 'Ley de custodia compartida', '2015-01-01',
+             'La custodia compartida de los hijos se otorga en interés del menor.', 'completo'),
+            ('parlamento-ley-20007', 20007, 'Ley de tenencia de menores', '2010-01-01',
+             $1, 'completo')`,
+    [
+      "La tenencia y custodia compartida de los hijos, la custodia compartida " +
+        "en régimen alternado, y la custodia compartida como régimen general.",
+    ],
+  );
+
   // Constitución mínima (tipo_norma='constitucion', numero_ley NULL): para
   // probar el filtro "artículo N de la constitución" sin depender de scrapear
   // el documento real de IMPO. Un artículo con el mismo número (26) que un
@@ -206,10 +226,10 @@ suite("API de integración (/api/*)", () => {
     const r = await request(app).get("/api/leyes");
     expect(r.status).toBe(200);
     // 4 leyes base (20000,19999,20002,20003) + 2 leyes 20004/20005 (decomiso)
-    // + 1 decreto (86-2025) + 1 Constitución (NULL) + 1 ley 20001 (artículo
-    // 26 de prueba).
-    expect(r.body.total).toBe(9);
-    expect(r.body.data[0].numero_ley).toBe(20005); // DESC
+    // + 2 leyes 20006/20007 (custodia compartida) + 1 decreto (86-2025) + 1
+    // Constitución (NULL) + 1 ley 20001 (artículo 26 de prueba).
+    expect(r.body.total).toBe(11);
+    expect(r.body.data[0].numero_ley).toBe(20007); // DESC
     expect(r.body.data[0].texto_completo).toBeUndefined();
     expect(r.body.data[0].texto_length).toBeGreaterThan(0);
   });
@@ -445,6 +465,17 @@ suite("API de integración (/api/*)", () => {
     const derogada = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 20003);
     expect(derogada.vigencia).toBe("derogada");
     expect(derogada.derogada_por).toContain("20.002");
+  });
+
+  it("GET /api/buscar/leyes?q=custodia compartida → REGLA 1 promueve la norma con título exacto por encima de la que rankea mejor en RRF por texto", async () => {
+    const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("custodia compartida"));
+    expect(r.status).toBe(200);
+    const nums = r.body.data.map((l: { numero_ley: number }) => l.numero_ley);
+    // 20007 repite el término más veces en el texto (mejor ts_rank puro),
+    // pero 20006 tiene el título EXACTO "Ley de custodia compartida" →
+    // BUSCAR_PROMOVER_TITULO_EXACTO=1 (default) la sube al frente.
+    expect(nums[0]).toBe(20006);
+    expect(nums.indexOf(20006)).toBeLessThan(nums.indexOf(20007));
   });
 
   it("GET /api/buscar/leyes?q=ley 20003 → por número la derogada se devuelve sin penalizar", async () => {

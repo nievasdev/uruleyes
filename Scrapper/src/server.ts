@@ -29,6 +29,7 @@ import {
 } from "./busqueda";
 import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
 import { fusionarRRF, factorBoost } from "./ranking";
+import { tituloCoincideConQuery, esModificatoria } from "./titulo-matching";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
 import {
   cascadaLeyes,
@@ -489,6 +490,23 @@ function reescribirComoOr(q: string): string | null {
 }
 
 /**
+ * Normaliza la query del usuario para compararla contra un segmento de
+ * título ya limpiado por `tituloCoincideConQuery` (titulo-matching.ts):
+ * minúsculas, sin tildes, sin puntuación, espacios colapsados. No reusa el
+ * prefijo "ley (general) de " porque eso es limpieza de TÍTULO, no de query
+ * de usuario (nadie busca "ley de X" esperando que se le saque el prefijo).
+ */
+function normalizarQueryParaTitulo(q: string): string {
+  return q
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Tamaño de la ventana de ranking FTS: cuántos artículos (top por ts_rank)
  * entran al pool que luego se fusiona y se PAGINA. Es el tope real de
  * resultados navegables de la rama FTS — la espina dorsal del buscador.
@@ -557,6 +575,24 @@ const CANDIDATOS_SEMANTICA_LEYES = intEnv("BUSCAR_CANDIDATOS_SEMANTICA_LEYES", C
 // articulos-matching.ts (no se comparte la constante para evitar un ciclo
 // de import entre ese módulo y este) — si esta cambia, actualizar también ahí.
 const PENALIZACION_DEROGADA = 0.5;
+/**
+ * Factor que multiplica el score de una ley MODIFICATORIA (título que
+ * arranca con "modificacion(es)/sustitucion/prorroga/interpretacion", ver
+ * titulo-matching.ts) en /api/buscar/leyes: apagada por default (1.0, no-op)
+ * porque penalizar por título es más arriesgado que promover (falsos
+ * positivos posibles) y todavía no está medido en prod — perilla lista para
+ * prender si REGLA 1 (promoción, ver abajo) no alcanza sola.
+ */
+const PENALIZACION_MODIFICATORIA_LEYES = floatEnv("BUSCAR_PENALIZACION_MODIFICATORIA", 1.0);
+/**
+ * REGLA 1: si un candidato ya presente en `ordenados` tiene un segmento de
+ * título IGUAL, letra por letra, a la query normalizada (ver
+ * tituloCoincideConQuery), se lo sube al frente — reordena, nunca inserta
+ * ids nuevos. Prendida por default (1): es la norma central de un tema
+ * quedando enterrada bajo sus modificatorias (ver titulo-matching.ts para
+ * los casos reales que motivaron esto).
+ */
+const PROMOVER_TITULO_EXACTO_LEYES = intEnv("BUSCAR_PROMOVER_TITULO_EXACTO", 1);
 
 /**
  * Boost por feedback de relevancia MODERADO (ver docs/decisiones-busqueda.md):
@@ -805,14 +841,25 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     return r.rows;
   }
 
-  /** Ids de `leyes` derogadas dentro de un conjunto de candidatos, para penalizar su score en la fusión. */
-  async function idsDerogadosLeyes(ids: number[]): Promise<Set<number>> {
-    if (ids.length === 0) return new Set();
-    const r = await pool.query<{ id: number }>(
-      `SELECT l.id FROM leyes l WHERE l.id = ANY($1::int[]) AND l.vigencia = 'derogada'`,
+  /**
+   * Trae id+titulo+vigencia de TODOS los candidatos en una sola query (no
+   * solo los derogados): antes esta función solo traía derogados, pero
+   * REGLA 1/2 (promoción y penalización por título) también necesitan el
+   * título de cada candidato, y separarlo en una query aparte sería un
+   * roundtrip nuevo a la DB por cada búsqueda de /api/buscar/leyes. Se
+   * fusiona acá adentro para que siga siendo UNA sola query; el llamador
+   * deriva de estos datos tanto el Set de derogados como el de
+   * modificatorias (vía esModificatoria sobre el título).
+   */
+  async function datosCandidatosLeyes(
+    ids: number[]
+  ): Promise<{ id: number; titulo: string; vigencia: string | null }[]> {
+    if (ids.length === 0) return [];
+    const r = await pool.query<{ id: number; titulo: string; vigencia: string | null }>(
+      `SELECT l.id, l.titulo, l.vigencia FROM leyes l WHERE l.id = ANY($1::int[])`,
       [ids]
     );
-    return new Set(r.rows.map(f => f.id));
+    return r.rows;
   }
 
   /**
@@ -845,6 +892,18 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
    * `tipo` del scope externo, igual que `computarResultados` de
    * /api/buscar/articulos, para que la re-interpretación "sin comillas" de
    * abajo la reuse sin duplicar la función).
+   *
+   * REGLA 1/2 (título): `datosCandidatosLeyes` trae id+titulo+vigencia de
+   * TODOS los candidatos en la MISMA query que antes solo traía derogados
+   * (cero roundtrips nuevos a la DB). Con eso se arma `penalizados`
+   * combinando derogada (PENALIZACION_DEROGADA) y modificatoria
+   * (PENALIZACION_MODIFICATORIA_LEYES, default 1.0 = apagada) — si un id
+   * cae en las dos, se MULTIPLICAN los factores antes de entrar al Map
+   * (fusionarRRF no combina, ver JSDoc de OpcionesRRF en ranking.ts). Orden
+   * de aplicación: la penalización entra a fusionarRRF (afecta el score);
+   * la promoción por título exacto (REGLA 1) se aplica DESPUÉS de fusionar,
+   * sobre `ordenados` ya armado, y ANTES de paginar — solo reordena ids que
+   * ya están presentes, nunca inserta ninguno nuevo.
    */
   async function computarLeyes(): Promise<{
     modo: "and" | "or";
@@ -865,16 +924,47 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     const { modo, textoUsado, ftsIds, semIds, ftsVacio } = rc;
 
     const candidatos = [...new Set([...ftsIds, ...semIds])];
-    const penalizados = await idsDerogadosLeyes(candidatos);
+    const datosCandidatos = await datosCandidatosLeyes(candidatos);
+    const tituloPorId = new Map(datosCandidatos.map(f => [f.id, f.titulo]));
+
+    const penalizados = new Map<number, number>();
+    for (const f of datosCandidatos) {
+      let factor = 1;
+      if (f.vigencia === "derogada") factor *= PENALIZACION_DEROGADA;
+      if (esModificatoria(f.titulo)) factor *= PENALIZACION_MODIFICATORIA_LEYES;
+      if (factor !== 1) penalizados.set(f.id, factor);
+    }
     const promovidos = await promovidosLeyes(candidatos);
 
-    const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
+    const { ordenados: fusionados, origen } = fusionarRRF(ftsIds, semIds, {
       k: RRF_K,
       pesoSemantica: PESO_RAMA_SEMANTICA_LEYES,
       penalizados,
-      factorPenalizacion: PENALIZACION_DEROGADA,
       promovidos,
     });
+
+    // REGLA 1: promoción por coincidencia exacta de segmento de título —
+    // reordena candidatos ya presentes en `fusionados`, nunca inserta ids
+    // nuevos. Se normaliza la q ORIGINAL del usuario (mismo criterio que
+    // `factoresPorFuente`/promovidosLeyes arriba, que también usan `q`
+    // original y no la reinterpretación "sin comillas").
+    let ordenados = fusionados;
+    if (PROMOVER_TITULO_EXACTO_LEYES === 1) {
+      const queryNormalizada = normalizarQueryParaTitulo(q ?? "");
+      if (queryNormalizada) {
+        const promoverIds = new Set(
+          fusionados.filter(id => {
+            const titulo = tituloPorId.get(id);
+            return titulo !== undefined && tituloCoincideConQuery(titulo, queryNormalizada);
+          })
+        );
+        if (promoverIds.size > 0) {
+          const frente = fusionados.filter(id => promoverIds.has(id));
+          const resto = fusionados.filter(id => !promoverIds.has(id));
+          ordenados = [...frente, ...resto];
+        }
+      }
+    }
 
     const total = ordenados.length;
     const totalCoinc = await totalCoincidenciasCascadaLeyes(
@@ -1419,7 +1509,11 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     const { modo, textoUsado, ftsIds, semIds, ftsVacio } = resultadoCascada;
 
     const candidatos = [...new Set([...ftsIds, ...semIds])];
-    const penalizados = await idsPenalizables(candidatos);
+    const idsDerogados = await idsPenalizables(candidatos);
+    // Solo cambio de tipos (Set → Map): ranking.ts ahora espera el factor
+    // por id en el Map, no un factor global suelto — ver JSDoc de
+    // OpcionesRRF en ranking.ts.
+    const penalizados = new Map([...idsDerogados].map(id => [id, PENALIZACION_DEROGADA]));
     // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
     // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
     const promovidos = await buscarPromovidos(q ?? "", candidatos);
@@ -1429,7 +1523,6 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
       k: RRF_K,
       pesoSemantica: PESO_RAMA_SEMANTICA,
       penalizados,
-      factorPenalizacion: PENALIZACION_DEROGADA,
       promovidos,
     });
 

@@ -51,8 +51,7 @@ describe("fusionarRRF", () => {
     // 1/61 pasa a 0.5/61 < 1/62 (el de la posición 2) → cae al fondo.
     const { ordenados } = fusionarRRF([1, 2, 3], [], {
       ...OPTS,
-      penalizados: new Set([1]),
-      factorPenalizacion: 0.5,
+      penalizados: new Map([[1, 0.5]]),
     });
     expect(ordenados).toEqual([2, 3, 1]);
   });
@@ -60,16 +59,15 @@ describe("fusionarRRF", () => {
   it("la penalización hunde pero no elimina", () => {
     const { ordenados } = fusionarRRF([1, 2], [3], {
       ...OPTS,
-      penalizados: new Set([1, 3]),
-      factorPenalizacion: 0.5,
+      penalizados: new Map([[1, 0.5], [3, 0.5]]),
     });
     expect(new Set(ordenados)).toEqual(new Set([1, 2, 3]));
   });
 
-  it("sin set de penalizados (o factor 1) el orden queda intacto", () => {
+  it("sin map de penalizados (o factor 1) el orden queda intacto", () => {
     expect(fusionarRRF([1, 2, 3], [], OPTS).ordenados).toEqual([1, 2, 3]);
     expect(
-      fusionarRRF([1, 2, 3], [], { ...OPTS, penalizados: new Set([1]), factorPenalizacion: 1 }).ordenados
+      fusionarRRF([1, 2, 3], [], { ...OPTS, penalizados: new Map([[1, 1]]) }).ordenados
     ).toEqual([1, 2, 3]);
   });
 
@@ -78,10 +76,19 @@ describe("fusionarRRF", () => {
     // 0.75/61 < 1/62 del FTS puro en posición 2 → pierde el primer puesto.
     const { ordenados } = fusionarRRF([9, 1], [9], {
       ...OPTS,
-      penalizados: new Set([9]),
-      factorPenalizacion: 0.5,
+      penalizados: new Map([[9, 0.5]]),
     });
     expect(ordenados[0]).toBe(1);
+  });
+
+  it("dos penalizaciones sobre el mismo id se combinan MULTIPLICANDO — responsabilidad del llamador, no de fusionarRRF: acá solo se pasa el factor ya combinado (0.5 * 0.8 = 0.4)", () => {
+    // 1 encabeza FTS (score 1/61); con factor combinado 0.4 queda 0.4/61,
+    // muy por debajo de 2 (1/62) y 3 (1/63) → cae al fondo.
+    const { ordenados } = fusionarRRF([1, 2, 3], [], {
+      ...OPTS,
+      penalizados: new Map([[1, 0.5 * 0.8]]),
+    });
+    expect(ordenados).toEqual([2, 3, 1]);
   });
 });
 
@@ -118,8 +125,7 @@ describe("fusionarRRF — promovidos (boost por feedback)", () => {
     // 1 está penalizado (0.5x) y promovido (1.5x): score neto *0.75, cae debajo de 2.
     const { ordenados } = fusionarRRF([1, 2, 3], [], {
       ...OPTS,
-      penalizados: new Set([1]),
-      factorPenalizacion: 0.5,
+      penalizados: new Map([[1, 0.5]]),
       promovidos: new Map([[1, 1.5]]),
     });
     expect(ordenados[0]).toBe(2);

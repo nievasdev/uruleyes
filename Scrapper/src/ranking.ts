@@ -23,13 +23,15 @@ export interface OpcionesRRF {
   /** Peso de la rama semántica (la FTS pesa 1). <1 = complementa, no compite. */
   pesoSemantica: number;
   /**
-   * Ids cuyo score fusionado se multiplica por factorPenalizacion (artículos
-   * de normas derogadas): los hunde respecto de los no penalizados sin
-   * sacarlos de la lista. Si falta (o el factor), no se penaliza nada.
+   * Ids cuyo score fusionado se multiplica por el factor asociado (artículos
+   * de normas derogadas, o leyes modificatorias que enterraban a la norma
+   * central): los hunde respecto de los no penalizados sin sacarlos de la
+   * lista. Factor 1 = no-op para ese id. Si un id necesita combinar DOS
+   * penalizaciones (ej: derogada Y modificatoria), el LLAMADOR tiene que
+   * MULTIPLICAR los factores antes de meterlos acá — `fusionarRRF` aplica
+   * un único factor por id, no combina nada por su cuenta.
    */
-  penalizados?: Set<number>;
-  /** Factor <1 aplicado al score de los ids penalizados (default 1 = no-op). */
-  factorPenalizacion?: number;
+  penalizados?: Map<number, number>;
   /**
    * Boost por feedback de relevancia (id → factor >1 que multiplica el score
    * fusionado): simétrico a `penalizados`/`factorPenalizacion` pero en la
@@ -68,10 +70,11 @@ export function fusionarRRF(
     origen.set(id, origen.has(id) ? "ambos" : "semantica");
   });
 
-  if (opts.penalizados?.size && (opts.factorPenalizacion ?? 1) !== 1) {
-    for (const id of opts.penalizados) {
+  if (opts.penalizados?.size) {
+    for (const [id, factor] of opts.penalizados) {
+      if (factor === 1) continue; // no-op
       const s = score.get(id);
-      if (s !== undefined) score.set(id, s * (opts.factorPenalizacion ?? 1));
+      if (s !== undefined) score.set(id, s * factor);
     }
   }
 
