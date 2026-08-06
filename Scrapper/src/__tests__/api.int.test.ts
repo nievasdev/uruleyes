@@ -1676,6 +1676,95 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("/api/buscar/leyes alias de fuente_id que INSERTA (la norma no la trae ninguna rama)", () => {
+    // El describe de arriba prueba el reordenamiento (splice+unshift) con una
+    // norma que el FTS SÍ encuentra. Esto prueba la otra mitad de
+    // idPromovidoLeyes/computarLeyes: el caso "insertado" — cuando la norma
+    // aliaseada no matchea ni por FTS ni por semántica, y aun así tiene que
+    // aparecer primera (era el bug original: "codigo civil" daba 0 resultados).
+    const ADMIN_KEY = "clave-test-alias-huerfano";
+    const TERMINO = "zzz expresion inventada";
+    const FUENTE_HUERFANA = "test-huerfano-alias";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      // Título y texto SIN ninguna palabra en común con el alias: si el FTS
+      // llegara a encontrarla igual, el test de "insertado" no probaría nada.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, NULL, 'codigo', 'Norma de prueba aislada', '1990-01-01', 'Regula un asunto administrativo cualquiera sin relación.', 'completo')`,
+        [FUENTE_HUERFANA]
+      );
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      const put = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE_HUERFANA });
+      expect(put.status).toBe(200);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      await pool.query(`DELETE FROM leyes WHERE fuente_id = $1`, [FUENTE_HUERFANA]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("insertar siempre: la norma promovida entra aunque no la traiga ninguna rama", async () => {
+      // Sin la inserción esto daría 0 resultados — es el caso original
+      // ("codigo civil" no devolvía el Código Civil).
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBe(1);
+      expect(r.body.data[0].fuente_id).toBe(FUENTE_HUERFANA);
+    });
+
+    it("totalCoincidencias cuenta la promovida que no vino de ninguna rama", async () => {
+      // Fija el `+ (insertado ? 1 : 0)`: sin él, totalCoincidencias quedaría
+      // en 0 aunque data.length sea 1 (el tsquery no matcheó nada de verdad).
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.totalCoincidencias).toBe(1);
+    });
+
+    it("no duplica la promovida cuando el FTS ya la había traído", async () => {
+      // Cubre el splice-antes-del-unshift: si ordenados ya traía el id
+      // promovido (porque esta vez sí matcheó por texto libre), no puede
+      // quedar dos veces en el resultado.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} administrativo`)}`
+      );
+      expect(r.status).toBe(200);
+      const coincidencias = (r.body.data as Array<{ fuente_id: string }>).filter(
+        f => f.fuente_id === FUENTE_HUERFANA
+      );
+      expect(coincidencias.length).toBe(1);
+    });
+
+    it("respeta el filtro ?tipo=: no inserta una norma que lo viola", async () => {
+      // Como la promoción INSERTA en vez de reordenar, sin el chequeo de
+      // idPromovidoLeyes() (que valida tipo_norma) devolveríamos una norma
+      // que viola el filtro ?tipo=decreto (la huérfana es tipo_norma='codigo').
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}&tipo=decreto`
+      );
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).not.toContain(FUENTE_HUERFANA);
+    });
+
+    it("un numero_ley explícito en la query gana sobre el alias", async () => {
+      // Principio del proyecto: el match exacto por identificador manda sobre
+      // cualquier apodo — "ley 20000" en la query anula la promoción del
+      // alias, aunque el alias también matchee.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} ley 20000`)}`
+      );
+      expect(r.status).toBe(200);
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).not.toContain(FUENTE_HUERFANA);
+      expect(ids).toContain("parlamento-ley-20000");
+    });
+  });
+
   describe("admin: /api/admin/alias — cambiar de destino (numero_ley <-> fuente_id) sobre el MISMO término", () => {
     // Cubre el ON CONFLICT DO UPDATE de admin.ts: cambiar el destino de un
     // alias existente tiene que dejar la OTRA columna en NULL explícito (no
