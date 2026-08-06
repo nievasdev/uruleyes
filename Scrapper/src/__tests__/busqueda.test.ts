@@ -195,6 +195,55 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
   );
 });
 
+describe("interpretarQuery — segunda pasada de soloAlias (bug real: alias de código + filtro que se come todo el residuo)", () => {
+  afterEach(() => {
+    setAliasLeyes(ALIAS_FIXTURE);
+  });
+
+  it("'codigo civil despues de 2020': el residuo tras sacar el apodo es SOLO un filtro de fecha → se recomputa con el apodo adentro (soloAlias true, texto conceptual conserva el apodo)", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil despues de 2020");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.fechaDesde).toBe("2021-01-01");
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toContain("codigo civil");
+  });
+
+  it("'codigo civil arrendamiento': sin cambios — queda 'arrendamiento' como texto real, no dispara la segunda pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil arrendamiento");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(false);
+    expect(r.textoConceptual).toBe("arrendamiento");
+  });
+
+  it("'codigo civil': sin cambios — ya era soloAlias desde la primera pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.textoConceptual).toBe("codigo civil");
+  });
+
+  it("'luc despues de 2020': sin cambios — alias numérico, no pasa por aplicarAliasLeyes con fuenteIdPromovido", async () => {
+    const r = await interpretarQuery("luc despues de 2020");
+    expect(r.fuenteIdPromovido).toBeNull();
+    expect(r.numeroLey).toBe(19889);
+    expect(r.fechaDesde).toBe("2021-01-01");
+    expect(r.soloAlias).toBe(false);
+  });
+
+  it("no es específico de fechas: 'codigo civil articulo 5' — el residuo es SOLO un filtro de artículo, también dispara la segunda pasada", async () => {
+    setAliasLeyes({ "codigo civil": "impo-codigo-codigo-civil" });
+    const r = await interpretarQuery("codigo civil articulo 5");
+    expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
+    expect(r.soloAlias).toBe(true);
+    expect(r.numeroArticulo).toBe(5);
+    expect(r.textoConceptual).not.toBe("");
+    expect(r.textoConceptual).toContain("codigo civil");
+  });
+});
+
 describe("interpretarQuery — número de artículo y Constitución (exacto, nunca fuzzy)", () => {
   it("extrae 'articulo 26' como numeroArticulo, sin numeroLey ni constitución", async () => {
     const r = await interpretarQuery("articulo 26");

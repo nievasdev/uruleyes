@@ -1903,6 +1903,33 @@ suite("API de integración (/api/*)", () => {
       expect(r.body.modo).not.toBe("filtros");
       expect(r.body.data[0].fuente_id).toBe(FUENTE_HUERFANA);
     });
+
+    it("fija el bug real: alias + fecha SIN ningún término propio ya no cae en modo 'filtros' devolviendo el corpus entero", async () => {
+      // Antes del fix: aplicarAliasLeyes() sacaba el alias del texto porque
+      // el residuo crudo ("despues de 2020") no era "" (soloAlias quedaba en
+      // false), y luego extraerFechas() consumía ESE residuo por completo
+      // → textoConceptual vacío → el handler caía en modo 'filtros' (SELECT
+      // estructural directo por fecha, sin pasar por computarLeyes() ni por
+      // idPromovidoLeyes()) — devolviendo TODA norma posterior a la fecha,
+      // sin relación con el alias (el caso real medido: "codigo civil
+      // despues de 2020" traía 2.846 resultados). Con el fix, la segunda
+      // pasada de interpretarQuery() detecta que no quedó texto propio y
+      // vuelve a poner el alias en el texto conceptual (soloAlias=true),
+      // así que el handler sigue el camino normal con cascada + promoción
+      // (modo !== 'filtros') y el texto del apodo sigue acotando la
+      // búsqueda en vez de listar el corpus entero.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} despues de 2020`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      // La huérfana promovida sigue jugando su propio chequeo de fecha: es
+      // de 1990-01-01, "después de 2020" la excluye — ver el test de arriba
+      // ("respeta el filtro de fecha"). Lo que se fija acá es que el texto
+      // del alias sobrevivió al pre-parser en vez de vaciarse.
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).not.toContain(FUENTE_HUERFANA);
+    });
   });
 
   describe("/api/buscar/articulos con alias pelado de código (soloAlias): filtra en vez de boostear", () => {

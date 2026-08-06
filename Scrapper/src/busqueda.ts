@@ -506,14 +506,56 @@ export function debeAplicarSemantica(texto: string | null, semanticaOperativa: b
  * pasar por el diccionario de sinónimos ("inqilino" → inquilino →
  * arrendatario).
  */
-export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
-  const alias = aplicarAliasLeyes(q);
-  const conNumero = extraerNumeroLey(alias.resto);
+/**
+ * Corre la cadena de extractores de filtros (número de ley, artículo, decreto,
+ * Constitución, fechas) sobre un texto y devuelve todos los filtros más el
+ * texto conceptual que queda. Extraído para poder correrla dos veces en
+ * interpretarQuery (ver comentario de la segunda pasada más abajo) sin
+ * duplicar la cadena.
+ */
+function extraerFiltros(texto: string) {
+  const conNumero = extraerNumeroLey(texto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
   const conDecreto = extraerNumeroDecreto(conArticulo.resto);
   const conConstitucion = extraerConstitucion(conDecreto.resto);
   const conFechas = extraerFechas(conConstitucion.resto);
   const textoConceptual = conFechas.resto.replace(/\s+/g, " ").trim();
+  return { conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual };
+}
+
+export async function interpretarQuery(q: string, corrector?: CorrectorTypos): Promise<QueryInterpretada> {
+  let alias = aplicarAliasLeyes(q);
+  let { conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual } =
+    extraerFiltros(alias.resto);
+
+  // Segunda pasada: aplicarAliasLeyes decide soloAlias mirando el residuo
+  // CRUDO del apodo ("codigo civil despues de 2020" deja "despues de 2020"
+  // ≠ "" → no es soloAlias → el apodo se saca del texto). Pero ese residuo
+  // no es sólo texto del usuario: puede ser enteramente un filtro (fecha,
+  // artículo...) que el pre-parser consume acá abajo. Caso real medido: sin
+  // esta segunda pasada, "codigo civil despues de 2020" quedaba con
+  // textoConceptual VACÍO (el apodo se sacó, "despues de 2020" lo consumió
+  // extraerFechas) y sólo el filtro de fecha → 2.846 resultados sin relación
+  // con el Código Civil (matchea cualquier norma posterior a 2021). El alias
+  // numérico ("luc despues de 2020") no tenía este problema porque ahí el
+  // apodo se reescribe como "ley <numero>", que extraerNumeroLey sí vuelve a
+  // dejar en el texto — la asimetría entre alias numérico y alias de código
+  // era el bug. La verdad de "soloAlias" (¿quedó texto propio del usuario
+  // más allá del apodo?) sólo se conoce DESPUÉS de extraer los filtros, así
+  // que si la primera pasada sacó el apodo (fuenteIdPromovido no nulo,
+  // soloAlias false) y no quedó texto conceptual, recomputamos los filtros
+  // partiendo de la query CON el apodo adentro (mismo trato que ya recibe
+  // el caso "apodo pelado" en aplicarAliasLeyes) y marcamos soloAlias true.
+  // Excepción: si además hay un numero_ley EXPLÍCITO en la query ("zzz-alias
+  // ley 20000"), no se dispara — el identificador exacto ya gana sobre
+  // cualquier apodo (idPromovidoLeyes en server.ts lo respeta con
+  // interp.numeroLey !== null), y reintroducir el texto del apodo ahí
+  // rompería ese caso: el numero_ley pasaría a exigirse en AND junto al
+  // tsquery del apodo, que la ley identificada no tiene por qué contener.
+  if (alias.fuenteIdPromovido !== null && !alias.soloAlias && textoConceptual === "" && conNumero.numero === null) {
+    alias = { ...alias, soloAlias: true };
+    ({ conNumero, conArticulo, conDecreto, conConstitucion, conFechas, textoConceptual } = extraerFiltros(q));
+  }
 
   // Sintaxis explícita de buscador: respetar tal cual, sin sinónimos.
   const usarWebsearch = /["]|(\s|^)-\S|\bor\b/i.test(textoConceptual);
