@@ -154,6 +154,19 @@ export function cacheBusquedaMw(req: Request, res: Response, next: NextFunction)
 }
 
 /**
+ * Vacía el cache de búsquedas (y el registro de requests en vuelo). Existe
+ * para los tests de integración: `cacheBusquedaMw` cachea por URL completa
+ * durante CACHE_BUSQUEDA_TTL_MS (60s), así que un test que siembra datos
+ * nuevos y repite una URL de búsqueda ya pedida por un test anterior recibe
+ * la respuesta vieja (pasó en api.semantica.int.test.ts). No se usa en
+ * producción.
+ */
+export function limpiarCacheBusqueda(): void {
+  cacheBusqueda.clear();
+  busquedaEnVuelo.clear();
+}
+
+/**
  * "Secret de cliente": header (`X-Client-Secret`) que el frontend (la SPA de
  * uruleyes-frontend, en Vercel) manda en CADA request y acá se compara contra
  * `CLIENT_SECRET`. NO es autenticación de usuarios ni seguridad dura — es un
