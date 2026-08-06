@@ -1676,6 +1676,67 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("filtros.fuente_id/titulo_norma/texto_conceptual (apodo de código pelado)", () => {
+    // Cubre el envelope aditivo agregado a metaBusqueda: en /api/buscar/articulos
+    // un apodo de código PELADO (soloAlias) acota (filtra) la búsqueda a esa
+    // norma, así que filtros.fuente_id/titulo_norma tienen que informarlo. En
+    // /api/buscar/leyes el mismo alias solo PROMUEVE (no acota), así que ahí
+    // fuente_id tiene que viajar null — ver comentario de acotoBusqueda en
+    // metaBusqueda (server.ts).
+    const ADMIN_KEY = "clave-test-alias-envelope";
+    const TERMINO = "codigo envelope test";
+    const FUENTE = "test-envelope-codigo";
+    const TITULO = "Código Envelope de prueba";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, NULL, 'codigo', $2, '1990-01-01', 'Norma de prueba del envelope.', 'completo')`,
+        [FUENTE, TITULO]
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        [FUENTE, "Artículo de prueba del envelope."]
+      );
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      const put = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE });
+      expect(put.status).toBe(200);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino = $1`, [TERMINO]);
+      await pool.query(`DELETE FROM leyes WHERE fuente_id = $1`, [FUENTE]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("apodo pelado en /api/buscar/articulos -> filtros.fuente_id y filtros.titulo_norma resueltos", async () => {
+      const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.fuente_id).toBe(FUENTE);
+      expect(r.body.filtros.titulo_norma).toBe(TITULO);
+    });
+
+    it("el mismo apodo pelado en /api/buscar/leyes -> filtros.fuente_id null (ahí promueve, no acota)", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.fuente_id).toBeNull();
+      expect(r.body.filtros.titulo_norma).toBeNull();
+    });
+
+    it("apodo + término extra -> filtros.texto_conceptual trae el residuo, sin el apodo", async () => {
+      const r = await request(app).get(
+        `/api/buscar/articulos?q=${encodeURIComponent(`${TERMINO} compraventa`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.texto_conceptual).toContain("compraventa");
+      expect(r.body.filtros.texto_conceptual.toLowerCase()).not.toContain("envelope");
+    });
+  });
+
   describe("/api/buscar/leyes alias de fuente_id que INSERTA (la norma no la trae ninguna rama)", () => {
     // El describe de arriba prueba el reordenamiento (splice+unshift) con una
     // norma que el FTS SÍ encuentra. Esto prueba la otra mitad de

@@ -707,14 +707,51 @@ function planificarTsquery(interp: QueryInterpretada): {
   return { fn: null, texto: null, textoOr: null };
 }
 
-/** Campos de transparencia que acompañan toda respuesta de búsqueda. */
-function metaBusqueda(
+/**
+ * Título de la norma a la que un apodo de código acotó la búsqueda (ver
+ * `acotoBusqueda` en metaBusqueda), para que el frontend arme el cartel
+ * "estás buscando dentro del Código X". Consulta extra, nunca debe romper
+ * la búsqueda: si falla o no encuentra nada, se degrada a null con un
+ * warning — mismo criterio defensivo que el resto del archivo para datos
+ * "extra" (ver buscarFactoresAprobados, contarPorTipo, etc.).
+ */
+async function tituloDeNorma(fuenteId: string): Promise<string | null> {
+  try {
+    const res = await pool.query<{ titulo: string | null }>(`SELECT titulo FROM leyes WHERE fuente_id = $1`, [
+      fuenteId,
+    ]);
+    return res.rows[0]?.titulo ?? null;
+  } catch (e) {
+    console.warn(`⚠ No se pudo resolver el título de ${fuenteId} para filtros.titulo_norma: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * Campos de transparencia que acompañan toda respuesta de búsqueda.
+ *
+ * `acotoBusqueda`: true SOLO cuando la búsqueda quedó REALMENTE acotada
+ * (filtrada) a una norma por un apodo de código pelado — hoy eso pasa
+ * únicamente en /api/buscar/articulos con interp.soloAlias (ver el
+ * comentario largo de soloAlias en busqueda.ts: ahí construirFiltrosArticulos
+ * filtra por fuente_id). En /api/buscar/leyes el mismo alias PROMUEVE la
+ * norma al primer puesto del ORDER BY en vez de acotar — no es lo mismo, así
+ * que ese endpoint (y /api/buscar/sentencias, que ni siquiera tiene el
+ * concepto) siempre llaman con acotoBusqueda=false y filtros.fuente_id/
+ * titulo_norma viajan null. Aditivo a propósito (fuente_id/titulo_norma/
+ * texto_conceptual son campos nuevos): el backend se despliega antes que el
+ * frontend, y un frontend viejo que no los conoce tiene que seguir andando
+ * igual con el resto del envelope intacto.
+ */
+async function metaBusqueda(
   q: string,
   interp: QueryInterpretada,
   modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
   fraseExacta: boolean,
-  tipo?: TipoNorma
+  tipo?: TipoNorma,
+  acotoBusqueda = false
 ) {
+  const fuenteId = acotoBusqueda ? interp.fuenteIdPromovido : null;
   return {
     q,
     modo,
@@ -728,6 +765,9 @@ function metaBusqueda(
       fecha_desde: interp.fechaDesde,
       fecha_hasta: interp.fechaHasta,
       tipo: tipo ?? null,
+      fuente_id: fuenteId,
+      titulo_norma: fuenteId ? await tituloDeNorma(fuenteId) : null,
+      texto_conceptual: interp.textoConceptual,
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
@@ -1231,7 +1271,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
 
   res.json({
-    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
+    ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo)),
     conteos,
     semantica: usarSemanticaLeyes,
     data: resultado.filas,
@@ -1371,7 +1411,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     ]);
     const total = totalRes.rows[0].total as number;
     res.json({
-      ...metaBusqueda(q, interp, "filtros", false, tipo),
+      ...(await metaBusqueda(q, interp, "filtros", false, tipo, interp.soloAlias)),
       semantica: false,
       data: filasRes.rows,
       page,
@@ -1593,7 +1633,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
   const fraseExactaFinal = fraseExacta && modo !== "sin_comillas" && !resultado.ftsVacio;
 
   res.json({
-    ...metaBusqueda(q, interp, modo, fraseExactaFinal, tipo),
+    ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo, interp.soloAlias)),
     semantica: usarSemantica,
     data: resultado.filas,
     page,
@@ -1779,13 +1819,13 @@ function crearHandlerBuscarSentencias(registrarLog: boolean) {
       clausulas.push(`s.fecha_sentencia <= $${params.length}`);
     }
 
-    const responder = (
+    const responder = async (
       modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
       total: number,
       data: unknown[]
     ) => {
       res.json({
-        ...metaBusqueda(q, interp, modo, false),
+        ...(await metaBusqueda(q, interp, modo, false)),
         data,
         page,
         pageSize,
