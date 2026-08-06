@@ -1643,6 +1643,96 @@ suite("API de integración (/api/*)", () => {
     });
   });
 
+  describe("admin: /api/admin/alias — cambiar de destino (numero_ley <-> fuente_id) sobre el MISMO término", () => {
+    // Cubre el ON CONFLICT DO UPDATE de admin.ts: cambiar el destino de un
+    // alias existente tiene que dejar la OTRA columna en NULL explícito (no
+    // alcanza con setear la nueva, hay que pisar la vieja) — si el UPDATE se
+    // olvidara de eso, las dos columnas quedarían con valor y el CHECK
+    // alias_leyes_un_solo_destino (num_nonnulls(numero_ley, fuente_id) = 1)
+    // explota en runtime, no en el momento de escribir el código.
+    const ADMIN_KEY = "clave-test-alias-conflict";
+    const TERMINO_A_FUENTE = "zzz-alias-conflict-a-fuente";
+    const TERMINO_A_NUMERO = "zzz-alias-conflict-a-numero";
+    const FUENTE_PROPIA = "test-alias-conflict-norma";
+    const FUENTE_PROPIA_2 = "test-alias-conflict-norma-2";
+
+    beforeAll(async () => {
+      process.env.ADMIN_KEY = ADMIN_KEY;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, tipo_norma, titulo, fecha_promulgacion, texto_completo, acceso)
+         VALUES ($1, NULL, 'codigo', 'Norma de prueba para alias conflict', '1990-01-01', 'Texto de prueba.', 'completo'),
+                ($2, NULL, 'codigo', 'Norma de prueba para alias conflict 2', '1990-01-01', 'Texto de prueba.', 'completo')`,
+        [FUENTE_PROPIA, FUENTE_PROPIA_2]
+      );
+      await pool.query(`DELETE FROM alias_leyes WHERE termino IN ($1, $2)`, [TERMINO_A_FUENTE, TERMINO_A_NUMERO]);
+    });
+
+    afterAll(async () => {
+      await pool.query(`DELETE FROM alias_leyes WHERE termino IN ($1, $2)`, [TERMINO_A_FUENTE, TERMINO_A_NUMERO]);
+      await pool.query(`DELETE FROM leyes WHERE fuente_id = ANY($1)`, [[FUENTE_PROPIA, FUENTE_PROPIA_2]]);
+      delete process.env.ADMIN_KEY;
+    });
+
+    it("numeroLey -> fuenteId sobre el mismo término: ambos PUT 200, y la fila queda con numero_ley NULL y fuente_id seteado", async () => {
+      const put1 = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO_A_FUENTE)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ numeroLey: 20000 });
+      expect(put1.status).toBe(200);
+
+      const put2 = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO_A_FUENTE)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE_PROPIA });
+      expect(put2.status).toBe(200);
+
+      const lista = await request(app).get("/api/admin/alias").set("X-Admin-Key", ADMIN_KEY);
+      const fila = lista.body.data.find((f: { termino: string }) => f.termino === TERMINO_A_FUENTE);
+      expect(fila).toBeDefined();
+      expect(fila.numero_ley).toBeNull();
+      expect(fila.fuente_id).toBe(FUENTE_PROPIA);
+    });
+
+    it("fuenteId -> numeroLey sobre el mismo término (sentido inverso): fuente_id queda NULL y numero_ley seteado", async () => {
+      const put1 = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO_A_NUMERO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ fuenteId: FUENTE_PROPIA_2 });
+      expect(put1.status).toBe(200);
+
+      const put2 = await request(app)
+        .put(`/api/admin/alias/${encodeURIComponent(TERMINO_A_NUMERO)}`)
+        .set("X-Admin-Key", ADMIN_KEY)
+        .send({ numeroLey: 20000 });
+      expect(put2.status).toBe(200);
+
+      const lista = await request(app).get("/api/admin/alias").set("X-Admin-Key", ADMIN_KEY);
+      const fila = lista.body.data.find((f: { termino: string }) => f.termino === TERMINO_A_NUMERO);
+      expect(fila).toBeDefined();
+      expect(fila.fuente_id).toBeNull();
+      expect(fila.numero_ley).toBe(20000);
+    });
+
+    it("tras cambiar el destino, /api/buscar/leyes respeta el destino NUEVO (confirma que recargarAliasLeyes() refrescó el mapa en memoria)", async () => {
+      // TERMINO_A_FUENTE quedó apuntando a FUENTE_PROPIA (fuente_id) tras el
+      // primer test. Si el PUT no hubiera recargado el mapa en memoria,
+      // interpretarQuery seguiría usando el numero_ley viejo (o nada).
+      const r = await request(app).get(`/api/buscar/leyes?q=${encodeURIComponent(TERMINO_A_FUENTE)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.length).toBeGreaterThan(0);
+      const primero = r.body.data[0] as { fuente_id: string };
+      expect(primero.fuente_id).toBe(FUENTE_PROPIA);
+    });
+
+    it("GET /api/admin/alias devuelve la columna fuente_id en el payload (contrato con el panel)", async () => {
+      const lista = await request(app).get("/api/admin/alias").set("X-Admin-Key", ADMIN_KEY);
+      expect(lista.status).toBe(200);
+      const fila = lista.body.data.find((f: { termino: string }) => f.termino === TERMINO_A_FUENTE);
+      expect(fila).toBeDefined();
+      expect(fila).toHaveProperty("fuente_id");
+    });
+  });
+
   describe("POST /api/eventos (eventos_navegacion)", () => {
     it("click válido → 204 y fila fire-and-forget con q_normalizada del server", async () => {
       const antes = (await pool.query("SELECT count(*)::int AS n FROM eventos_navegacion")).rows[0].n as number;

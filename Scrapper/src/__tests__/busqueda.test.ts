@@ -136,6 +136,32 @@ describe("interpretarQuery — alias de fuente_id (códigos, sin numero_ley)", (
     const sinAnio = await interpretarQuery("codigo del proceso penal");
     expect(sinAnio.fuenteIdPromovido).toBe("impo-codigo-codigo-proceso-penal");
   });
+
+  it.each([
+    "responsabilidad civil",
+    "estado civil",
+    "union civil",
+    "codigo de barras",
+    "registro civil",
+  ])(
+    "no matchea alias dentro de frases más largas (falsos positivos): %s",
+    async (q) => {
+      setAliasLeyes({
+        "codigo civil": "impo-codigo-codigo-civil",
+        "codigo penal": "impo-codigo-codigo-penal",
+      });
+      const r = await interpretarQuery(q);
+      // Ojo: acá NO se afirma nada sobre qué ley trae la búsqueda por FTS
+      // ("union civil" bien puede terminar trayendo el Código Civil por
+      // relevancia semántica/textual legítima, eso no es un falso
+      // positivo). Lo que se testea es que el REGEX del alias (que exige
+      // "codigo civil"/"codigo penal" como frase, con \b) no matcheó
+      // dentro de una frase más larga que no contiene esas dos palabras
+      // juntas — así que no debe promover nada ni vaciar el texto.
+      expect(r.fuenteIdPromovido).toBeNull();
+      expect(r.textoConceptual).not.toBe("");
+    }
+  );
 });
 
 describe("interpretarQuery — número de artículo y Constitución (exacto, nunca fuzzy)", () => {
