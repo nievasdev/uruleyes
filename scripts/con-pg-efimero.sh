@@ -5,7 +5,7 @@
 # comando que se le pase, y SIEMPRE limpia al salir (trap EXIT).
 #
 # Uso:  bash scripts/con-pg-efimero.sh <comando...>
-# Ej.:  bash scripts/con-pg-efimero.sh npm run test:int
+# Ej.:  bash scripts/con-pg-efimero.sh npm run test:integracion
 #
 # El usuario del SO es superusuario de este cluster efímero, así que las
 # migraciones pueden crear extensiones (unaccent, pg_trgm, vector, …).

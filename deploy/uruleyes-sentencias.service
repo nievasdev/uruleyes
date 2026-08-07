@@ -53,9 +53,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=mauro
-WorkingDirectory=/opt/deploy/uruleyes/Scrapper
+WorkingDirectory=/opt/deploy/uruleyes
 Environment=TZ=America/Montevideo
-ExecStart=/opt/deploy/uruleyes/Scrapper/scripts/sentencias-backfill.sh
+ExecStart=/opt/deploy/uruleyes/scripts/sentencias-backfill.sh
 
 CPUQuota=200%
 MemoryMax=3G

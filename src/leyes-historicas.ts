@@ -5,7 +5,7 @@
  *
  * La API del Parlamento (raw_parlamento_leyes_promulgadas, fuente del
  * listado de leyes 1985+) no cubre nada anterior a 1985 — confirmado
- * empíricamente (ver Scrapper/CLAUDE.md y ANALISIS-COBERTURA-SCRAPING.md).
+ * empíricamente (ver CLAUDE.md y ANALISIS-COBERTURA-SCRAPING.md).
  * Pero IMPO sirve esas leyes con el MISMO formato que los decretos: texto
  * completo inline, y detección de existencia por <title> (real → "Ley N°…",
  * inexistente → "Ingreso - IMPO", siempre HTTP 200).

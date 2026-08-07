@@ -38,11 +38,11 @@ if ! flock -n 9; then
   exit 1
 fi
 
-# ── DATABASE_URL desde el .env del Scrapper, para poder consultar con psql
+# ── DATABASE_URL desde el .env del backend, para poder consultar con psql
 # sin duplicar credenciales en este script.
 ENV_FILE=".env"
 if [ ! -f "$ENV_FILE" ]; then
-  log "✗ No encuentro $ENV_FILE (correr desde Scrapper/, o ajustar el cd de arriba)."
+  log "✗ No encuentro $ENV_FILE (correr desde la raíz del repo, o ajustar el cd de arriba)."
   exit 1
 fi
 # Se sacan las comillas envolventes si las hubiera: en .env el valor puede

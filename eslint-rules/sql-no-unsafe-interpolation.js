@@ -24,7 +24,7 @@
 //
 // Heurística de "esto es SQL": el template, con sus quasis unidos, empieza
 // (tras espacios) con SELECT/INSERT/UPDATE/DELETE/WITH — los únicos verbos
-// que arrancan una query en este código (ver Scrapper/CLAUDE.md).
+// que arrancan una query en este código (ver CLAUDE.md).
 
 const VERBOS_SQL = /^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# test-all.sh — corre TODA la verificación del backend Uruleyes (Scrapper/) con un solo comando.
+# test-all.sh — corre TODA la verificación del backend Uruleyes con un solo comando.
 #
 # Por defecto (sin flags) corre:
 #     1. typecheck   (tsc)
@@ -18,7 +18,6 @@
 set -uo pipefail
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRAPPER="$RAIZ/Scrapper"
 
 # ── flags ───────────────────────────────────────────────────────────────────
 CORRER_INT=0
@@ -66,21 +65,21 @@ resumen_y_salir() {
   exit 0
 }
 
-# ── Scrapper (npm) ──────────────────────────────────────────────────────────
+# ── typecheck + lint + unit ─────────────────────────────────────────────────
 if [ "$QUICK" -eq 0 ]; then
-  corre "Scrapper · typecheck" "$SCRAPPER" npm run --silent typecheck
-  corre "Scrapper · lint"      "$SCRAPPER" npm run --silent lint
+  corre "typecheck" "$RAIZ" npm run --silent typecheck
+  corre "lint"      "$RAIZ" npm run --silent lint
 fi
-corre "Scrapper · unit"        "$SCRAPPER" npm run --silent test
+corre "unit"        "$RAIZ" npm run --silent test:unit
 
 # ── integración del API (opcional) ──────────────────────────────────────────
 # Con TEST_DATABASE_URL usa esa base; si no, levanta un Postgres efímero
 # descartable (necesita `initdb` en el PATH). Si no hay ninguno, se saltea.
 if [ "$CORRER_INT" -eq 1 ]; then
   if [ -n "${TEST_DATABASE_URL:-}" ]; then
-    corre "Scrapper · integración" "$SCRAPPER" npm run --silent test:int
+    corre "integración" "$RAIZ" npm run --silent test:integracion
   elif command -v initdb >/dev/null 2>&1; then
-    corre "Scrapper · integración (pg efímero)" "$SCRAPPER" npm run --silent test:int:efimero
+    corre "integración (pg efímero)" "$RAIZ" npm run --silent test:integracion:efimero
   else
     printf '\n%s⚠ --int: no hay TEST_DATABASE_URL ni initdb en el PATH; se saltea la integración.%s\n' "$AMAR" "$FIN"
     printf '   Opción A: export TEST_DATABASE_URL=postgres://user:pass@host:5432/uruleyes_test\n'
@@ -91,7 +90,7 @@ fi
 # ── carga (opcional; necesita el API vivo) ──────────────────────────────────
 if [ "$CORRER_LOAD" -eq 1 ]; then
   printf '\n%s⚠ Las pruebas de carga necesitan el API corriendo (npm run serve) y una DB poblada.%s\n' "$AMAR" "$FIN"
-  corre "Scrapper · carga" "$SCRAPPER" npm run --silent test:load
+  corre "carga" "$RAIZ" npm run --silent test:carga
 fi
 
 resumen_y_salir 0

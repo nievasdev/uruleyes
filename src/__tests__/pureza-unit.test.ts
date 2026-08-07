@@ -8,7 +8,7 @@
  * `normalizar.test.ts` importaba `normalizar.ts`, que a su vez importaba
  * `db.ts`. `db.ts` corre `dotenv.config()` y tira error si no encuentra
  * DATABASE_URL al cargarse — cosa que pasa siempre en el CI, que corre sin
- * Postgres. Localmente el problema no se notaba porque `Scrapper/.env` sí
+ * Postgres. Localmente el problema no se notaba porque `.env` sí
  * tiene DATABASE_URL seteada.
  *
  * Regla que se hace cumplir acá: ningún test unitario (`*.test.ts`, salvo

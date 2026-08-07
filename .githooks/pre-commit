@@ -4,7 +4,7 @@
 # backend antes de cada commit, para no dejar pasar en silencio roturas como
 # la del CI: un test unitario importando db.ts (que exige DATABASE_URL) hizo
 # fallar TODO el suite unit en CI, y localmente no se notaba porque
-# Scrapper/.env tiene esa variable seteada.
+# .env tiene esa variable seteada.
 #
 # Este hook vive versionado en .githooks/ (git no ejecuta hooks de un
 # directorio versionado por defecto). Para activarlo en un clon:

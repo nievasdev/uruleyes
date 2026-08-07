@@ -18,7 +18,6 @@ jobs:
           node-version: 22
 
       - name: Install deps
-        working-directory: Scrapper
         run: npm ci
 
       - name: typecheck + lint + unit tests
@@ -37,4 +36,4 @@ jobs:
           tags: tag:ejemplo
 
       - name: Deploy en el servidor (git pull + build + up + smoke test)
-        run: tailscale ssh usuario@servidor -- /opt/deploy/uruleyes/Scrapper/deploy.sh prod
+        run: tailscale ssh usuario@servidor -- /opt/deploy/uruleyes/deploy.sh prod

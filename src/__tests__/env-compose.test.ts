@@ -68,7 +68,7 @@ describe("env vars leídas por server.ts vs expuestas en docker-compose.yml", ()
     expect(
       faltantes,
       faltantes.length > 0
-        ? `Falta(n) exponer en Scrapper/docker-compose.yml (bloque "environment:" del ` +
+        ? `Falta(n) exponer en docker-compose.yml (bloque "environment:" del ` +
           `service "api") la(s) variable(s): ${faltantes.join(", ")}. ` +
           `src/server.ts las lee, pero el compose solo pasa al contenedor las ` +
           `variables que lista explícitamente (el --env-file del deploy solo ` +

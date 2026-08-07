@@ -19,3 +19,6 @@ dist-ssr/
 # Local, no es parte del repo del proyecto
 .claude/
 Thelegaltool/
+
+# Resultados de pruebas de carga (loadtest/), no versionados
+loadtest/resultados/

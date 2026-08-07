@@ -1,4 +1,4 @@
-// ESLint flat config — Scrapper (Node + TypeScript, sin type-checking para correr rápido).
+// ESLint flat config — backend de Uruleyes (Node + TypeScript, sin type-checking para correr rápido).
 // Correr: npm run lint   ·   autofix: npm run lint:fix
 const js = require("@eslint/js");
 const tseslint = require("typescript-eslint");

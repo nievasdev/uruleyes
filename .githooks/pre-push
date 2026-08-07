@@ -5,9 +5,9 @@
 # fallar", antes de cada push:
 #
 #   1. ./test-all.sh --int  (typecheck + lint + unit + integración, ~13s)
-#   2. npm ci --dry-run en Scrapper/ — detecta package.json/package-lock.json
+#   2. npm ci --dry-run — detecta package.json/package-lock.json
 #      desincronizados (~0,8s)
-#   3. docker build de la imagen del API en Scrapper/ — confirma que el
+#   3. docker build de la imagen del API — confirma que el
 #      Dockerfile compila (décimas de segundo con la cache caliente)
 #
 # Total con cache caliente: ~18s (medido end-to-end).
@@ -71,12 +71,12 @@ fi
 
 # ── 2. lockfile en sync ─────────────────────────────────────────────────────
 printf '\n%s━━━ lockfile en sync (npm ci --dry-run) ━━━%s\n' "$AZUL" "$FIN"
-if ( cd "$RAIZ/Scrapper" && npm ci --dry-run ) >/dev/null; then
+if ( cd "$RAIZ" && npm ci --dry-run ) >/dev/null; then
   printf '✓ lockfile en sync\n'
 else
   printf '\n✗ pre-push: package.json y package-lock.json están desincronizados — push abortado.\n'
   printf '  El "npm ci" del Dockerfile va a fallar en el deploy con este lockfile.\n'
-  printf '  Corré "npm install" en Scrapper/ para regenerarlo y commiteá el lockfile actualizado.\n'
+  printf '  Corré "npm install" para regenerarlo y commiteá el lockfile actualizado.\n'
   printf '  Si es una excepción justificada, salteá el hook con:\n'
   printf '      git push --no-verify\n'
   exit 1
@@ -89,7 +89,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   exit 0
 fi
 
-if ( cd "$RAIZ/Scrapper" && docker build -t uruleyes-prepush:latest . ); then
+if ( cd "$RAIZ" && docker build -t uruleyes-prepush:latest . ); then
   printf '✓ build de la imagen Docker del API\n'
   # La imagen NO se borra: sostiene la cache de capas (ver encabezado).
 else

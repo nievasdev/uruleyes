@@ -39,7 +39,7 @@ fi
 
 if [[ "${1:-}" != "--no-pull" ]]; then
   echo "▶ git pull..."
-  git -C "$RAIZ/.." pull --ff-only
+  git -C "$RAIZ" pull --ff-only
 fi
 
 # Nombre real de la imagen que produce compose: docker-compose.yml define
