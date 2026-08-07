@@ -16,6 +16,9 @@
  * y los agregados por query lo excluyen, igual que en busquedas_log).
  */
 
+import express from "express";
+import { crearRateLimitPorIp } from "./middleware";
+
 /** Cap del dwell: 30 min. Una pestaña olvidada es dato real, solo acotado. */
 export const MAX_DWELL_MS = 1_800_000;
 
@@ -100,3 +103,52 @@ export function validarEvento(body: unknown): ResultadoValidacion {
 
   return { ok: true, evento: { tipo, q, endpoint, fuenteId, articuloId, posicion, dwellMs } };
 }
+
+/**
+ * Router de eventos.ts (Etapa 2 del refactor, ver PLAN-REFACTOR-BACKEND.md):
+ * `GET /health` y `POST /api/eventos`, mudados tal cual desde server.ts —
+ * mismo comportamiento, solo cambia de archivo. Montado en server.ts como
+ * `app.use(routerEventos)` (rutas con path absoluto, no relativas a un
+ * prefijo — a diferencia de admin.ts, acá /health no comparte prefijo con
+ * /api/eventos). Molde: admin.ts.
+ *
+ * `registrarEvento` (server-comun.ts, que importa `db.ts`) se carga con
+ * `import()` DINÁMICO en vez de un import estático de módulo: este archivo
+ * también lo importa `eventos.test.ts` (unit, sin Postgres) para testear
+ * `validarEvento` en aislado, y `pureza-unit.test.ts` exige que ningún test
+ * unitario arrastre `db.ts` ni siquiera transitivamente (ver JSDoc de ese
+ * test). El import dinámico no es visible para su análisis estático de
+ * imports, y en producción se resuelve del module cache de Node (ya lo
+ * cargaron los demás routers) — sin costo real.
+ */
+export const routerEventos = express.Router();
+
+routerEventos.get("/health", (_req, res) => {
+  // no-store: que Cloudflare (u otro proxy) jamás cachee el healthcheck —
+  // un edge cacheado respondería 200 aunque el tunnel/origin esté caído.
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true });
+});
+
+/**
+ * Beacon de analítica de navegación post-búsqueda (frontend: fetch keepalive
+ * al clickear un resultado y al salir del detalle de una norma). Nombre
+ * neutro a propósito ("eventos", no "metricas"/"analytics") para no caer en
+ * listas de adblockers. Queda detrás del client secret (no es /health ni
+ * /api/admin) y con su propio rate limit. La validación es síncrona y el
+ * INSERT fire-and-forget corre DESPUÉS del 204: una DB lenta o caída jamás
+ * afecta al cliente (al beacon ni le importa la respuesta).
+ */
+const MAX_EVENTOS_POR_MINUTO = 30;
+routerEventos.use("/api/eventos", crearRateLimitPorIp(MAX_EVENTOS_POR_MINUTO, 60_000));
+routerEventos.post("/api/eventos", (req, res) => {
+  const r = validarEvento(req.body);
+  if (!r.ok) {
+    res.status(400).json({ error: r.error });
+    return;
+  }
+  res.status(204).end();
+  import("./server-comun.js")
+    .then(({ registrarEvento }) => registrarEvento(req, r.evento))
+    .catch(err => console.warn(`⚠ No se pudo loguear el evento: ${(err as Error).message}`));
+});

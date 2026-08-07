@@ -17,6 +17,9 @@ import * as crypto from "node:crypto";
 import { pool } from "./db";
 import { normalizarParaFeedback, type TipoNorma } from "./busqueda";
 import type { EventoValidado } from "./eventos";
+import { vectorALiteral } from "./embeddings";
+import { factorBoost } from "./ranking";
+import { crearLimitador } from "./middleware";
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 20;
@@ -188,4 +191,126 @@ export function parseTipo(req: express.Request, res: express.Response): TipoNorm
     return false;
   }
   return tipo as TipoNorma;
+}
+
+/**
+ * Umbral de similitud coseno para que un feedback aprobado boostee vía
+ * fallback semántico (sin match exacto de q_normalizada). Más exigente que
+ * UMBRAL_SIM_SEMANTICA (0.85) porque acá no hay cascada AND→OR de respaldo:
+ * si el umbral es laxo, se promovería una norma por una query apenas
+ * parecida. Ver JSDoc de buscarFactoresAprobados.
+ */
+const UMBRAL_SIM_FEEDBACK = 0.92;
+
+/**
+ * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
+ * cuya q_normalizada matchea la query actual (exacto primero; si no hay
+ * ninguno y hay embeddings operativos, cae a similitud coseno del embedding
+ * de la query >= UMBRAL_SIM_FEEDBACK). Compartida por los handlers de
+ * búsqueda de leyes y artículos (que hoy siguen viviendo en server.ts,
+ * Etapas 3/4 del refactor) — cada uno decide cómo mapear fuente_id a su
+ * propia unidad de resultado (norma completa vs. artículos candidatos).
+ * Nunca rompe la búsqueda: cualquier error se atrapa y degrada a "sin boost".
+ *
+ * Etapa 2 del refactor (ver PLAN-REFACTOR-BACKEND.md, regla 4): vive acá y no
+ * en feedback.ts porque feedback.ts NO la usa (calcula su propio embedding al
+ * votar) — la comparten crearHandlerBuscarLeyes/crearHandlerBuscarArticulos,
+ * que quedan en server.ts por ahora.
+ */
+export async function buscarFactoresAprobados(
+  qOriginal: string,
+  usarSemantica: boolean,
+  obtenerVecConsulta: () => Promise<number[]>
+): Promise<Map<string, number>> {
+  const factores = new Map<string, number>();
+  const qNormalizada = normalizarParaFeedback(qOriginal);
+  if (!qNormalizada) return factores;
+  try {
+    const exacto = await pool.query<{ fuente_id: string; votos: number }>(
+      `SELECT fuente_id, votos FROM feedback_relevancia WHERE q_normalizada = $1 AND estado = 'aprobada'`,
+      [qNormalizada]
+    );
+    let filas = exacto.rows;
+    if (filas.length === 0 && usarSemantica) {
+      const vec = await obtenerVecConsulta();
+      const sem = await pool.query<{ fuente_id: string; votos: number }>(
+        `SELECT fuente_id, votos FROM feedback_relevancia
+         WHERE estado = 'aprobada' AND q_embedding IS NOT NULL
+           AND 1 - (q_embedding <=> $1::vector) >= $2
+         ORDER BY q_embedding <=> $1::vector
+         LIMIT 20`,
+        [vectorALiteral(vec), UMBRAL_SIM_FEEDBACK]
+      );
+      filas = sem.rows;
+    }
+    for (const fila of filas) {
+      const factor = factorBoost(fila.votos);
+      factores.set(fila.fuente_id, Math.max(factores.get(fila.fuente_id) ?? 1, factor));
+    }
+  } catch (e) {
+    console.warn(`⚠ Boost de feedback omitido: ${(e as Error).message}`);
+  }
+  return factores;
+}
+
+/**
+ * Back-pressure para el detalle de sentencia (`/api/sentencias/:id`) y para
+ * `/api/leyes/:id/sentencias`: mismo criterio que `limitarLey` (definido en
+ * leyes.ts) pero instancia PROPIA (contador de in-flight independiente) —
+ * comparten el mismo tope numérico pero no el mismo cupo.
+ *
+ * Etapa 2 del refactor: vive acá porque la comparten dos routers hermanos
+ * (`sentencias.ts` para `/api/sentencias/:id` y `leyes.ts` para
+ * `/api/leyes/:id/sentencias`) — no es exclusiva de ninguno de los dos.
+ */
+const MAX_INFLIGHT_LEY = parseInt(process.env.MAX_INFLIGHT_LEY ?? "200", 10);
+export const limitarSentencia = crearLimitador(MAX_INFLIGHT_LEY);
+
+/** Columnas de listado de sentencias: nunca el texto entero (2k-30k chars). */
+export const CAMPOS_SENTENCIA_LISTA = `
+  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
+  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.redactores,
+  s.descriptores, s.resumen, length(s.texto) AS texto_length`;
+
+const IMPORTANCIAS_VALIDAS = ["ALTA", "MEDIA", "BAJA"];
+const TIPOS_SENTENCIA_VALIDOS = ["DEFINITIVA", "INTERLOCUTORIA"];
+
+/**
+ * Filtros comunes de sentencias por query param: sede (contiene,
+ * case-insensitive — los nombres de sede son largos y nadie los tipea
+ * exactos), importancia y tipo (valores cerrados → 400 si no validan).
+ * Devuelve null si respondió un 400.
+ *
+ * Compartida por `/api/sentencias` (sentencias.ts) y
+ * `crearHandlerBuscarSentencias` (server.ts, Etapa 4 del refactor).
+ */
+export function filtrosSentencias(
+  req: express.Request,
+  res: express.Response,
+  params: unknown[]
+): string[] | null {
+  const clausulas: string[] = [];
+  if (req.query.sede !== undefined) {
+    params.push(`%${String(req.query.sede).replace(/[%_]/g, "\\$&")}%`);
+    clausulas.push(`s.sede ILIKE $${params.length}`);
+  }
+  if (req.query.importancia !== undefined) {
+    const imp = String(req.query.importancia).toUpperCase();
+    if (!IMPORTANCIAS_VALIDAS.includes(imp)) {
+      res.status(400).json({ error: `Parámetro importancia inválido (usar: ${IMPORTANCIAS_VALIDAS.join("|")})` });
+      return null;
+    }
+    params.push(imp);
+    clausulas.push(`s.importancia = $${params.length}`);
+  }
+  if (req.query.tipo !== undefined) {
+    const tipo = String(req.query.tipo).toUpperCase();
+    if (!TIPOS_SENTENCIA_VALIDOS.includes(tipo)) {
+      res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_SENTENCIA_VALIDOS.join("|")})` });
+      return null;
+    }
+    params.push(tipo);
+    clausulas.push(`s.tipo = $${params.length}`);
+  }
+  return clausulas;
 }

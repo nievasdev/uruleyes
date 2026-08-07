@@ -22,12 +22,11 @@ import {
   interpretarQuery,
   QueryInterpretada,
   CorrectorTypos,
-  normalizarParaFeedback,
   type TipoNorma,
   type FnTsquery,
 } from "./busqueda";
-import { embeberConsulta, vectorALiteral, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
-import { fusionarRRF, factorBoost } from "./ranking";
+import { embeberConsulta, semanticaDisponible, precalentarConsultas, estadoPool } from "./embeddings";
+import { fusionarRRF } from "./ranking";
 import { tituloPromovible, esModificatoria } from "./titulo-matching";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./articulos-matching";
 import {
@@ -37,21 +36,21 @@ import {
   type ResultadoCascadaLeyes,
 } from "./leyes-matching";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
-import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
-import { validarEvento } from "./eventos";
+import { routerEventos } from "./eventos";
+import { routerRaw } from "./raw";
+import { routerLeyes } from "./leyes";
+import { routerSentencias } from "./sentencias";
+import { routerFeedback } from "./feedback";
 import {
   intEnv,
   parsePaginacion,
-  CACHE_LEY_TTL_MS,
-  servirLeyCacheada,
-  leyCacheSet,
-  ipReal,
-  hashIp,
   registrarBusqueda,
-  registrarEvento,
   parseQ,
   parseTipo,
+  buscarFactoresAprobados,
+  CAMPOS_SENTENCIA_LISTA,
+  filtrosSentencias,
 } from "./server-comun";
 
 dotenv.config();
@@ -124,41 +123,10 @@ app.use("/api/buscar", cacheBusquedaMw);
 app.use("/api/buscar", limitarBusqueda);
 
 /**
- * Back-pressure para el detalle de ley (`/api/leyes/:id`): es la otra ruta
- * de alto volumen del frontend y la única que, sin tope, inundaba el pool de
- * Postgres bajo sobrecarga (ver docs/prueba-carga.md). Funciona out-of-the-box
- * con un default razonable; `MAX_INFLIGHT_LEY` solo si se quiere afinar.
+ * `/health` y `POST /api/eventos` (beacon de analítica de navegación):
+ * router aparte, ver src/eventos.ts — rutas absolutas, montado sin prefijo.
  */
-const MAX_INFLIGHT_LEY = parseInt(process.env.MAX_INFLIGHT_LEY ?? "200", 10);
-const limitarLey = crearLimitador(MAX_INFLIGHT_LEY);
-
-app.get("/health", (_req, res) => {
-  // no-store: que Cloudflare (u otro proxy) jamás cachee el healthcheck —
-  // un edge cacheado respondería 200 aunque el tunnel/origin esté caído.
-  res.set("Cache-Control", "no-store");
-  res.json({ ok: true });
-});
-
-/**
- * Beacon de analítica de navegación post-búsqueda (frontend: fetch keepalive
- * al clickear un resultado y al salir del detalle de una norma). Nombre
- * neutro a propósito ("eventos", no "metricas"/"analytics") para no caer en
- * listas de adblockers. Queda detrás del client secret (no es /health ni
- * /api/admin) y con su propio rate limit. La validación es síncrona y el
- * INSERT fire-and-forget corre DESPUÉS del 204: una DB lenta o caída jamás
- * afecta al cliente (al beacon ni le importa la respuesta).
- */
-const MAX_EVENTOS_POR_MINUTO = 30;
-app.use("/api/eventos", crearRateLimitPorIp(MAX_EVENTOS_POR_MINUTO, 60_000));
-app.post("/api/eventos", (req, res) => {
-  const r = validarEvento(req.body);
-  if (!r.ok) {
-    res.status(400).json({ error: r.error });
-    return;
-  }
-  res.status(204).end();
-  registrarEvento(req, r.evento);
-});
+app.use(routerEventos);
 
 /**
  * Endpoints de administración interna (panel interno, no públicos):
@@ -168,153 +136,16 @@ app.post("/api/eventos", (req, res) => {
 app.use("/api/admin", routerAdmin);
 
 /**
- * Lista paginada de raw_parlamento_leyes_promulgadas, ordenada
- * por año descendente y luego por id descendente (más reciente
- * primero). No transforma el payload: lo devuelve tal cual.
+ * Endpoints de lectura de las tablas raw / normalizada `leyes` / sentencias
+ * (no-búsqueda) / feedback: cada uno en su propio router hermano (ver
+ * src/raw.ts, src/leyes.ts, src/sentencias.ts, src/feedback.ts). Montados
+ * ANTES de las rutas de búsqueda que quedan más abajo en este archivo (no
+ * hay solapamiento de paths, así que el orden entre ellos es indiferente).
  */
-app.get("/api/raw/parlamento-leyes-promulgadas", async (req, res) => {
-  const { page, pageSize } = parsePaginacion(req.query);
-  const offset = (page - 1) * pageSize;
-
-  const [filasRes, totalRes] = await Promise.all([
-    pool.query(
-      `SELECT id, fuente_id, año_consultado, fecha_scraping, payload
-       FROM raw_parlamento_leyes_promulgadas
-       ORDER BY año_consultado DESC, id DESC
-       LIMIT $1 OFFSET $2`,
-      [pageSize, offset]
-    ),
-    pool.query(`SELECT count(*)::int AS total FROM raw_parlamento_leyes_promulgadas`),
-  ]);
-
-  const total = totalRes.rows[0].total as number;
-
-  res.json({
-    data: filasRes.rows,
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  });
-});
-
-/**
- * Lista paginada de raw_impo_textos_leyes SIN el campo html
- * (puede pesar decenas de KB por fila): devuelve metadata y el
- * largo del html. El texto completo se pide por fuente_id.
- */
-app.get("/api/raw/impo-textos-leyes", async (req, res) => {
-  const { page, pageSize } = parsePaginacion(req.query);
-  const offset = (page - 1) * pageSize;
-
-  const [filasRes, totalRes] = await Promise.all([
-    pool.query(
-      `SELECT id, fuente_id, url, estado, error_msg, fecha_scraping,
-              length(html) AS html_length
-       FROM raw_impo_textos_leyes
-       ORDER BY id DESC
-       LIMIT $1 OFFSET $2`,
-      [pageSize, offset]
-    ),
-    pool.query(`SELECT count(*)::int AS total FROM raw_impo_textos_leyes`),
-  ]);
-
-  const total = totalRes.rows[0].total as number;
-
-  res.json({
-    data: filasRes.rows,
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  });
-});
-
-/**
- * Texto completo (HTML crudo de IMPO) de una ley, por fuente_id
- * (ej. parlamento-ley-20460). 404 si no fue scrapeado todavía.
- */
-app.get("/api/raw/impo-textos-leyes/:fuenteId", async (req, res) => {
-  const filaRes = await pool.query(
-    `SELECT id, fuente_id, url, estado, html, error_msg, fecha_scraping
-     FROM raw_impo_textos_leyes
-     WHERE fuente_id = $1`,
-    [req.params.fuenteId]
-  );
-
-  if (filaRes.rows.length === 0) {
-    res.status(404).json({ error: "No hay texto scrapeado para ese fuente_id" });
-    return;
-  }
-
-  res.json(filaRes.rows[0]);
-});
-
-/**
- * Lista paginada de la tabla normalizada `leyes`, SIN texto_completo
- * (se pide por fuente_id). Más reciente primero.
- */
-app.get("/api/leyes", async (req, res) => {
-  const { page, pageSize } = parsePaginacion(req.query);
-  const offset = (page - 1) * pageSize;
-
-  const [filasRes, totalRes] = await Promise.all([
-    pool.query(
-      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
-              derogada_por, fecha_normalizacion,
-              length(texto_completo) AS texto_length
-       FROM leyes
-       ORDER BY numero_ley DESC NULLS LAST
-       LIMIT $1 OFFSET $2`,
-      [pageSize, offset]
-    ),
-    pool.query(`SELECT count(*)::int AS total FROM leyes`),
-  ]);
-
-  const total = totalRes.rows[0].total as number;
-
-  res.json({
-    data: filasRes.rows,
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  });
-});
-
-/**
- * Una ley completa: metadata + texto_completo + sus artículos.
- * 404 si no existe en la tabla normalizada.
- */
-app.get("/api/leyes/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) => {
-  const fuenteId = String(req.params.fuenteId);
-  const [leyRes, artsRes] = await Promise.all([
-    pool.query(
-      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
-              derogada_por, texto_completo, fecha_normalizacion
-       FROM leyes WHERE fuente_id = $1`,
-      [fuenteId]
-    ),
-    pool.query(
-      `SELECT ordinal, numero, texto, notas, origen_texto, derogado_por
-       FROM leyes_articulos WHERE fuente_id = $1 ORDER BY ordinal`,
-      [fuenteId]
-    ),
-  ]);
-
-  if (leyRes.rows.length === 0) {
-    res.status(404).json({ error: "No existe esa ley en la tabla normalizada" });
-    return;
-  }
-
-  const cuerpo = { ...leyRes.rows[0], articulos: artsRes.rows };
-  leyCacheSet(fuenteId, cuerpo);
-  res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
-  res.set("X-Cache", "MISS");
-  res.json(cuerpo);
-});
+app.use("/api/raw", routerRaw);
+app.use("/api/leyes", routerLeyes);
+app.use("/api/sentencias", routerSentencias);
+app.use("/api", routerFeedback);
 
 /**
  * Reescribe q uniendo sus términos con OR, para el fallback cuando
@@ -436,21 +267,6 @@ const PENALIZACION_MODIFICATORIA_LEYES = floatEnv("BUSCAR_PENALIZACION_MODIFICAT
 const PROMOVER_TITULO_EXACTO_LEYES = intEnv("BUSCAR_PROMOVER_TITULO_EXACTO", 1);
 
 /**
- * Boost por feedback de relevancia MODERADO (ver docs/decisiones-busqueda.md):
- * espejo de PENALIZACION_DEROGADA pero en la dirección contraria, y solo para
- * propuestas con estado='aprobada' (aprobadas a mano desde el panel interno,
- * /api/admin/feedback en admin.ts — el voto de un usuario solo crea/engorda
- * una propuesta 'pendiente', nunca boostea por sí solo). UMBRAL_SIM_FEEDBACK
- * usa el mismo piso alto (0.92, más exigente que UMBRAL_SIM_SEMANTICA=0.85)
- * porque acá el fallback es "match exacto de q_normalizada" — la rama
- * semántica solo entra si no hubo exacto, y necesita más certeza para no
- * promover una norma por una query apenas parecida. El factor de boost en sí
- * (techo logarítmico + escala calibrada para poco tráfico) vive en
- * `factorBoost()` (ranking.ts, el hogar de la lógica pura de ranking).
- */
-const UMBRAL_SIM_FEEDBACK = 0.92;
-
-/**
  * Boost (no promoción) para artículos de una norma con alias de fuente_id
  * (los códigos, ver la tabla alias_leyes / migrations.ts) en /api/buscar/articulos.
  * A diferencia de /api/buscar/leyes, acá NO se fuerza el primer puesto: una
@@ -461,50 +277,10 @@ const UMBRAL_SIM_FEEDBACK = 0.92;
  */
 const BOOST_ALIAS_FUENTE = 3;
 
-/**
- * Mapa fuente_id → factor de boost para propuestas de feedback APROBADAS
- * cuya q_normalizada matchea la query actual (exacto primero; si no hay
- * ninguno y hay embeddings operativos, cae a similitud coseno del embedding
- * de la query >= UMBRAL_SIM_FEEDBACK). Reusado por /api/buscar/leyes y
- * /api/buscar/articulos — cada handler decide cómo mapear fuente_id a su
- * propia unidad de resultado (norma completa vs. artículos candidatos).
- * Nunca rompe la búsqueda: cualquier error se atrapa y degrada a "sin boost".
- */
-async function buscarFactoresAprobados(
-  qOriginal: string,
-  usarSemantica: boolean,
-  obtenerVecConsulta: () => Promise<number[]>
-): Promise<Map<string, number>> {
-  const factores = new Map<string, number>();
-  const qNormalizada = normalizarParaFeedback(qOriginal);
-  if (!qNormalizada) return factores;
-  try {
-    const exacto = await pool.query<{ fuente_id: string; votos: number }>(
-      `SELECT fuente_id, votos FROM feedback_relevancia WHERE q_normalizada = $1 AND estado = 'aprobada'`,
-      [qNormalizada]
-    );
-    let filas = exacto.rows;
-    if (filas.length === 0 && usarSemantica) {
-      const vec = await obtenerVecConsulta();
-      const sem = await pool.query<{ fuente_id: string; votos: number }>(
-        `SELECT fuente_id, votos FROM feedback_relevancia
-         WHERE estado = 'aprobada' AND q_embedding IS NOT NULL
-           AND 1 - (q_embedding <=> $1::vector) >= $2
-         ORDER BY q_embedding <=> $1::vector
-         LIMIT 20`,
-        [vectorALiteral(vec), UMBRAL_SIM_FEEDBACK]
-      );
-      filas = sem.rows;
-    }
-    for (const fila of filas) {
-      const factor = factorBoost(fila.votos);
-      factores.set(fila.fuente_id, Math.max(factores.get(fila.fuente_id) ?? 1, factor));
-    }
-  } catch (e) {
-    console.warn(`⚠ Boost de feedback omitido: ${(e as Error).message}`);
-  }
-  return factores;
-}
+// `buscarFactoresAprobados` vive en server-comun.ts (Etapa 2 del refactor,
+// ver PLAN-REFACTOR-BACKEND.md regla 4): la comparten los dos handlers de
+// búsqueda de este archivo (leyes/articulos) Y ya no vive acá sola —
+// importada arriba.
 
 /**
  * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
@@ -1609,132 +1385,6 @@ app.get("/api/buscar/articulos", crearHandlerBuscarArticulos(true));
 // Jurisprudencia (sentencias BJN: SCJ + Tribunales de Apelaciones)
 // ────────────────────────────────────────────────────────────
 
-const limitarSentencia = crearLimitador(MAX_INFLIGHT_LEY);
-
-/** Columnas de listado de sentencias: nunca el texto entero (2k-30k chars). */
-const CAMPOS_SENTENCIA_LISTA = `
-  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
-  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.redactores,
-  s.descriptores, s.resumen, length(s.texto) AS texto_length`;
-
-const IMPORTANCIAS_VALIDAS = ["ALTA", "MEDIA", "BAJA"];
-const TIPOS_SENTENCIA_VALIDOS = ["DEFINITIVA", "INTERLOCUTORIA"];
-
-/**
- * Filtros comunes de sentencias por query param: sede (contiene,
- * case-insensitive — los nombres de sede son largos y nadie los tipea
- * exactos), importancia y tipo (valores cerrados → 400 si no validan).
- * Devuelve null si respondió un 400.
- */
-function filtrosSentencias(
-  req: express.Request,
-  res: express.Response,
-  params: unknown[]
-): string[] | null {
-  const clausulas: string[] = [];
-  if (req.query.sede !== undefined) {
-    params.push(`%${String(req.query.sede).replace(/[%_]/g, "\\$&")}%`);
-    clausulas.push(`s.sede ILIKE $${params.length}`);
-  }
-  if (req.query.importancia !== undefined) {
-    const imp = String(req.query.importancia).toUpperCase();
-    if (!IMPORTANCIAS_VALIDAS.includes(imp)) {
-      res.status(400).json({ error: `Parámetro importancia inválido (usar: ${IMPORTANCIAS_VALIDAS.join("|")})` });
-      return null;
-    }
-    params.push(imp);
-    clausulas.push(`s.importancia = $${params.length}`);
-  }
-  if (req.query.tipo !== undefined) {
-    const tipo = String(req.query.tipo).toUpperCase();
-    if (!TIPOS_SENTENCIA_VALIDOS.includes(tipo)) {
-      res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_SENTENCIA_VALIDOS.join("|")})` });
-      return null;
-    }
-    params.push(tipo);
-    clausulas.push(`s.tipo = $${params.length}`);
-  }
-  return clausulas;
-}
-
-/** Listado paginado de sentencias normalizadas, más reciente primero. */
-app.get("/api/sentencias", async (req, res) => {
-  const { page, pageSize } = parsePaginacion(req.query);
-  try {
-    const params: unknown[] = [];
-    const clausulas = filtrosSentencias(req, res, params);
-    if (clausulas === null) return;
-    if (req.query.anio !== undefined) {
-      const anio = parseInt(String(req.query.anio), 10);
-      if (!Number.isInteger(anio)) {
-        res.status(400).json({ error: "Parámetro anio inválido" });
-        return;
-      }
-      params.push(anio);
-      clausulas.push(`s.anio = $${params.length}`);
-    }
-    const where = clausulas.length > 0 ? `WHERE ${clausulas.join(" AND ")}` : "";
-
-    const total = await pool.query<{ n: string }>(
-      `SELECT count(*) AS n FROM sentencias s ${where}`,
-      params
-    );
-    params.push(pageSize, (page - 1) * pageSize);
-    const filas = await pool.query(
-      `
-      SELECT ${CAMPOS_SENTENCIA_LISTA}
-      FROM sentencias s ${where}
-      ORDER BY s.fecha_sentencia DESC NULLS LAST, s.id DESC
-      LIMIT $${params.length - 1} OFFSET $${params.length}
-      `,
-      params
-    );
-    const n = parseInt(total.rows[0].n, 10);
-    res.json({ data: filas.rows, page, pageSize, total: n, totalPages: Math.ceil(n / pageSize) });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Error consultando sentencias" });
-  }
-});
-
-/** Columnas de detalle de sentencia: excluye `tsv` (redundante) y sobre todo
- * `embedding` (vector(384), ~7-8 KB de floats serializados, invisible para el
- * cliente) — nunca usar `s.*` acá. */
-const CAMPOS_SENTENCIA_DETALLE = `
-  s.id, s.fuente_id, s.numero, s.anio, s.sede, s.tipo, s.importancia,
-  s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.firmantes,
-  s.redactores, s.descriptores, s.descriptores_texto, s.resumen, s.texto,
-  length(s.texto) AS texto_length, s.fecha_normalizacion`;
-
-/** Una sentencia completa (texto incluido) + sus citas normativas. */
-app.get("/api/sentencias/:fuenteId", limitarSentencia, async (req, res) => {
-  try {
-    const r = await pool.query(
-      `SELECT ${CAMPOS_SENTENCIA_DETALLE} FROM sentencias s WHERE s.fuente_id = $1`,
-      [req.params.fuenteId]
-    );
-    if (r.rows.length === 0) {
-      res.status(404).json({ error: "Sentencia no encontrada" });
-      return;
-    }
-    const sentencia = r.rows[0] as Record<string, unknown>;
-    const citas = await pool.query(
-      `
-      SELECT c.tipo_norma, c.numero_norma, c.anio_norma, c.codigo, c.articulo, c.cita_texto
-      FROM sentencias_citas c
-      WHERE c.sentencia_id = $1
-      ORDER BY c.id
-      `,
-      [sentencia.id]
-    );
-    res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
-    res.json({ ...sentencia, citas: citas.rows });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Error consultando la sentencia" });
-  }
-});
-
 /**
  * Búsqueda de jurisprudencia. Determinista, sobre sentencias.tsv
  * (resumen y descriptores curados en peso A, procedimiento B, texto C):
@@ -1919,181 +1569,6 @@ app.get("/api/buscar/sentencias", crearHandlerBuscarSentencias(true));
 routerAdmin.get("/buscar/leyes", limitarBusqueda, crearHandlerBuscarLeyes(false));
 routerAdmin.get("/buscar/articulos", limitarBusqueda, crearHandlerBuscarArticulos(false));
 routerAdmin.get("/buscar/sentencias", limitarBusqueda, crearHandlerBuscarSentencias(false));
-
-/**
- * Jurisprudencia que cita una norma dada (para la ficha de la ley en el
- * frontend): resuelve la norma por fuente_id y junta las citas por
- * (tipo, número[, año]). El orden por importancia curada y fecha se aplica
- * en el SQL, ANTES de recortar a 50 — así una norma muy citada no pierde
- * las sentencias ALTA en favor del orden arbitrario de scraping.
- */
-app.get("/api/leyes/:fuenteId/sentencias", limitarSentencia, async (req, res) => {
-  try {
-    const norma = await pool.query<{ numero_ley: number; tipo_norma: string; anio_norma: number | null }>(
-      `SELECT numero_ley, tipo_norma, anio_norma FROM leyes WHERE fuente_id = $1`,
-      [req.params.fuenteId]
-    );
-    if (norma.rows.length === 0) {
-      res.status(404).json({ error: "Norma no encontrada" });
-      return;
-    }
-    const { numero_ley, tipo_norma, anio_norma } = norma.rows[0];
-
-    let citaWhere: string;
-    const params: unknown[] = [numero_ley];
-    if (tipo_norma === "decreto" && anio_norma !== null) {
-      params.push(anio_norma);
-      citaWhere = `c.tipo_norma = 'decreto' AND c.numero_norma = $1 AND c.anio_norma = $2`;
-    } else {
-      citaWhere = `c.tipo_norma IN ('ley', 'decreto_ley') AND c.numero_norma = $1`;
-    }
-
-    const filas = await pool.query(
-      `
-      SELECT * FROM (
-        SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
-        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
-        WHERE ${citaWhere}
-        ORDER BY s.id DESC, c.articulo NULLS LAST
-      ) t
-      ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
-               t.fecha_sentencia DESC NULLS LAST
-      LIMIT 50
-      `,
-      params
-    );
-    res.json({ fuenteId: req.params.fuenteId, total: filas.rows.length, data: filas.rows });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Error consultando jurisprudencia de la norma" });
-  }
-});
-
-/**
- * Cooldown de voto por IP: como mucho un voto cada VENTANA_FEEDBACK_MS,
- * independientemente de la query o el artículo — evita que un cliente
- * infle feedback_relevancia en ráfaga. Extraído a rate-limit.ts (puro,
- * con reloj inyectable) para poder testearlo en unidad sin timers reales.
- */
-const VENTANA_FEEDBACK_MS = 90_000;
-const limitadorFeedback = crearLimitadorCooldown(VENTANA_FEEDBACK_MS);
-
-/**
- * POST /api/feedback { q, fuenteId, articuloId? }: un lawyer PROPONE que una
- * norma (opcionalmente un artículo puntual, granularidad futura) es la
- * respuesta correcta para esa búsqueda. El voto SOLO crea/engorda una
- * propuesta 'pendiente' en feedback_relevancia — nunca boostea el ranking
- * por sí solo; boostea recién cuando un admin la aprueba desde el panel
- * (/api/admin/feedback/:id/aprobar en admin.ts, ver buscarFactoresAprobados
- * en server.ts). Nunca confía en nada calculado del lado cliente (ni
- * q_normalizada ni un eventual embedding): todo se recalcula server-side.
- */
-app.post("/api/feedback", async (req, res) => {
-  const ipHash = hashIp(ipReal(req));
-
-  const cooldown = limitadorFeedback.intentar(ipHash);
-  if (!cooldown.permitido) {
-    res.set("Retry-After", String(Math.ceil(cooldown.esperaMs / 1000)));
-    res.status(429).json({ error: "Esperá un momento antes de votar de nuevo" });
-    return;
-  }
-
-  const q = typeof req.body?.q === "string" ? req.body.q.trim() : "";
-  const fuenteId = typeof req.body?.fuenteId === "string" ? req.body.fuenteId.trim() : "";
-  const articuloIdRaw = req.body?.articuloId;
-  const tieneArticuloId = articuloIdRaw !== undefined && articuloIdRaw !== null;
-  const articuloId = tieneArticuloId ? Number(articuloIdRaw) : null;
-
-  if (!q || q.length > 500) {
-    res.status(400).json({ error: "q inválido (no vacío, máximo 500 caracteres)" });
-    return;
-  }
-  if (!fuenteId) {
-    res.status(400).json({ error: "fuenteId inválido (no vacío)" });
-    return;
-  }
-  if (tieneArticuloId && (!Number.isInteger(articuloId) || (articuloId as number) <= 0)) {
-    res.status(400).json({ error: "articuloId inválido (entero positivo)" });
-    return;
-  }
-
-  const qNormalizada = normalizarParaFeedback(q);
-  if (!qNormalizada) {
-    res.status(400).json({
-      error: "El feedback no aplica a búsquedas por identificador exacto o sin términos conceptuales",
-    });
-    return;
-  }
-
-  const norma = await pool.query("SELECT 1 FROM leyes WHERE fuente_id = $1", [fuenteId]);
-  if (norma.rows.length === 0) {
-    res.status(404).json({ error: "No existe esa norma" });
-    return;
-  }
-
-  if (tieneArticuloId) {
-    const articulo = await pool.query(
-      "SELECT 1 FROM leyes_articulos WHERE id = $1 AND fuente_id = $2",
-      [articuloId, fuenteId]
-    );
-    if (articulo.rows.length === 0) {
-      res.status(400).json({ error: "articuloId no existe o no pertenece a esa norma" });
-      return;
-    }
-  }
-
-  const votoPrevio = await pool.query(
-    `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id)
-     VALUES ($1, $2, $3)
-     ON CONFLICT DO NOTHING
-     RETURNING 1`,
-    [ipHash, qNormalizada, fuenteId]
-  );
-  if (votoPrevio.rows.length === 0) {
-    // Ya había votado exactamente esto antes: no suma de nuevo.
-    const previo = await pool.query<{ votos: number }>(
-      `SELECT votos FROM feedback_relevancia
-       WHERE q_normalizada = $1 AND fuente_id = $2 AND COALESCE(articulo_id, 0) = COALESCE($3::int, 0)`,
-      [qNormalizada, fuenteId, articuloId]
-    );
-    res.status(200).json({ ok: true, yaVotado: true, votos: previo.rows[0]?.votos ?? 0 });
-    return;
-  }
-
-  // Voto nuevo: embedding server-side (nunca confiar en uno del cliente),
-  // solo si pgvector está operativo (degradación limpia si no).
-  let qEmbedding: number[] | null = null;
-  if (await semanticaDisponible()) {
-    try {
-      qEmbedding = await embeberConsulta(qNormalizada);
-    } catch (e) {
-      console.warn(`⚠ No se pudo embeber la query de feedback: ${(e as Error).message}`);
-    }
-  }
-
-  // q solo se guarda en el INSERT inicial (la query tal cual la escribió el
-  // primer votante, para leerla en el panel) — el DO UPDATE no la toca. El
-  // estado tampoco se toca acá: una propuesta rechazada que recibe más votos
-  // sigue rechazada; una aprobada sigue aprobada y su factor de boost crece.
-  const resultado = await pool.query<{ votos: number }>(
-    qEmbedding
-      ? `INSERT INTO feedback_relevancia (fuente_id, articulo_id, q, q_normalizada, votos, q_embedding)
-         VALUES ($1, $2, $3, $4, 1, $5::vector)
-         ON CONFLICT (q_normalizada, fuente_id, (COALESCE(articulo_id, 0)))
-         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now(), q_embedding = $5::vector
-         RETURNING votos`
-      : `INSERT INTO feedback_relevancia (fuente_id, articulo_id, q, q_normalizada, votos)
-         VALUES ($1, $2, $3, $4, 1)
-         ON CONFLICT (q_normalizada, fuente_id, (COALESCE(articulo_id, 0)))
-         DO UPDATE SET votos = feedback_relevancia.votos + 1, ultima_vez = now()
-         RETURNING votos`,
-    qEmbedding
-      ? [fuenteId, articuloId, q, qNormalizada, vectorALiteral(qEmbedding)]
-      : [fuenteId, articuloId, q, qNormalizada]
-  );
-
-  res.status(201).json({ ok: true, votos: resultado.rows[0].votos });
-});
 
 /**
  * Middleware de error central: cualquier excepción no atrapada en un handler
