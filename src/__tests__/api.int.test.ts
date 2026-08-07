@@ -16,11 +16,11 @@ import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vites
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { crearApp } from "../server";
-import { hashIp } from "../server-comun";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { crearApp } from "../api/server";
+import { hashIp } from "../api/server-comun";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -2483,12 +2483,12 @@ suite("API de integración — CLIENT_SECRET seteada", () => {
     const previo = process.env.CLIENT_SECRET;
     process.env.CLIENT_SECRET = CLIENT_SECRET;
     vi.resetModules();
-    const dbMod = await import("../db.js");
+    const dbMod = await import("../comun/db.js");
     dbFresca = dbMod.pool;
     // La suite de arriba ya corrió migraciones + seed sobre la misma DB
     // (TEST_DATABASE_URL) — alcanza con reimportar server.ts fresco para que
     // arme el middleware con el CLIENT_SECRET ya seteado.
-    const serverMod = await import("../server.js");
+    const serverMod = await import("../api/server.js");
     app = serverMod.crearApp();
     process.env.CLIENT_SECRET = previo; // no filtrar al resto de la suite del archivo
   });

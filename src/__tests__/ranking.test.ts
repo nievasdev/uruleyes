@@ -3,7 +3,7 @@
  * la búsqueda de artículos. Puro: no toca DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { fusionarRRF, totalCoincidencias, factorBoost } from "../ranking";
+import { fusionarRRF, totalCoincidencias, factorBoost } from "../api/buscar/ranking";
 
 const OPTS = { k: 60, pesoSemantica: 0.5 };
 

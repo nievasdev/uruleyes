@@ -6,8 +6,8 @@
  * *-matching.test.ts).
  */
 import { describe, it, expect } from "vitest";
-import { construirFiltrosLeyes } from "../leyes-matching";
-import type { QueryInterpretada } from "../busqueda";
+import { construirFiltrosLeyes } from "../api/buscar/matching-leyes";
+import type { QueryInterpretada } from "../api/buscar/interpretar";
 
 /**
  * QueryInterpretada "vacía": todos los campos en su valor neutro, para que

@@ -11,7 +11,7 @@ import {
   rankearLeyes,
   normalizarQueryParaTitulo,
   type DatosCandidatoLey,
-} from "../buscar-leyes-core";
+} from "../api/buscar/leyes-core";
 
 const OPTS_PENALIZACION = { penalizacionDerogada: 0.5, penalizacionModificatoria: 0.8 };
 

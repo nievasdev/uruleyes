@@ -22,10 +22,10 @@
 import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { DIMS, vectorALiteral } from "../embeddings-core";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { DIMS, vectorALiteral } from "../comun/embeddings/core";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -37,7 +37,7 @@ const suite = HAY_DB ? describe : describe.skip;
 // vector idéntico (distancia coseno 0) siempre entra al pool semántico.
 const VECTOR_FIJO = new Array(DIMS).fill(0).map((_, i) => (i === 0 ? 1 : 0));
 
-vi.mock("../embeddings", () => ({
+vi.mock("../comun/embeddings/pool", () => ({
   semanticaDisponible: vi.fn(async () => true),
   embeberConsulta: vi.fn(async () => VECTOR_FIJO),
   precalentarConsultas: vi.fn(async () => {}),
@@ -110,7 +110,7 @@ suite("API de integración con semántica ACTIVA (/api/buscar/articulos)", () =>
     // todos modos, pero así queda explícito el orden: server.ts importa
     // ../embeddings en su top-level, así que el mock tiene que estar
     // registrado antes de que crearApp() dispare ese import).
-    const { crearApp } = await import("../server.js");
+    const { crearApp } = await import("../api/server.js");
     app = crearApp();
   });
 

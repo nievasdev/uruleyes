@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validarEvento, MAX_DWELL_MS, MAX_POSICION } from "../eventos";
+import { validarEvento, MAX_DWELL_MS, MAX_POSICION } from "../api/eventos";
 
 const clickBase = {
   tipo: "click",

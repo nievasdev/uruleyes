@@ -4,7 +4,7 @@
  * de detalle. Puro: no toca DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { armarPenalizadosArticulos, mapearPromovidosArticulos, sqlDetallesArticulos } from "../buscar-articulos-core";
+import { armarPenalizadosArticulos, mapearPromovidosArticulos, sqlDetallesArticulos } from "../api/buscar/articulos-core";
 
 describe("armarPenalizadosArticulos", () => {
   it("cada id del set entra con el factor de penalización", () => {

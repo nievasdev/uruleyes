@@ -11,7 +11,7 @@ import {
   setSinonimos,
   setAliasLeyes,
   type CorrectorTypos,
-} from "../busqueda";
+} from "../api/buscar/interpretar";
 
 /**
  * Fixture local de alias de leyes para estos tests. El diccionario real vive

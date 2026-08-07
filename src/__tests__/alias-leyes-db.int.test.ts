@@ -18,9 +18,9 @@
  * y usan su propio fixture con setAliasLeyes.
  */
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
-import { pool } from "../db";
-import { ejecutarMigraciones, ALIAS_LEYES } from "../migrations";
-import { recargarAliasLeyes } from "../alias-leyes-db";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones, ALIAS_LEYES } from "../comun/migrations";
+import { recargarAliasLeyes } from "../comun/alias-leyes-db";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -114,7 +114,7 @@ suite("recargarAliasLeyes (alias-leyes-db.ts)", () => {
     // se verifica indirectamente vía interpretarQuery: el tipo de destino
     // determina la rama (numero_ley reescribe a "ley N", fuente_id se saca
     // del texto y queda en fuenteIdPromovido).
-    const { interpretarQuery } = await import("../busqueda.js");
+    const { interpretarQuery } = await import("../api/buscar/interpretar.js");
     const rNumero = await interpretarQuery("memoria numero test");
     expect(rNumero.numeroLey).toBe(20000);
     expect(rNumero.fuenteIdPromovido).toBeNull();

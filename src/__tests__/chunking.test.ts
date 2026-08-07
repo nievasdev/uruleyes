@@ -2,7 +2,7 @@
  * Tests de partirEnChunks (chunking.ts) — función pura, sin DB.
  */
 import { describe, it, expect } from "vitest";
-import { partirEnChunks } from "../chunking";
+import { partirEnChunks } from "../comun/chunking";
 
 describe("partirEnChunks", () => {
   it('"" devuelve []', () => {

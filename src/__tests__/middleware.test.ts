@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import express from "express";
 import request from "supertest";
-import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "../middleware";
+import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "../api/middleware";
 
 /** Promesa con resolver expuesto (para abrir/cerrar handlers a voluntad). */
 function diferida<T = void>() {

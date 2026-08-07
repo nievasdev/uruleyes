@@ -7,9 +7,9 @@ import { describe, it, expect, vi } from "vitest";
 
 // decretos.ts importa el pool de db.ts, que exige DATABASE_URL al cargar el
 // módulo; acá solo se testea lógica pura, sin DB.
-vi.mock("../db", () => ({ pool: {} }));
+vi.mock("../comun/db", () => ({ pool: {} }));
 
-import { debeSaltearAño } from "../decretos";
+import { debeSaltearAño } from "../ingesta/decretos";
 
 const ENERO = 0;
 const JULIO = 6;

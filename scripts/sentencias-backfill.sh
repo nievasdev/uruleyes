@@ -81,7 +81,7 @@ while [ "$tanda_actual" -lt "$MAX_TANDAS" ]; do
   log "  raw_bjn_sentencias antes: $antes"
 
   # (b) Scraping: hasta $TANDA fichas nuevas en esta vuelta.
-  if ! npx tsx src/index.ts --sentencias "--limite=$TANDA"; then
+  if ! npx tsx src/ingesta/index.ts --sentencias "--limite=$TANDA"; then
     # (c) Exit code != 0 = circuit breaker (o algo grave, ver sentencias-bjn.ts
     # debeAbortarPorErrores) — no seguimos normalizando/embediendo sobre un
     # scraping que se cortó mal. Mandamos el reporte igual (el estado
@@ -89,17 +89,17 @@ while [ "$tanda_actual" -lt "$MAX_TANDAS" ]; do
     # marque el servicio como fallado y espere el RestartSec configurado
     # en vez de reintentar en caliente contra lo que sea que se rompió.
     log "  ✗ --sentencias terminó con error (probable circuit breaker). Mando reporte y corto."
-    npx tsx src/index.ts --reporte-sentencias || true
+    npx tsx src/ingesta/index.ts --reporte-sentencias || true
     exit 1
   fi
 
   # (d)(e) Normalizar lo bajado y embeber lo normalizado.
-  npx tsx src/index.ts --normalizar-sentencias
-  npx tsx src/index.ts --embeddings-sentencias
+  npx tsx src/ingesta/index.ts --normalizar-sentencias
+  npx tsx src/ingesta/index.ts --embeddings-sentencias
 
   # (f) Reporte de progreso — el usuario no está mirando esto, el mail es
   # la única ventana que tiene sobre un proceso de días.
-  npx tsx src/index.ts --reporte-sentencias || true
+  npx tsx src/ingesta/index.ts --reporte-sentencias || true
 
   despues="$(contar_raw)"
   log "  raw_bjn_sentencias después: $despues"
@@ -119,7 +119,7 @@ while [ "$tanda_actual" -lt "$MAX_TANDAS" ]; do
   # no queda nada nuevo para bajar.
   if [ "$tandas_vacias" -ge 2 ]; then
     log "✓ Dos tandas consecutivas sin fichas nuevas: backfill terminado."
-    npx tsx src/index.ts --reporte-sentencias || true
+    npx tsx src/ingesta/index.ts --reporte-sentencias || true
     exit 0
   fi
 done

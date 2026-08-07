@@ -22,7 +22,7 @@
  *
  * Excepción legítima: un test puede importar (transitivamente) un módulo que
  * a su vez importa `db.ts`, siempre que el propio test lo mockee con
- * `vi.mock("../db", ...)` (patrón ya usado en `decretos.test.ts`) — vitest
+ * `vi.mock("../comun/db", ...)` (patrón ya usado en `decretos.test.ts`) — vitest
  * hoistea ese mock y reemplaza el módulo real en TODO el árbol de imports de
  * ese archivo de test durante su corrida, así que `db.ts` nunca se carga de
  * verdad. Por eso el chequeo escanea primero los `vi.mock(...)` del archivo
@@ -34,7 +34,7 @@ import { join, dirname, resolve } from "node:path";
 
 const DIR_TESTS = __dirname;
 const DIR_SRC = resolve(DIR_TESTS, "..");
-const DB_TS = resolve(DIR_SRC, "db.ts");
+const DB_TS = resolve(DIR_SRC, "comun/db.ts");
 
 // Regex sobre el código fuente para extraer imports relativos, en vez de un
 // parser real (AST). Limitación consciente: no entiende `require()` dinámico,
@@ -44,7 +44,7 @@ const DB_TS = resolve(DIR_SRC, "db.ts");
 // (incluidos los `import type ... from "..."`).
 const REGEX_IMPORT = /import\s+(?:type\s+)?(?:[\s\S]*?\bfrom\s+)?["']([^"']+)["']/g;
 
-// Regex para detectar `vi.mock("./db", ...)` / `vi.mock("../db", ...)` en el
+// Regex para detectar `vi.mock("../comun/db", ...)` en el
 // archivo raíz del test — ver nota de "excepción legítima" arriba.
 const REGEX_VI_MOCK = /vi\.mock\(\s*["']([^"']+)["']/g;
 

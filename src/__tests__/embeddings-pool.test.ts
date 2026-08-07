@@ -32,9 +32,9 @@ import { describe, it, expect, afterAll, vi } from "vitest";
 // generarEmbeddings*; nada de lo que este test ejercita lo necesita. Se
 // mockea para poder vivir en el suite unitario (sin Postgres, sin
 // DATABASE_URL) — ver la regla de pureza en pureza-unit.test.ts.
-vi.mock("../db", () => ({ pool: {} }));
+vi.mock("../comun/db", () => ({ pool: {} }));
 
-import { esperarPoolListo, estadoPool, cerrarPool } from "../embeddings";
+import { esperarPoolListo, estadoPool, cerrarPool } from "../comun/embeddings/pool";
 
 describe("pool de worker_threads de embeddings", () => {
   it(

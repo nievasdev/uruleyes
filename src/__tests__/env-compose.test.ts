@@ -14,7 +14,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
 
-const SERVER_TS = join(__dirname, "../server.ts");
+const SERVER_TS = join(__dirname, "../api/server.ts");
 const DOCKER_COMPOSE = join(__dirname, "../../docker-compose.yml");
 
 /**

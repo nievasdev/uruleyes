@@ -18,10 +18,10 @@
 import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { DIMS, vectorALiteral } from "../embeddings-core";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { DIMS, vectorALiteral } from "../comun/embeddings/core";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -31,7 +31,7 @@ const suite = HAY_DB ? describe : describe.skip;
 // demás archivos *.int.test.ts de semántica).
 const VECTOR_FIJO = new Array(DIMS).fill(0).map((_, i) => (i === 0 ? 1 : 0));
 
-vi.mock("../embeddings", () => ({
+vi.mock("../comun/embeddings/pool", () => ({
   semanticaDisponible: vi.fn(async () => true),
   embeberConsulta: vi.fn(async () => VECTOR_FIJO),
   precalentarConsultas: vi.fn(async () => {}),
@@ -84,7 +84,7 @@ suite("API de integración — perilla BUSCAR_PESO_RAMA_SEMANTICA_LEYES", () => 
   async function crearAppConPeso(peso: string): Promise<Express> {
     vi.resetModules();
     process.env.BUSCAR_PESO_RAMA_SEMANTICA_LEYES = peso;
-    const { crearApp } = await import("../server.js");
+    const { crearApp } = await import("../api/server.js");
     return crearApp();
   }
 

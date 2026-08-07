@@ -12,13 +12,13 @@ import {
   normalizarNumero,
   fechaAIso,
   construirFuenteId,
-} from "../bjn-parser";
+} from "../ingesta/sentencias/bjn-parser";
 import {
   periodoDe,
   ultimoDiaDelMes,
   debeSaltearPeriodo,
   debeAbortarPorErrores,
-} from "../sentencias-bjn-core";
+} from "../ingesta/sentencias/bjn-core";
 
 const FIXTURES = join(__dirname, "fixtures/bjn");
 const leerFixture = (nombre: string) => readFileSync(join(FIXTURES, nombre), "utf-8");

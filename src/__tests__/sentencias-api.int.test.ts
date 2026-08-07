@@ -13,10 +13,10 @@ import { describe, it, beforeAll, afterAll, beforeEach, expect } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { crearApp } from "../server";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { crearApp } from "../api/server";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;

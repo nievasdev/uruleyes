@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { extraerFuenteId } from "../utils";
-import { vectorALiteral } from "../embeddings-core";
+import { extraerFuenteId } from "../comun/utils";
+import { vectorALiteral } from "../comun/embeddings/core";
 
 describe("extraerFuenteId", () => {
   it("construye el id canónico desde Numero_de_Ley string", () => {

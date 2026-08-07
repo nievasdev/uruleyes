@@ -3,7 +3,7 @@
  * (sentencias-core.ts). Sin IO, sin red, sin DB.
  */
 import { describe, it, expect } from "vitest";
-import { extraerCitas, expandirAnioCorto } from "../sentencias-core";
+import { extraerCitas, expandirAnioCorto } from "../ingesta/sentencias/core";
 
 describe("extraerCitas", () => {
   it("extrae artículo + ley: 'artículo 64 de la ley 19.315'", () => {

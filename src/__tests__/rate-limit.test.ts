@@ -3,7 +3,7 @@
  * /api/feedback. Puro: reloj inyectado, sin timers reales.
  */
 import { describe, it, expect } from "vitest";
-import { crearLimitadorCooldown, type Reloj } from "../rate-limit";
+import { crearLimitadorCooldown, type Reloj } from "../comun/rate-limit";
 
 /** Reloj controlable a mano para tests deterministas. */
 function relojFalso(inicial = 0): Reloj & { avanzar(ms: number): void } {

@@ -4,7 +4,7 @@
  * nivel de módulo, no reevaluadas por request). Por eso viven en un archivo
  * aparte de api.int.test.ts / api.semantica.int.test.ts: necesitan setear
  * `process.env.*` ANTES de que nada importe `../server`, así que el import
- * de `crearApp` se hace dinámico (`await import("../server")`) dentro de
+ * de `crearApp` se hace dinámico (`await import("../api/server")`) dentro de
  * `beforeAll`, después de fijar el entorno acá arriba.
  *
  * Perillas bajo test (ver server.ts):
@@ -27,10 +27,10 @@ process.env.BUSCAR_CANDIDATOS_FTS = "2";
 import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { DIMS, vectorALiteral } from "../embeddings-core";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { DIMS, vectorALiteral } from "../comun/embeddings/core";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -52,7 +52,7 @@ const VECTOR_SIM_088 = new Array(DIMS).fill(0).map((_, i) => {
   return 0;
 });
 
-vi.mock("../embeddings", () => ({
+vi.mock("../comun/embeddings/pool", () => ({
   semanticaDisponible: vi.fn(async () => true),
   embeberConsulta: vi.fn(async () => VECTOR_FIJO),
   precalentarConsultas: vi.fn(async () => {}),
@@ -112,7 +112,7 @@ suite("API de integración — perillas de similitud semántica y ventana FTS", 
     );
     await sembrarVentanaFts();
     await sembrarIndependenciaPerillas();
-    const { crearApp } = await import("../server.js");
+    const { crearApp } = await import("../api/server.js");
     app = crearApp();
   });
 

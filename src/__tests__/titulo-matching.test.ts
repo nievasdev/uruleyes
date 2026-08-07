@@ -3,7 +3,7 @@
  * /api/buscar/leyes. Puro: sin DB ni HTTP.
  */
 import { describe, it, expect } from "vitest";
-import { esModificatoria, tituloPromovible } from "../titulo-matching";
+import { esModificatoria, tituloPromovible } from "../api/buscar/titulo-matching";
 
 describe("esModificatoria", () => {
   it("un título que arranca con 'modificaciones' es modificatoria", () => {

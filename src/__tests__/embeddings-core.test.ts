@@ -43,7 +43,7 @@ describe("embeber", () => {
       env: {},
     }));
 
-    const { embeber } = await import("../embeddings-core.js");
+    const { embeber } = await import("../comun/embeddings/core.js");
     const resultado = await embeber([], "passage");
 
     expect(resultado).toEqual([]);
@@ -57,7 +57,7 @@ describe("embeber", () => {
       env: {},
     }));
 
-    const { embeber, MAX_BATCH } = await import("../embeddings-core.js");
+    const { embeber, MAX_BATCH } = await import("../comun/embeddings/core.js");
     const textos = Array.from({ length: MAX_BATCH }, (_, i) => `texto ${i}`);
     await embeber(textos, "passage");
 
@@ -72,7 +72,7 @@ describe("embeber", () => {
       env: {},
     }));
 
-    const { embeber, MAX_BATCH } = await import("../embeddings-core.js");
+    const { embeber, MAX_BATCH } = await import("../comun/embeddings/core.js");
     const total = MAX_BATCH * 3 + 5; // no múltiplo exacto, cubre el resto
     const textos = Array.from({ length: total }, (_, i) => `texto ${i}`);
     await embeber(textos, "passage");
@@ -91,7 +91,7 @@ describe("embeber", () => {
       env: {},
     }));
 
-    const { embeber, MAX_BATCH, MAX_CHARS } = await import("../embeddings-core.js");
+    const { embeber, MAX_BATCH, MAX_CHARS } = await import("../comun/embeddings/core.js");
     const total = MAX_BATCH * 2 + 3;
     // Textos de longitud distinta y creciente: el largo esperado de cada
     // uno (tras prefijo + recorte) queda codificado en vectores[i][0].
@@ -113,7 +113,7 @@ describe("embeber", () => {
       env: {},
     }));
 
-    const { embeber, MAX_CHARS } = await import("../embeddings-core.js");
+    const { embeber, MAX_CHARS } = await import("../comun/embeddings/core.js");
     const textoLargo = "a".repeat(MAX_CHARS + 500);
     await embeber([textoLargo], "query");
 
@@ -143,37 +143,37 @@ describe("MAX_BATCH / EMBED_BATCH", () => {
     // que un delete directo mutaría el env real del proceso si alguien
     // corre los tests con EMBED_BATCH seteada en su shell.
     vi.stubEnv("EMBED_BATCH", undefined);
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(16);
   });
 
   it('EMBED_BATCH="32" → 32', async () => {
     vi.stubEnv("EMBED_BATCH", "32");
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(32);
   });
 
   it('EMBED_BATCH="0" → 16 (alguien podría pensar "sin límite")', async () => {
     vi.stubEnv("EMBED_BATCH", "0");
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(16);
   });
 
   it('EMBED_BATCH="-5" → 16', async () => {
     vi.stubEnv("EMBED_BATCH", "-5");
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(16);
   });
 
   it('EMBED_BATCH="banana" → 16', async () => {
     vi.stubEnv("EMBED_BATCH", "banana");
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(16);
   });
 
   it('EMBED_BATCH="" → 16', async () => {
     vi.stubEnv("EMBED_BATCH", "");
-    const { MAX_BATCH } = await import("../embeddings-core.js");
+    const { MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(16);
   });
 
@@ -185,7 +185,7 @@ describe("MAX_BATCH / EMBED_BATCH", () => {
       env: {},
     }));
 
-    const { embeber, MAX_BATCH } = await import("../embeddings-core.js");
+    const { embeber, MAX_BATCH } = await import("../comun/embeddings/core.js");
     expect(MAX_BATCH).toBe(4);
 
     const textos = Array.from({ length: 10 }, (_, i) => `texto ${i}`);

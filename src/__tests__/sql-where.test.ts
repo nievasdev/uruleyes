@@ -3,7 +3,7 @@
  * DB ni Express, solo la numeración de placeholders y el orden de params.
  */
 import { describe, it, expect } from "vitest";
-import { crearAcumuladorWhere } from "../sql-where";
+import { crearAcumuladorWhere } from "../comun/sql-where";
 
 describe("crearAcumuladorWhere", () => {
   it("sin condiciones: where y params vacíos", () => {

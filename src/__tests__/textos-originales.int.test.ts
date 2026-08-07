@@ -10,10 +10,10 @@
  */
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import type { Pool } from "pg";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { buscarPendientes } from "../textos-originales";
-import { extraerDerogacion } from "../normalizar-core";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { buscarPendientes } from "../ingesta/textos-originales";
+import { extraerDerogacion } from "../ingesta/normalizar-core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;

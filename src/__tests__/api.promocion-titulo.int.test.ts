@@ -32,15 +32,15 @@
 import { describe, it, beforeAll, afterAll, beforeEach, expect, vi } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { vectorALiteral } from "../embeddings-core";
-import { limpiarCacheBusqueda } from "../middleware";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { vectorALiteral } from "../comun/embeddings/core";
+import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
 
-vi.mock("../embeddings", () => ({
+vi.mock("../comun/embeddings/pool", () => ({
   semanticaDisponible: vi.fn(async () => false),
   embeberConsulta: vi.fn(async () => []),
   precalentarConsultas: vi.fn(async () => {}),
@@ -131,7 +131,7 @@ suite("API de integración — perilla BUSCAR_PROMOVER_TITULO_EXACTO", () => {
   async function crearAppConPerilla(valor: string): Promise<Express> {
     vi.resetModules();
     process.env.BUSCAR_PROMOVER_TITULO_EXACTO = valor;
-    const { crearApp } = await import("../server.js");
+    const { crearApp } = await import("../api/server.js");
     return crearApp();
   }
 

@@ -14,10 +14,10 @@
  * ──────────────────────────────────────────────────────────
  */
 import { describe, it, beforeAll, beforeEach, afterAll, expect, vi } from "vitest";
-import { pool } from "../db";
-import { ejecutarMigraciones } from "../migrations";
-import { partirEnChunks } from "../chunking";
-import { MAX_BATCH } from "../embeddings-core";
+import { pool } from "../comun/db";
+import { ejecutarMigraciones } from "../comun/migrations";
+import { partirEnChunks } from "../comun/chunking";
+import { MAX_BATCH } from "../comun/embeddings/core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -97,8 +97,8 @@ const embeberMock = vi.fn(async (textos: string[]) => {
   return textos.map(vectorFake);
 });
 
-vi.mock("../embeddings-core", async () => {
-  const actual = await vi.importActual<typeof import("../embeddings-core")>("../embeddings-core");
+vi.mock("../comun/embeddings/core", async () => {
+  const actual = await vi.importActual<typeof import("../comun/embeddings/core")>("../comun/embeddings/core");
   return {
     ...actual,
     embeber: (textos: string[], _prefijo: "query" | "passage") => embeberMock(textos),
@@ -106,7 +106,7 @@ vi.mock("../embeddings-core", async () => {
 });
 
 // Import dinámico tras el mock (mismo módulo en todos los tests del archivo).
-let generarEmbeddingsSentencias: typeof import("../embeddings-sentencias.js").generarEmbeddingsSentencias;
+let generarEmbeddingsSentencias: typeof import("../comun/embeddings/sentencias.js").generarEmbeddingsSentencias;
 
 interface FilaChunk {
   ordinal: number;
@@ -162,7 +162,7 @@ suite("generarEmbeddingsSentencias (chunking + embeddings)", () => {
   beforeAll(async () => {
     await ejecutarMigraciones();
     await verificarSinAjenasPendientes();
-    ({ generarEmbeddingsSentencias } = await import("../embeddings-sentencias.js"));
+    ({ generarEmbeddingsSentencias } = await import("../comun/embeddings/sentencias.js"));
   });
 
   beforeEach(async () => {
