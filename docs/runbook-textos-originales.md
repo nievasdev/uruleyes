@@ -81,7 +81,7 @@ WHERE fuente_id IN (
 );
 ```
 
-El cron nocturno (`--resumenes`, ver `Scrapper/CLAUDE.md` sección 11) recoge
+El cron nocturno (`--resumenes`, ver `CLAUDE.md` sección 11) recoge
 automáticamente las normas con `resumen IS NULL`, así que no hace falta ningún paso
 manual más allá de este UPDATE.
 

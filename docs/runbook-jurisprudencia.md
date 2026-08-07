@@ -2,7 +2,7 @@
 
 Procedimiento para correr en producción el backfill de ~100k sentencias desde la Base de
 Jurisprudencia Nacional Pública (`--sentencias` + `--normalizar-sentencias` +
-`--embeddings-sentencias`, ver `Scrapper/CLAUDE.md` sección 9b2/9b3). Dura ~2.5-4 días
+`--embeddings-sentencias`, ver `CLAUDE.md` sección 9b2/9b3). Dura ~2.5-4 días
 corriendo sin supervisión — este documento describe los pasos, **no los ejecuta**;
 correlos manualmente en el host, verificando cada etapa.
 
