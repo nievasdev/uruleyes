@@ -14,7 +14,7 @@
  * ──────────────────────────────────────────────────────────
  */
 import { pool } from "./db";
-import { setAliasLeyes } from "./busqueda";
+import { setAliasLeyes } from "../api/buscar/interpretar";
 
 /** Lee la tabla completa y la vuelca en memoria (numero_ley o fuente_id según cuál esté seteado). */
 export async function recargarAliasLeyes(): Promise<void> {

@@ -27,9 +27,9 @@
  * ──────────────────────────────────────────────────────────
  */
 
-import { pool } from "./db";
-import { embeber, vectorALiteral } from "./embeddings-core";
-import { partirEnChunks } from "./chunking";
+import { pool } from "../db";
+import { embeber, vectorALiteral } from "./core";
+import { partirEnChunks } from "../chunking";
 
 const LOTE = 20;
 /** Si no hay resumen curado, se embebe el arranque del texto (chars). */

@@ -14,7 +14,7 @@
  * ──────────────────────────────────────────────────────────
  */
 import { pool } from "./db";
-import { SINONIMOS, setSinonimos } from "./busqueda";
+import { SINONIMOS, setSinonimos } from "../api/buscar/interpretar";
 
 /** Siembra la tabla desde el mapa hardcodeado si está vacía, y carga todo a memoria. */
 export async function recargarSinonimos(): Promise<void> {

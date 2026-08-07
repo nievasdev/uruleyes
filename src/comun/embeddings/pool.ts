@@ -19,8 +19,8 @@
 
 import { Worker } from "node:worker_threads";
 import * as path from "node:path";
-import { pool } from "./db";
-import { MODELO, DIMS, MAX_CHARS, embeber, vectorALiteral } from "./embeddings-core";
+import { pool } from "../db";
+import { MODELO, DIMS, MAX_CHARS, embeber, vectorALiteral } from "./core";
 
 // Re-export del núcleo para no romper a los importadores de "./embeddings".
 export { MODELO, DIMS, embeber, vectorALiteral };
@@ -58,7 +58,7 @@ function initPool(): WorkerHandle[] | null {
   if (poolRoto) return null;
   if (workers) return workers;
   try {
-    const archivo = path.join(__dirname, "embeddings-worker.ts");
+    const archivo = path.join(__dirname, "worker.ts");
     workers = Array.from({ length: Math.max(1, EMBED_WORKERS) }, () => {
       // El worker es un .ts, y package.json declara "type": "commonjs". En Node 22
       // (la imagen de prod Y el CI) el hook ESM (--import tsx) no alcanza para cargar

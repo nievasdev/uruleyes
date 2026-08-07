@@ -9,7 +9,7 @@
  */
 
 import { parentPort } from "node:worker_threads";
-import { embeber } from "./embeddings-core";
+import { embeber } from "./core";
 
 interface Pedido {
   id: number;
