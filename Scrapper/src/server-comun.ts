@@ -15,9 +15,9 @@
 import express from "express";
 import * as crypto from "node:crypto";
 import { pool } from "./db";
-import { normalizarParaFeedback, type TipoNorma } from "./busqueda";
+import { normalizarParaFeedback, type TipoNorma, type QueryInterpretada, type CorrectorTypos } from "./busqueda";
 import type { EventoValidado } from "./eventos";
-import { vectorALiteral } from "./embeddings";
+import { vectorALiteral, semanticaDisponible } from "./embeddings";
 import { factorBoost } from "./ranking";
 import { crearLimitador } from "./middleware";
 
@@ -27,6 +27,12 @@ const DEFAULT_PAGE_SIZE = 20;
 /** parseInt de una variable de entorno con guardia de NaN (cae al default). */
 export function intEnv(nombre: string, def: number): number {
   const v = parseInt(process.env[nombre] ?? "", 10);
+  return Number.isFinite(v) ? v : def;
+}
+
+/** Igual que intEnv pero para perillas fraccionarias (umbrales, pesos). */
+export function floatEnv(nombre: string, def: number): number {
+  const v = parseFloat(process.env[nombre] ?? "");
   return Number.isFinite(v) ? v : def;
 }
 
@@ -313,4 +319,216 @@ export function filtrosSentencias(
     clausulas.push(`s.tipo = $${params.length}`);
   }
   return clausulas;
+}
+
+/**
+ * Perillas y helpers de búsqueda compartidos por crearHandlerBuscarLeyes
+ * (buscar-leyes.ts, Etapa 3 del refactor) y crearHandlerBuscarArticulos
+ * (todavía en server.ts, Etapa 4 pendiente): MUDANZA pura desde server.ts,
+ * sin cambios de comportamiento — incluye la caché de `haySemantica`, que
+ * tiene que seguir siendo la MISMA instancia para los dos endpoints (antes
+ * de la mudanza ya la compartían al vivir en el mismo archivo).
+ */
+
+/**
+ * Tamaño de la ventana de ranking FTS: cuántos artículos (top por ts_rank)
+ * entran al pool que luego se fusiona y se PAGINA. Es el tope real de
+ * resultados navegables de la rama FTS — la espina dorsal del buscador.
+ * Subirlo permite paginar más profundo a costa de un ORDER BY más grande.
+ * Configurable por env (BUSCAR_CANDIDATOS_FTS).
+ */
+export const CANDIDATOS_FTS = intEnv("BUSCAR_CANDIDATOS_FTS", 200);
+/**
+ * Candidatos de la rama semántica: es un COMPLEMENTO de los resultados de
+ * arriba (no la espina dorsal), y traer muchos de HNSW es caro y de baja
+ * calidad bajo el umbral de similitud, así que se mantiene acotado.
+ */
+export const CANDIDATOS_SEMANTICA = intEnv("BUSCAR_CANDIDATOS_SEMANTICA", 50);
+/** Constante k de Reciprocal Rank Fusion (valor estándar). */
+export const RRF_K = intEnv("BUSCAR_RRF_K", 60);
+/**
+ * Piso de similitud coseno para que un artículo entre al pool semántico.
+ * Ojo: e5-small comprime las similitudes (~0.85-0.88 para casi todo lo
+ * laboral, relevante o no), así que esto solo descarta candidatos
+ * realmente lejanos — no separa fino. La separación fina la hace
+ * PESO_RAMA_SEMANTICA.
+ */
+export const UMBRAL_SIM_SEMANTICA = floatEnv("BUSCAR_UMBRAL_SIM_SEMANTICA", 0.85);
+/**
+ * Factor que multiplica el score de una norma derogada en las búsquedas
+ * CONCEPTUALES (leyes y artículos): las hunde por debajo de las vigentes
+ * comparables sin excluirlas ni mandarlas ciegamente al fondo — una
+ * derogada muy relevante sigue apareciendo (el chip "Derogada" de la UI
+ * avisa). No aplica al modo 'filtros' (búsqueda por número o solo fechas):
+ * quien pide una norma concreta la quiere aunque esté derogada.
+ */
+// Misma magnitud usada como PENALIZACION_DEROGADO_VENTANA en
+// articulos-matching.ts (no se comparte la constante para evitar un ciclo
+// de import entre ese módulo y este) — si esta cambia, actualizar también ahí.
+export const PENALIZACION_DEROGADA = 0.5;
+
+/** Umbral de similitud trigram para aceptar una corrección de typo. */
+const UMBRAL_SIMILITUD = 0.3;
+
+/**
+ * Corrector de typos con pg_trgm: para cada token que NO existe en
+ * busqueda_vocabulario (palabras reales del corpus, sin tildes),
+ * busca la palabra más parecida por trigramas. Los que sí existen
+ * no se tocan (cascada: exacto gana siempre).
+ */
+export const corregirTypos: CorrectorTypos = async tokens => {
+  const res = await pool.query<{ tok: string; sugerencia: string | null }>(
+    `
+    SELECT t.tok,
+           (SELECT v.palabra
+            FROM busqueda_vocabulario v
+            WHERE v.palabra % t.tok
+              AND similarity(v.palabra, t.tok) >= $2
+            ORDER BY (dmetaphone(v.palabra) = dmetaphone(t.tok)) DESC,
+                     levenshtein(v.palabra, t.tok),
+                     similarity(v.palabra, t.tok) DESC,
+                     abs(length(v.palabra) - length(t.tok)),
+                     v.palabra
+            LIMIT 1) AS sugerencia
+    FROM unnest($1::text[]) AS t(tok)
+    WHERE NOT EXISTS (SELECT 1 FROM busqueda_vocabulario v2 WHERE v2.palabra = t.tok)
+    `,
+    [tokens, UMBRAL_SIMILITUD]
+  );
+
+  const sugerencias: Record<string, string> = {};
+  for (const fila of res.rows) {
+    if (fila.sugerencia) sugerencias[fila.tok] = fila.sugerencia;
+  }
+  return sugerencias;
+};
+
+/**
+ * ¿Hay búsqueda semántica operativa? (pgvector instalado + al menos
+ * un embedding calculado). Cacheado 60s para no consultar por request.
+ */
+let semanticaCache: { valor: boolean; hasta: number } = { valor: false, hasta: 0 };
+export async function haySemantica(): Promise<boolean> {
+  if (Date.now() < semanticaCache.hasta) return semanticaCache.valor;
+  let valor = false;
+  try {
+    valor =
+      (await semanticaDisponible()) &&
+      (await pool.query("SELECT 1 FROM leyes_articulos WHERE embedding IS NOT NULL LIMIT 1")).rows.length > 0;
+  } catch {
+    valor = false;
+  }
+  semanticaCache = { valor, hasta: Date.now() + 60_000 };
+  return valor;
+}
+
+/**
+ * Reescribe q uniendo sus términos con OR, para el fallback cuando
+ * la búsqueda AND (websearch_to_tsquery exige todos los términos)
+ * devuelve 0 resultados. Las frases entre comillas se preservan.
+ * Ej: 'plazo para reclamar despido' -> 'plazo or reclamar or despido'
+ */
+function reescribirComoOr(q: string): string | null {
+  const terminos = (q.match(/"[^"]+"|\S+/g) ?? [])
+    .filter(t => !/^(or|-)/i.test(t));
+  if (terminos.length < 2) return null;
+  return terminos.join(" or ");
+}
+
+/**
+ * Plan de tsquery para una query interpretada: qué función de
+ * Postgres usar y con qué texto (y la variante OR del fallback).
+ * fn null = la query quedó sin texto conceptual (solo filtros).
+ */
+export function planificarTsquery(interp: QueryInterpretada): {
+  fn: "to_tsquery" | "websearch_to_tsquery" | null;
+  texto: string | null;
+  textoOr: string | null;
+} {
+  if (interp.usarWebsearch) {
+    return {
+      fn: "websearch_to_tsquery",
+      texto: interp.textoConceptual,
+      textoOr: reescribirComoOr(interp.textoConceptual),
+    };
+  }
+  if (interp.tsquery) {
+    return { fn: "to_tsquery", texto: interp.tsquery, textoOr: interp.tsqueryOr };
+  }
+  return { fn: null, texto: null, textoOr: null };
+}
+
+/**
+ * Título de la norma a la que un apodo de código acotó la búsqueda (ver
+ * `acotoBusqueda` en metaBusqueda), para que el frontend arme el cartel
+ * "estás buscando dentro del Código X". Consulta extra, nunca debe romper
+ * la búsqueda: si falla o no encuentra nada, se degrada a null con un
+ * warning — mismo criterio defensivo que el resto del archivo para datos
+ * "extra" (ver buscarFactoresAprobados, contarPorTipo, etc.).
+ */
+async function tituloDeNorma(fuenteId: string): Promise<string | null> {
+  try {
+    const res = await pool.query<{ titulo: string | null }>(`SELECT titulo FROM leyes WHERE fuente_id = $1`, [
+      fuenteId,
+    ]);
+    return res.rows[0]?.titulo ?? null;
+  } catch (e) {
+    console.warn(`⚠ No se pudo resolver el título de ${fuenteId} para filtros.titulo_norma: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * Campos de transparencia que acompañan toda respuesta de búsqueda.
+ *
+ * `acotoBusqueda`: true SOLO cuando la búsqueda quedó REALMENTE acotada
+ * (filtrada) a una norma por un apodo de código pelado — hoy eso pasa
+ * únicamente en /api/buscar/articulos con interp.soloAlias (ver el
+ * comentario largo de soloAlias en busqueda.ts: ahí construirFiltrosArticulos
+ * filtra por fuente_id). En /api/buscar/leyes el mismo alias PROMUEVE la
+ * norma al primer puesto del ORDER BY en vez de acotar — no es lo mismo, así
+ * que ese endpoint (y /api/buscar/sentencias, que ni siquiera tiene el
+ * concepto) siempre llaman con acotoBusqueda=false y filtros.fuente_id/
+ * titulo_norma viajan null. Aditivo a propósito (fuente_id/titulo_norma/
+ * texto_conceptual son campos nuevos): el backend se despliega antes que el
+ * frontend, y un frontend viejo que no los conoce tiene que seguir andando
+ * igual con el resto del envelope intacto.
+ */
+export async function metaBusqueda(
+  q: string,
+  interp: QueryInterpretada,
+  modo: "and" | "or" | "filtros" | "sin_comillas" | "citas",
+  fraseExacta: boolean,
+  tipo?: TipoNorma,
+  acotoBusqueda = false
+) {
+  const fuenteId = acotoBusqueda ? interp.fuenteIdPromovido : null;
+  return {
+    q,
+    modo,
+    frase_exacta: fraseExacta,
+    filtros: {
+      numero_ley: interp.numeroLey,
+      numero_articulo: interp.numeroArticulo,
+      numero_decreto: interp.numeroDecreto,
+      anio_decreto: interp.anioDecreto,
+      solo_constitucion: interp.soloConstitucion,
+      fecha_desde: interp.fechaDesde,
+      fecha_hasta: interp.fechaHasta,
+      tipo: tipo ?? null,
+      fuente_id: fuenteId,
+      titulo_norma: fuenteId ? await tituloDeNorma(fuenteId) : null,
+      // Cuando la query ERA solo el apodo, no hay texto residual: se informa
+      // vacío aunque `interp.textoConceptual` lo conserve. El texto se
+      // conserva a propósito (lo necesita la promoción de /buscar/leyes,
+      // que si no se quedaría sin FTS), pero como residuo es engañoso —
+      // el frontend ofrecería «Buscar "codigo civil" en todas las normas»,
+      // y esa búsqueda vuelve a disparar el mismo alias: un callejón sin
+      // salida. Sin residuo, el frontend no ofrece la salida y hace bien:
+      // no hay nada más que buscar.
+      texto_conceptual: interp.soloAlias ? "" : interp.textoConceptual,
+    },
+    sinonimos: interp.sinonimosAplicados,
+    correcciones: interp.correcciones,
+  };
 }
