@@ -14,7 +14,7 @@ import express from "express";
 import { pool } from "../../comun/db";
 import { interpretarQuery, type TipoNorma, type FnTsquery } from "./interpretar";
 import { embeberConsulta } from "../../comun/embeddings/pool";
-import { fusionarRRF } from "./ranking";
+import { fusionarRRF, PENALIZACION_DEROGADA } from "./ranking";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./matching-articulos";
 import {
   floatEnv,
@@ -27,7 +27,6 @@ import {
   CANDIDATOS_SEMANTICA,
   RRF_K,
   UMBRAL_SIM_SEMANTICA,
-  PENALIZACION_DEROGADA,
   corregirTypos,
   haySemantica,
   planificarTsquery,

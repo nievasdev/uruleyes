@@ -13,6 +13,7 @@ import express from "express";
 import { pool } from "../../comun/db";
 import { interpretarQuery, QueryInterpretada, type TipoNorma, type FnTsquery } from "./interpretar";
 import { embeberConsulta } from "../../comun/embeddings/pool";
+import { PENALIZACION_DEROGADA } from "./ranking";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./matching-articulos";
 import {
   cascadaLeyes,
@@ -32,7 +33,6 @@ import {
   CANDIDATOS_SEMANTICA,
   RRF_K,
   UMBRAL_SIM_SEMANTICA,
-  PENALIZACION_DEROGADA,
   corregirTypos,
   haySemantica,
   planificarTsquery,

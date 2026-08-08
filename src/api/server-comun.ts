@@ -354,18 +354,6 @@ export const RRF_K = intEnv("BUSCAR_RRF_K", 60);
  * PESO_RAMA_SEMANTICA.
  */
 export const UMBRAL_SIM_SEMANTICA = floatEnv("BUSCAR_UMBRAL_SIM_SEMANTICA", 0.85);
-/**
- * Factor que multiplica el score de una norma derogada en las búsquedas
- * CONCEPTUALES (leyes y artículos): las hunde por debajo de las vigentes
- * comparables sin excluirlas ni mandarlas ciegamente al fondo — una
- * derogada muy relevante sigue apareciendo (el chip "Derogada" de la UI
- * avisa). No aplica al modo 'filtros' (búsqueda por número o solo fechas):
- * quien pide una norma concreta la quiere aunque esté derogada.
- */
-// Misma magnitud usada como PENALIZACION_DEROGADO_VENTANA en
-// articulos-matching.ts (no se comparte la constante para evitar un ciclo
-// de import entre ese módulo y este) — si esta cambia, actualizar también ahí.
-export const PENALIZACION_DEROGADA = 0.5;
 
 /** Umbral de similitud trigram para aceptar una corrección de typo. */
 const UMBRAL_SIMILITUD = 0.3;

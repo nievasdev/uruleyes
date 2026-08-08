@@ -8,6 +8,16 @@
  * ──────────────────────────────────────────────────────────
  */
 
+/**
+ * Factor que multiplica el score de una norma derogada en las búsquedas
+ * CONCEPTUALES (leyes y artículos): las hunde por debajo de las vigentes
+ * comparables sin excluirlas ni mandarlas ciegamente al fondo — una
+ * derogada muy relevante sigue apareciendo (el chip "Derogada" de la UI
+ * avisa). No aplica al modo 'filtros' (búsqueda por número o solo fechas):
+ * quien pide una norma concreta la quiere aunque esté derogada.
+ */
+export const PENALIZACION_DEROGADA = 0.5;
+
 export type Origen = "fts" | "semantica" | "ambos";
 
 export interface ResultadoFusion {

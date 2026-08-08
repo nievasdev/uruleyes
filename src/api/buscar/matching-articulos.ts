@@ -36,7 +36,7 @@
 import type { Pool } from "pg";
 import { QueryInterpretada, type TipoNorma, type FnTsquery } from "./interpretar";
 import { vectorALiteral } from "../../comun/embeddings/core";
-import { totalCoincidencias } from "./ranking";
+import { totalCoincidencias, PENALIZACION_DEROGADA } from "./ranking";
 
 /**
  * Filtros estructurados (numero_ley/artículo/decreto/constitución/fechas/
@@ -107,11 +107,6 @@ export function construirFiltrosArticulos(
   return where;
 }
 
-// Misma magnitud que PENALIZACION_DEROGADA (server.ts, ~línea 506): no se
-// importa de acá porque server.ts importa de este módulo (crearía un ciclo)
-// — si esa constante cambia, actualizar también acá.
-const PENALIZACION_DEROGADO_VENTANA = 0.5;
-
 /**
  * Ids de artículos candidatos por FTS, ordenados por ts_rank (ventana de
  * ranking, tope `limite`) — con los artículos con `derogado_por` marcado
@@ -134,7 +129,7 @@ export async function idsArticulosFts(
     `SELECT a.id FROM leyes_articulos a
      JOIN leyes l ON l.fuente_id = a.fuente_id
      WHERE ${where.join(" AND ")}
-     ORDER BY ts_rank(a.tsv, ${expr}) * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADO_VENTANA} ELSE 1 END DESC,
+     ORDER BY ts_rank(a.tsv, ${expr}) * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADA} ELSE 1 END DESC,
               l.numero_ley DESC, a.ordinal
      LIMIT ${limite}`,
     params
