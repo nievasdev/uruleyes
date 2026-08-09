@@ -1997,6 +1997,64 @@ suite("API de integración (/api/*)", () => {
         `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '3', $2)`,
         ["parlamento-ley-50005", `Contiene la frase exacta ${FRASE} en este artículo.`],
       );
+
+      // Norma F: regresión del hallazgo del code review sobre el commit
+      // 5d5264d. Artículo 1 CORTO contiene el término una sola vez, bien
+      // dentro de ARTICULO_MAX_CHARS. Artículo 2 GIGANTE contiene el
+      // término repetido ~10 veces, pero todas las ocurrencias están MÁS
+      // ALLÁ de ARTICULO_MAX_CHARS (relleno de >8000 chars antes de la
+      // primera). Sin el filtro de prefijo del LATERAL, el artículo 2 gana
+      // el ORDER BY ts_rank por pura frecuencia de términos y
+      // `left(art.texto, ARTICULO_MAX_CHARS)` lo corta antes del match →
+      // fragmento sin resaltar. texto_completo concatena artículo 1
+      // primero, así el término también cae dentro de los primeros 8000
+      // chars del prefijo de la ley (no ejercitaría el bug si el fallback
+      // a nivel ley tapara el problema).
+      const TERMINO_REGRESION = "zzqqregresion";
+      const textoArt1Regresion = `Contiene el término ${TERMINO_REGRESION} una vez en este artículo corto.`;
+      const rellenoGigante = "Relleno del artículo gigante para superar el tope de ocho mil caracteres. ".repeat(
+        200,
+      );
+      const textoArt2Regresion =
+        `${rellenoGigante}El término aparece repetido varias veces: ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50006', 50006, 'Ley de prueba regresión artículo gigante', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Artículo 1. ${textoArt1Regresion} Artículo 2. ${textoArt2Regresion}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50006", textoArt1Regresion],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 2, '2', $2)`,
+        ["parlamento-ley-50006", textoArt2Regresion],
+      );
+
+      // Norma G: penalización de artículos derogados en la selección del
+      // LATERAL. Dos artículos cortos (bien dentro de ARTICULO_MAX_CHARS):
+      // el derogado contiene el término más veces (mayor ts_rank crudo),
+      // el vigente lo contiene menos veces — con la penalización
+      // PENALIZACION_DEROGADA aplicada dentro del LATERAL, el vigente debe
+      // ganar igual.
+      const TERMINO_DEROGADO = "zzqqderogado";
+      const textoArtDerogado =
+        `El término ${TERMINO_DEROGADO} aparece aquí y también aquí: ${TERMINO_DEROGADO}.`;
+      const textoArtVigente = `El término ${TERMINO_DEROGADO} aparece aquí una sola vez.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50007', 50007, 'Ley de prueba penalización derogado', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Artículo 1. ${textoArtDerogado} Artículo 2. ${textoArtVigente}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, derogado_por) VALUES
+           ('parlamento-ley-50007', 1, '1', $1, 'Ley Nº 20.010 de 01/01/2022 artículo 3'),
+           ('parlamento-ley-50007', 2, '2', $2, NULL)`,
+        [textoArtDerogado, textoArtVigente],
+      );
     });
 
     it("regresión del bug: el fragmento sale del artículo que matchea, no del prefijo de la ley", async () => {
@@ -2026,12 +2084,39 @@ suite("API de integración (/api/*)", () => {
       expect(hit.articulo).toBeNull();
     });
 
-    it("artículo patológico (> ARTICULO_MAX_CHARS): no rompe, fragmento no vacío", async () => {
+    it("artículo patológico (> ARTICULO_MAX_CHARS): degrada al prefijo de la ley, no a un fragmento sin resaltar", async () => {
       const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
       expect(r.status).toBe(200);
       const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50003);
       expect(hit).toBeDefined();
+      // El único artículo que matchea tiene el término más allá de
+      // ARTICULO_MAX_CHARS (fixture: "Artículo único. " + relleno de
+      // ~12000 chars + TERMINO al final) → el LATERAL no lo elige, y el
+      // COALESCE degrada al prefijo de texto_completo de la ley (mismo
+      // texto: "Artículo único. " + relleno), que tampoco contiene el
+      // término dentro de los primeros HEADLINE_MAX_CHARS.
+      expect(hit.articulo).toBeNull();
       expect(hit.fragmento).toBeTruthy();
+      expect(hit.fragmento).not.toContain("<b>");
+      expect(hit.fragmento.startsWith("Artículo único.")).toBe(true);
+    });
+
+    it("regresión: artículo gigante con match fuera del cap no le gana al artículo corto con match visible", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=zzqqregresion");
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50006);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBe("1");
+      expect(hit.fragmento).toContain("<b>");
+    });
+
+    it("penaliza artículos derogados en la selección del fragmento: gana el vigente aunque tenga menos ocurrencias", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=zzqqderogado");
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50007);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBe("2");
+      expect(hit.fragmento).toContain("<b>");
     });
 
     it("selecciona el artículo de mayor ts_rank, no el de menor ordinal", async () => {

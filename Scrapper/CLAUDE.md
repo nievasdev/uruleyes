@@ -348,7 +348,9 @@ scraper, no other state or process.
   synonym-expanded (`SINONIMOS` map, colloquial→legal, e.g. inquilino→arrendatario) into
   a `to_tsquery` — unless `q` has explicit syntax (quotes/OR/`-term`), which is honored
   verbatim via `websearch_to_tsquery` without synonyms. Implicit-AND with OR fallback
-  when 0 results. Hits include `rank` + `ts_headline` `fragmento`; the response carries
+  when 0 results. Hits include `rank` + `ts_headline` `fragmento` + `articulo` (the number of
+  the article the fragment came from; `null` in `modo: "filtros"` and when the fragment
+  degrades to the law's prefix); the response carries
   `modo` (`"and"`|`"or"`|`"filtros"` — the latter when only filters remain, ordered by
   `numero_ley DESC`), `filtros` (numero_ley/fecha_desde/fecha_hasta) and `sinonimos`
   applied, so the frontend can render active filters and "buscando también: …".

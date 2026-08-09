@@ -792,6 +792,17 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
    */
   const ARTICULO_MAX_CHARS = 8000;
 
+  /**
+   * Techo de candidatos a artículo que se evalúan contra el filtro de
+   * prefijo (`ARTICULO_MAX_CHARS`) antes de degradar al texto de la ley.
+   * Tokenizar hasta 8000 chars por candidato con `to_tsvector` es caro, y
+   * una ley grande puede tener cientos de artículos que matchean — sin
+   * este tope se pagaría ese costo sobre todos ellos. Si ninguno de los
+   * `CANDIDATOS_ARTICULO` primeros pasa el filtro, el COALESCE degrada al
+   * prefijo de la ley, que es el comportamiento previo al fix.
+   */
+  const CANDIDATOS_ARTICULO = 10;
+
   /** Detalle + headline de un conjunto de ids de `leyes`, en el orden dado. */
   async function detallesLeyes(ids: number[], textoTsquery: string | null) {
     if (ids.length === 0) return [];
@@ -802,10 +813,14 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       params.push(textoTsquery);
       const expr = `${plan.fn}('spanish_unaccent', $2)`;
       const opciones = `'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … '`;
-      // El fragmento sale del artículo que matchea; si ninguno matchea (el
-      // término está solo en el título/resumen, o la norma no tiene artículos
-      // cargados) el COALESCE degrada al prefijo de la ley, que es el
-      // comportamiento histórico. No toca `rank` ni el orden: es solo display.
+      // El fragmento sale del artículo que matchea; hay dos casos en que el
+      // COALESCE degrada al prefijo de la ley (comportamiento histórico):
+      // (1) ningún artículo matchea (el término está solo en el
+      // título/resumen, o la norma no tiene artículos cargados), o (2) los
+      // artículos que matchean tienen el match más allá de
+      // ARTICULO_MAX_CHARS, así que el fragmento no lo mostraría igual —
+      // mejor degradar que devolver un fragmento sin resaltar. No toca
+      // `rank` ni el orden: es solo display.
       columnas = `ts_rank(l.tsv, ${expr}) AS rank,
                   COALESCE(
                     ts_headline('spanish_unaccent', left(art.texto, ${ARTICULO_MAX_CHARS}), ${expr}, ${opciones}),
@@ -813,10 +828,18 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
                   ) AS fragmento,
                   art.numero AS articulo`;
       lateral = `LEFT JOIN LATERAL (
-                   SELECT a.numero, a.texto
-                   FROM leyes_articulos a
-                   WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
-                   ORDER BY ts_rank(a.tsv, ${expr}) DESC, a.ordinal
+                   SELECT c.numero, c.texto
+                   FROM (
+                     SELECT a.numero, a.texto, a.ordinal,
+                            ts_rank(a.tsv, ${expr})
+                            * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADA} ELSE 1 END AS rank_art
+                     FROM leyes_articulos a
+                     WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
+                     ORDER BY rank_art DESC, a.ordinal
+                     LIMIT ${CANDIDATOS_ARTICULO}
+                   ) c
+                   WHERE to_tsvector('spanish_unaccent', left(c.texto, ${ARTICULO_MAX_CHARS})) @@ ${expr}
+                   ORDER BY c.rank_art DESC, c.ordinal
                    LIMIT 1
                  ) art ON true`;
     }
