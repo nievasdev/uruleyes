@@ -781,23 +781,51 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   // solo si el término aparece muy profundo; el título pesa A).
   const HEADLINE_MAX_CHARS = 8000;
 
+  /**
+   * Tope del texto de artículo que entra al ts_headline. El fragmento sale
+   * del artículo que matchea (no del prefijo de la ley), pero hay artículos
+   * patológicos —anexos enteros tragados como un solo artículo; el peor
+   * medido es el art. 5 de la ley 15684, con 718.633 chars— que por sí solos
+   * cuestan ~85ms de headline. Con el tope, la mediana de una página de 20
+   * baja de 30ms a 15ms y el resaltado sube de 6/20 a 17/20 (medido sobre
+   * el corpus real, ver el PR).
+   */
+  const ARTICULO_MAX_CHARS = 8000;
+
   /** Detalle + headline de un conjunto de ids de `leyes`, en el orden dado. */
   async function detallesLeyes(ids: number[], textoTsquery: string | null) {
     if (ids.length === 0) return [];
     const params: unknown[] = [ids];
-    let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
+    let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento, NULL::text AS articulo`;
+    let lateral = "";
     if (textoTsquery && plan.fn) {
       params.push(textoTsquery);
       const expr = `${plan.fn}('spanish_unaccent', $2)`;
+      const opciones = `'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … '`;
+      // El fragmento sale del artículo que matchea; si ninguno matchea (el
+      // término está solo en el título/resumen, o la norma no tiene artículos
+      // cargados) el COALESCE degrada al prefijo de la ley, que es el
+      // comportamiento histórico. No toca `rank` ni el orden: es solo display.
       columnas = `ts_rank(l.tsv, ${expr}) AS rank,
-                  ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
-                              'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
+                  COALESCE(
+                    ts_headline('spanish_unaccent', left(art.texto, ${ARTICULO_MAX_CHARS}), ${expr}, ${opciones}),
+                    ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr}, ${opciones})
+                  ) AS fragmento,
+                  art.numero AS articulo`;
+      lateral = `LEFT JOIN LATERAL (
+                   SELECT a.numero, a.texto
+                   FROM leyes_articulos a
+                   WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
+                   ORDER BY ts_rank(a.tsv, ${expr}) DESC, a.ordinal
+                   LIMIT 1
+                 ) art ON true`;
     }
     const r = await pool.query(
       `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
               l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
               l.derogada_por, ${columnas}
        FROM leyes l
+       ${lateral}
        WHERE l.id = ANY($1::int[])
        ORDER BY array_position($1::int[], l.id)`,
       params
@@ -1106,7 +1134,8 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       pool.query(
         `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
                 l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
-                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento
+                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento,
+                NULL::text AS articulo
          FROM leyes l WHERE ${whereSql} ORDER BY l.numero_ley DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, pageSize, offset]
