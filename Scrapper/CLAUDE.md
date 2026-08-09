@@ -477,6 +477,27 @@ dictionaries → deterministic query pre-parser for dates/type/number → pg_trg
 tolerance → pgvector + RRF only when real coverage complaints appear). Consult it before
 adding search features.
 
+### Evaluación / harnesses A/B
+
+- **Ranking golden set** (`src/eval/golden.ts` + `src/eval/evaluar.ts`): set semilla de queries
+  con la ley esperada, corrido por `scripts/eval-ranking.ts` (`ADMIN_KEY=... npx tsx
+  scripts/eval-ranking.ts`) contra el canal interno `/api/admin/buscar/leyes`; imprime en qué
+  puesto salió cada esperado y la precisión top-K. Núcleo puro (`evaluarGolden`, sin HTTP/DB),
+  reusado por los tests con una `buscar` falsa.
+- **Fragmento A/B** (`src/eval/consultas-fragmento.ts` + `src/eval/fragmento.ts`): mide qué % de
+  resultados del top-K trae el término resaltado (`<b>`) en su `fragmento`, comparando la rama
+  actual contra `origin/main` — `npm run eval:fragmento` (`scripts/ab-fragmento.sh`) levanta los
+  dos servers contra `uruleyes_codigos` y corre `scripts/eval-fragmento.ts`. Criterio de
+  aceptación: ninguna consulta empeoró (exit code 1 si no); ver
+  `docs/runbook-ab-fragmento.md`. No mide latencia (ver siguiente entrada).
+- **Latencia SQL de fragmento** (`scripts/medir-latencia-fragmento.ts`, `npm run
+  medir:latencia-fragmento`): compara el costo SQL directo de las dos formulaciones del
+  fragmento (vieja: headline sobre el prefijo de la ley; nueva: headline sobre el artículo vía
+  `LEFT JOIN LATERAL`) contra `uruleyes_codigos`, sin HTTP ni servers — levantar dos servers en
+  paralelo para cronometrarlos da mediciones inválidas por las arenas de onnxruntime del pool de
+  embeddings (~2,4 GB de RSS por server, compiten por memoria); ver
+  `docs/runbook-ab-fragmento.md`.
+
 ### Deployment (`Dockerfile`, `docker-compose.yml`)
 
 Only the API (`src/server.ts`) is containerized — the scraper/pipeline commands (backfill,
