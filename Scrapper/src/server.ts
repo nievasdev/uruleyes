@@ -40,6 +40,7 @@ import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorS
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
 import { validarEvento, type EventoValidado } from "./eventos";
+import { tituloPromovible } from "./titulo-matching";
 
 dotenv.config();
 
@@ -489,6 +490,23 @@ function reescribirComoOr(q: string): string | null {
 }
 
 /**
+ * Normaliza la query del usuario para compararla contra el título completo
+ * ya limpiado por `tituloPromovible` (titulo-matching.ts): minúsculas, sin
+ * tildes, sin puntuación, espacios colapsados. No reusa el
+ * prefijo "ley (general) de " porque eso es limpieza de TÍTULO, no de query
+ * de usuario (nadie busca "ley de X" esperando que se le saque el prefijo).
+ */
+function normalizarQueryParaTitulo(q: string): string {
+  return q
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Tamaño de la ventana de ranking FTS: cuántos artículos (top por ts_rank)
  * entran al pool que luego se fusiona y se PAGINA. Es el tope real de
  * resultados navegables de la rama FTS — la espina dorsal del buscador.
@@ -840,23 +858,114 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   // solo si el término aparece muy profundo; el título pesa A).
   const HEADLINE_MAX_CHARS = 8000;
 
+  /**
+   * Tope del texto de artículo que entra al ts_headline. El fragmento sale
+   * del artículo que matchea (no del prefijo de la ley), pero hay artículos
+   * patológicos —anexos enteros tragados como un solo artículo; el peor
+   * medido es el art. 5 de la ley 15684, con 718.633 chars— que por sí solos
+   * cuestan ~85ms de headline. Con el tope, la mediana de una página de 20
+   * baja de 30ms a 15ms y el resaltado sube de 6/20 a 17/20 (medido sobre
+   * el corpus real, ver el PR).
+   */
+  const ARTICULO_MAX_CHARS = 8000;
+
+  /**
+   * Techo de candidatos a artículo que se evalúan contra el filtro de
+   * prefijo (`ARTICULO_MAX_CHARS`) antes de degradar al texto de la ley.
+   * Tokenizar hasta 8000 chars por candidato con `to_tsvector` es caro, y
+   * una ley grande puede tener cientos de artículos que matchean — sin
+   * este tope se pagaría ese costo sobre todos ellos. Si ninguno de los
+   * `CANDIDATOS_ARTICULO` primeros pasa el filtro, el COALESCE degrada al
+   * prefijo de la ley, que es el comportamiento previo al fix.
+   */
+  const CANDIDATOS_ARTICULO = 10;
+
   /** Detalle + headline de un conjunto de ids de `leyes`, en el orden dado. */
   async function detallesLeyes(ids: number[], textoTsquery: string | null) {
     if (ids.length === 0) return [];
     const params: unknown[] = [ids];
-    let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
+    let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento, NULL::text AS articulo`;
+    let lateral = "";
     if (textoTsquery && plan.fn) {
       params.push(textoTsquery);
       const expr = `${plan.fn}('spanish_unaccent', $2)`;
+      const opciones = `'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … '`;
+
+      // Cuando el usuario NOMBRÓ la norma (título completo, no un tema), el
+      // fragmento debe salir del PREFIJO de la ley (los primeros
+      // HEADLINE_MAX_CHARS de texto_completo), no de un artículo cualquiera
+      // que matchee por texto — buscando "codigo civil" no tiene sentido
+      // mostrar el art. 187 (medidas provisionales de divorcio) como si
+      // fuera lo que define al código. Dentro de ese prefijo, `ts_headline`
+      // resalta donde caigan los términos de la query — no necesariamente el
+      // arranque textual: sobre el Código Civil real, q="codigo civil"
+      // resalta los arts. 21/23/24, no el Artículo 1. El resto de las
+      // normas (la mayoría: coincidencias por tema/concepto) sigue mostrando
+      // el artículo que matchea, que es mejor ahí. El discriminante es
+      // `tituloPromovible`: igualdad EXACTA del título completo normalizado
+      // contra la query — nunca `.includes()`, porque eso promovería por
+      // coincidencia parcial (ver titulo-matching.ts para los casos reales,
+      // medidos, que tumbaron esa variante).
+      const qNorm = normalizarQueryParaTitulo(q as string);
+      let idsPromoviblesArranque: number[] = [];
+      if (qNorm) {
+        const rTitulos = await pool.query<{ id: number; titulo: string | null }>(
+          `SELECT id, titulo FROM leyes WHERE id = ANY($1::int[])`,
+          [ids]
+        );
+        idsPromoviblesArranque = rTitulos.rows
+          .filter(f => tituloPromovible(f.titulo ?? "", qNorm))
+          .map(f => f.id);
+      }
+      params.push(idsPromoviblesArranque);
+      const nParamIds = params.length;
+
+      // El fragmento sale del artículo que matchea; hay tres casos en que el
+      // COALESCE degrada al prefijo de la ley (comportamiento histórico):
+      // (1) ningún artículo matchea (el término está solo en el
+      // título/resumen, o la norma no tiene artículos cargados), (2) los
+      // artículos que matchean tienen el match más allá de
+      // ARTICULO_MAX_CHARS, así que el fragmento no lo mostraría igual —
+      // mejor degradar que devolver un fragmento sin resaltar —, o (3) la
+      // norma es una de las nombradas por título (arriba): ahí `l.id <>
+      // ALL(...)` va en el WHERE MÁS INTERNO del LATERAL (no en el ON), así
+      // que el planner corta el subplan entero con un `One-Time Filter` —
+      // nunca llega a tocar `leyes_articulos` ni a tokenizar nada — y `art`
+      // sale NULL. Verificado con EXPLAIN (ANALYZE) sobre el Código Civil en
+      // producción: con la condición en el ON, Postgres igual ejecuta el
+      // ranking de artículos completo (1309 buffers) y recién después lo
+      // descarta con `Rows Removed by Join Filter`; con la condición acá
+      // adentro y `ON true`, el subplan queda en `never executed` (11
+      // buffers). No toca `rank` ni el orden: es solo display.
       columnas = `ts_rank(l.tsv, ${expr}) AS rank,
-                  ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr},
-                              'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
+                  COALESCE(
+                    ts_headline('spanish_unaccent', left(art.texto, ${ARTICULO_MAX_CHARS}), ${expr}, ${opciones}),
+                    ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${HEADLINE_MAX_CHARS}), ${expr}, ${opciones})
+                  ) AS fragmento,
+                  art.numero AS articulo`;
+      lateral = `LEFT JOIN LATERAL (
+                   SELECT c.numero, c.texto
+                   FROM (
+                     SELECT a.numero, a.texto, a.ordinal,
+                            ts_rank(a.tsv, ${expr})
+                            * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADA} ELSE 1 END AS rank_art
+                     FROM leyes_articulos a
+                     WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
+                       AND l.id <> ALL($${nParamIds}::int[])
+                     ORDER BY rank_art DESC, a.ordinal
+                     LIMIT ${CANDIDATOS_ARTICULO}
+                   ) c
+                   WHERE to_tsvector('spanish_unaccent', left(c.texto, ${ARTICULO_MAX_CHARS})) @@ ${expr}
+                   ORDER BY c.rank_art DESC, c.ordinal
+                   LIMIT 1
+                 ) art ON true`;
     }
     const r = await pool.query(
       `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
               l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
               l.derogada_por, ${columnas}
        FROM leyes l
+       ${lateral}
        WHERE l.id = ANY($1::int[])
        ORDER BY array_position($1::int[], l.id)`,
       params
@@ -1230,7 +1339,8 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       pool.query(
         `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
                 l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
-                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento
+                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento,
+                NULL::text AS articulo
          FROM leyes l WHERE ${whereSql} ORDER BY l.numero_ley DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, pageSize, offset]

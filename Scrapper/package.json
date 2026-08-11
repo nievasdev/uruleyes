@@ -22,6 +22,7 @@
     "test:watch": "vitest",
     "test:int": "vitest run --config vitest.int.config.ts",
     "test:int:efimero": "bash scripts/con-pg-efimero.sh npm run test:int",
+    "eval:fragmento": "bash scripts/ab-fragmento.sh",
     "test:load": "node loadtest/carga.mjs",
     "test:load:frontend": "node loadtest/carga-frontend.mjs",
     "test:load:estres": "node loadtest/estres.mjs"

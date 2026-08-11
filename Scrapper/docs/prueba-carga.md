@@ -280,6 +280,34 @@ En `src/server.ts`, `/api/buscar/leyes` ahora acota el `ts_headline` a un prefij
 siendo útil para casi todas las leyes (las muy grandes pierden el resaltado solo si el término
 aparece más allá de los 8000 caracteres — el título pesa A igual). Sin cambios de schema.
 
+> **Actualización (2026-08-09) — el prefijo se reemplazó por el artículo que matchea.**
+> La salvedad de arriba ("las muy grandes pierden el resaltado") resultó ser un problema de UX
+> mucho más extendido de lo que sugiere: medido sobre 25 consultas reales, **solo el 59% de los
+> resultados del top-5 traía fragmento resaltado**. Las normas grandes rankeaban #1 y mostraban
+> un snippet irrelevante (el Artículo 1). Casos concretos: "posesión notoria" aparece en el
+> char 10.252 del Código Civil, "auxiliatoria de pobreza" en el 39.210 de la ley 16134.
+>
+> El fix NO fue subir el tope (eso re-rompe la carga medida en este documento), sino aplicar la
+> misma idea que ya hacía que `/api/buscar/articulos` no sufriera: **resaltar sobre el texto del
+> artículo (chico), no de la ley entera.** `detallesLeyes()` ahora hace un `LEFT JOIN LATERAL`
+> contra `leyes_articulos` (que ya tenía `fuente_id` + GIN sobre `tsv`) tomando el artículo de
+> mayor `ts_rank`, con `COALESCE` al prefijo histórico cuando ningún artículo matchea.
+>
+> Resultado medido (25 consultas reales, top-5): **59% → 86%** de resultados con resaltado, 15
+> consultas mejoraron y **ninguna empeoró**. En una página de 20 resultados sobre el corpus real
+> (8 iteraciones): resaltado **6/20 → 17/20** y mediana **30ms → 15ms** — es más rápido que el
+> prefijo porque tokeniza un artículo (~2 KB) en vez de 8000 chars de cada ley.
+>
+> El texto del artículo va acotado a `ARTICULO_MAX_CHARS = 8000` por los artículos patológicos
+> (anexos tragados como un solo artículo; el peor es el art. 5 de la ley 15684, con 718.633
+> chars) que por sí solos cuestan ~85ms de headline. Curva medida del tope: 8.000 → 17/20 a
+> 15ms · 20.000 → 19/20 a 47ms · 50.000 → 20/20 a 39ms · sin tope → 20/20 a 115ms. Se eligió
+> 8.000 por ser el único que domina al estado previo en los dos ejes a la vez.
+>
+> **Gotcha al medir `ts_headline`**: un benchmark con `count(*)` a secas MIENTE (da ~0,5ms).
+> Postgres elimina la proyección como código muerto si nadie usa la columna; hay que forzar el
+> cálculo, p. ej. `count(*) FILTER (WHERE fragmento LIKE '%<b>%')`.
+
 ### Resultados después del fix (flujo frontend)
 
 | Escenario | usuarios OK | conc. máx | leyes p50/p99 | artículos p99 | ley p50 |

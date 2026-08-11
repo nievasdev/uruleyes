@@ -348,7 +348,15 @@ scraper, no other state or process.
   synonym-expanded (`SINONIMOS` map, colloquial→legal, e.g. inquilino→arrendatario) into
   a `to_tsquery` — unless `q` has explicit syntax (quotes/OR/`-term`), which is honored
   verbatim via `websearch_to_tsquery` without synonyms. Implicit-AND with OR fallback
-  when 0 results. Hits include `rank` + `ts_headline` `fragmento`; the response carries
+  when 0 results. Hits include `rank` + `ts_headline` `fragmento` + `articulo` (the number of
+  the article the fragment came from; `null` in `modo: "filtros"`, when the fragment
+  degrades to the law's prefix, and also when the norm's full title matches the user's `q`
+  exactly — see `tituloPromovible()` in `src/titulo-matching.ts` — in which case the fragment
+  is deliberately shown from the law's own prefix rather than from whatever article happens to
+  match by text; within that prefix `ts_headline` highlights wherever the query terms actually
+  land, not necessarily the very start, e.g. searching "codigo civil" against the real Código
+  Civil highlights arts. 21/23/24, not article 1 — the point is that it never shows article
+  187 on alimony just because that article's text happens to contain both words); the response carries
   `modo` (`"and"`|`"or"`|`"filtros"` — the latter when only filters remain, ordered by
   `numero_ley DESC`), `filtros` (numero_ley/fecha_desde/fecha_hasta) and `sinonimos`
   applied, so the frontend can render active filters and "buscando también: …".
@@ -474,6 +482,21 @@ not legal conclusions / no answer-writing RAG) and the roadmap (unaccent + synon
 dictionaries → deterministic query pre-parser for dates/type/number → pg_trgm typo
 tolerance → pgvector + RRF only when real coverage complaints appear). Consult it before
 adding search features.
+
+### Evaluación / harnesses A/B
+
+- **Ranking golden set** (`src/eval/golden.ts` + `src/eval/evaluar.ts`): set semilla de queries
+  con la ley esperada, corrido por `scripts/eval-ranking.ts` (`ADMIN_KEY=... npx tsx
+  scripts/eval-ranking.ts`) contra el canal interno `/api/admin/buscar/leyes`; imprime en qué
+  puesto salió cada esperado y la precisión top-K. Núcleo puro (`evaluarGolden`, sin HTTP/DB),
+  reusado por los tests con una `buscar` falsa.
+- **Fragmento A/B** (`src/eval/consultas-fragmento.ts` + `src/eval/fragmento.ts`): mide qué % de
+  resultados del top-K trae el término resaltado (`<b>`) en su `fragmento`, comparando la rama
+  actual contra `origin/main` — `npm run eval:fragmento` (`scripts/ab-fragmento.sh`) levanta los
+  dos servers contra `uruleyes_codigos` y corre `scripts/eval-fragmento.ts`. Criterio de
+  aceptación: ninguna consulta empeoró (exit code 1 si no); ver
+  `docs/runbook-ab-fragmento.md`. No mide latencia — se mide ad-hoc con `psql` y
+  `EXPLAIN (ANALYZE, TIMING OFF)` cuando hace falta, ver el runbook.
 
 ### Deployment (`Dockerfile`, `docker-compose.yml`)
 
