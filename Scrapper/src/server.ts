@@ -40,6 +40,7 @@ import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorS
 import { crearLimitadorCooldown } from "./rate-limit";
 import { routerAdmin } from "./admin";
 import { validarEvento, type EventoValidado } from "./eventos";
+import { tituloPromovible } from "./titulo-matching";
 
 dotenv.config();
 
@@ -489,6 +490,23 @@ function reescribirComoOr(q: string): string | null {
 }
 
 /**
+ * Normaliza la query del usuario para compararla contra el título completo
+ * ya limpiado por `tituloPromovible` (titulo-matching.ts): minúsculas, sin
+ * tildes, sin puntuación, espacios colapsados. No reusa el
+ * prefijo "ley (general) de " porque eso es limpieza de TÍTULO, no de query
+ * de usuario (nadie busca "ley de X" esperando que se le saque el prefijo).
+ */
+function normalizarQueryParaTitulo(q: string): string {
+  return q
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Tamaño de la ventana de ranking FTS: cuántos artículos (top por ts_rank)
  * entran al pool que luego se fusiona y se PAGINA. Es el tope real de
  * resultados navegables de la rama FTS — la espina dorsal del buscador.
@@ -813,14 +831,53 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
       params.push(textoTsquery);
       const expr = `${plan.fn}('spanish_unaccent', $2)`;
       const opciones = `'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … '`;
-      // El fragmento sale del artículo que matchea; hay dos casos en que el
+
+      // Cuando el usuario NOMBRÓ la norma (título completo, no un tema), el
+      // fragmento debe salir del PREFIJO de la ley (los primeros
+      // HEADLINE_MAX_CHARS de texto_completo), no de un artículo cualquiera
+      // que matchee por texto — buscando "codigo civil" no tiene sentido
+      // mostrar el art. 187 (medidas provisionales de divorcio) como si
+      // fuera lo que define al código. Dentro de ese prefijo, `ts_headline`
+      // resalta donde caigan los términos de la query — no necesariamente el
+      // arranque textual: sobre el Código Civil real, q="codigo civil"
+      // resalta los arts. 21/23/24, no el Artículo 1. El resto de las
+      // normas (la mayoría: coincidencias por tema/concepto) sigue mostrando
+      // el artículo que matchea, que es mejor ahí. El discriminante es
+      // `tituloPromovible`: igualdad EXACTA del título completo normalizado
+      // contra la query — nunca `.includes()`, porque eso promovería por
+      // coincidencia parcial (ver titulo-matching.ts para los casos reales,
+      // medidos, que tumbaron esa variante).
+      const qNorm = normalizarQueryParaTitulo(q as string);
+      let idsPromoviblesArranque: number[] = [];
+      if (qNorm) {
+        const rTitulos = await pool.query<{ id: number; titulo: string | null }>(
+          `SELECT id, titulo FROM leyes WHERE id = ANY($1::int[])`,
+          [ids]
+        );
+        idsPromoviblesArranque = rTitulos.rows
+          .filter(f => tituloPromovible(f.titulo ?? "", qNorm))
+          .map(f => f.id);
+      }
+      params.push(idsPromoviblesArranque);
+      const nParamIds = params.length;
+
+      // El fragmento sale del artículo que matchea; hay tres casos en que el
       // COALESCE degrada al prefijo de la ley (comportamiento histórico):
       // (1) ningún artículo matchea (el término está solo en el
-      // título/resumen, o la norma no tiene artículos cargados), o (2) los
+      // título/resumen, o la norma no tiene artículos cargados), (2) los
       // artículos que matchean tienen el match más allá de
       // ARTICULO_MAX_CHARS, así que el fragmento no lo mostraría igual —
-      // mejor degradar que devolver un fragmento sin resaltar. No toca
-      // `rank` ni el orden: es solo display.
+      // mejor degradar que devolver un fragmento sin resaltar —, o (3) la
+      // norma es una de las nombradas por título (arriba): ahí `l.id <>
+      // ALL(...)` va en el WHERE MÁS INTERNO del LATERAL (no en el ON), así
+      // que el planner corta el subplan entero con un `One-Time Filter` —
+      // nunca llega a tocar `leyes_articulos` ni a tokenizar nada — y `art`
+      // sale NULL. Verificado con EXPLAIN (ANALYZE) sobre el Código Civil en
+      // producción: con la condición en el ON, Postgres igual ejecuta el
+      // ranking de artículos completo (1309 buffers) y recién después lo
+      // descarta con `Rows Removed by Join Filter`; con la condición acá
+      // adentro y `ON true`, el subplan queda en `never executed` (11
+      // buffers). No toca `rank` ni el orden: es solo display.
       columnas = `ts_rank(l.tsv, ${expr}) AS rank,
                   COALESCE(
                     ts_headline('spanish_unaccent', left(art.texto, ${ARTICULO_MAX_CHARS}), ${expr}, ${opciones}),
@@ -835,6 +892,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
                             * CASE WHEN a.derogado_por IS NOT NULL THEN ${PENALIZACION_DEROGADA} ELSE 1 END AS rank_art
                      FROM leyes_articulos a
                      WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
+                       AND l.id <> ALL($${nParamIds}::int[])
                      ORDER BY rank_art DESC, a.ordinal
                      LIMIT ${CANDIDATOS_ARTICULO}
                    ) c

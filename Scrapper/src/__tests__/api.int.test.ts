@@ -2055,6 +2055,63 @@ suite("API de integración (/api/*)", () => {
            ('parlamento-ley-50007', 2, '2', $2, NULL)`,
         [textoArtDerogado, textoArtVigente],
       );
+
+      // Norma H: título completo IGUAL a "Código Civil" (el caso motivador
+      // del fix: buscar "codigo civil" debía mostrar el arranque, no el
+      // art. 187 de medidas provisionales de divorcio). Artículo 1 es el
+      // arranque (contenido definitorio); artículo 187, más profundo, habla
+      // de pensión alimenticia — un tema puntual, no lo que define al
+      // código.
+      const TEXTO_ARRANQUE_CC = "Disposiciones generales sobre el estado civil de las personas y sus derechos civiles.";
+      // Menciona "Código Civil" DENTRO del artículo profundo a propósito:
+      // es lo que reproduce el bug motivador (el artículo matchea "codigo"
+      // Y "civil" por texto, así que sin el fix el LATERAL lo elegiría como
+      // fuente del fragmento en vez del prefijo de la ley). Esta mención
+      // vive SOLO en `leyes_articulos.texto` (lo que ve el LATERAL), no en
+      // `texto_completo` — si estuviera ahí también, el fallback por
+      // ts_headline la encontraría y resaltaría esa zona en vez del prefijo,
+      // aunque el LATERAL esté correctamente desactivado. Efecto colateral:
+      // con esta exclusión, el test de abajo NO puede detectar una
+      // regresión en el CONTENIDO del fragmento (p.ej. que vuelva a mostrar
+      // el art. 187) — lo único que fija de verdad es `articulo === null`;
+      // el `startsWith("Disposiciones generales")` pasa aquí solo porque el
+      // fixture no le deja otra opción, no porque el código garantice que el
+      // fragmento arranca ahí (ver el comentario de detallesLeyes en
+      // server.ts).
+      const TEXTO_ART_PROFUNDO_CC =
+        "El régimen de pensión alimenticia establecido por este Código Civil se rige por lo dispuesto en el presente artículo.";
+      // texto_completo tiene que incluir TAMBIÉN vocabulario de "pensión
+      // alimenticia" (no solo el arranque): la rama FTS de
+      // /api/buscar/leyes rankea por leyes.tsv (título + texto_completo +
+      // resumen), así que si "pensión alimenticia" no estuviera ahí la
+      // norma ni siquiera aparecería como candidata para esa query. Pero
+      // esta oración NO repite "código civil" (a propósito, ver arriba).
+      const TEXTO_COMPLEMENTARIO_CC = "También regula la pensión alimenticia entre parientes.";
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50008', 50008, 'Código Civil', '1868-01-01', $1, 'completo', 'vigente')`,
+        [`${TEXTO_ARRANQUE_CC} ${TEXTO_COMPLEMENTARIO_CC}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50008", TEXTO_ARRANQUE_CC],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 187, '187', $2)`,
+        ["parlamento-ley-50008", TEXTO_ART_PROFUNDO_CC],
+      );
+
+      // Norma I: `titulo` NULL (columna nullable en la migración; hay leyes
+      // reales sin título cargado). Candidata FTS de TERMINO por
+      // texto_completo, así que entra al bloque de promoción por título:
+      // `tituloPromovible(f.titulo, qNorm)` llama a `normalizarBasico`, que
+      // hace `s.toLowerCase()` sin guarda contra null → TypeError → 500 si
+      // no se pasa `f.titulo ?? ""`. Este fixture reproduce ese caso real.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50009', 50009, NULL, '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Ley sin título con el término ${TERMINO} en su texto.`],
+      );
     });
 
     it("regresión del bug: el fragmento sale del artículo que matchea, no del prefijo de la ley", async () => {
@@ -2064,6 +2121,13 @@ suite("API de integración (/api/*)", () => {
       expect(hit).toBeDefined();
       expect(hit.fragmento).toContain("<b>");
       expect(hit.articulo).toBe("2");
+    });
+
+    it("norma con titulo NULL (columna nullable): la búsqueda responde 200, no 500", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50009);
+      expect(hit).toBeDefined();
     });
 
     it("fallback: término solo en el título → fragmento no vacío, articulo null", async () => {
@@ -2137,6 +2201,40 @@ suite("API de integración (/api/*)", () => {
       expect(hit).toBeDefined();
       expect(hit.fragmento).toContain("<b>");
       expect(hit.articulo).toBe("3");
+    });
+
+    // Norma H: cuando el usuario NOMBRA la norma por su título completo
+    // ("codigo civil"), el fragmento debe salir del PREFIJO de la ley (los
+    // primeros HEADLINE_MAX_CHARS de texto_completo), no de un artículo
+    // profundo que matchee por texto — aunque ese artículo exista y matchee
+    // mejor por ts_rank. Dentro de ese prefijo el fragmento puede caer en
+    // cualquier parte donde aparezcan los términos, no necesariamente al
+    // arrancar (en este fixture cae al arrancar porque así está armado el
+    // texto de prueba; con el Código Civil real cae en los arts. 21/23/24).
+    // El mismo par de tests fija la regla: si la query es un TEMA en vez del
+    // título completo ("pension alimenticia"), la norma sigue devolviendo el
+    // artículo profundo — si esto no fuera así, la regla degeneraría en
+    // "los códigos siempre muestran el prefijo", que es justo lo que se
+    // quiere evitar.
+    it('q="codigo civil" (título completo exacto) → articulo null, fragmento sale del prefijo de la ley', async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("codigo civil"));
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50008);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBeNull();
+      expect(hit.fragmento.startsWith("Disposiciones generales")).toBe(true);
+      expect(hit.fragmento).not.toContain("pensión alimenticia");
+    });
+
+    it('q="pension alimenticia" (tema, no el título) → misma norma, sigue devolviendo el artículo profundo', async () => {
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent("pension alimenticia"),
+      );
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50008);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).not.toBeNull();
+      expect(hit.fragmento).toContain("<b>");
     });
   });
 });

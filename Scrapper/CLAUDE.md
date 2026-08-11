@@ -349,8 +349,14 @@ scraper, no other state or process.
   a `to_tsquery` — unless `q` has explicit syntax (quotes/OR/`-term`), which is honored
   verbatim via `websearch_to_tsquery` without synonyms. Implicit-AND with OR fallback
   when 0 results. Hits include `rank` + `ts_headline` `fragmento` + `articulo` (the number of
-  the article the fragment came from; `null` in `modo: "filtros"` and when the fragment
-  degrades to the law's prefix); the response carries
+  the article the fragment came from; `null` in `modo: "filtros"`, when the fragment
+  degrades to the law's prefix, and also when the norm's full title matches the user's `q`
+  exactly — see `tituloPromovible()` in `src/titulo-matching.ts` — in which case the fragment
+  is deliberately shown from the law's own prefix rather than from whatever article happens to
+  match by text; within that prefix `ts_headline` highlights wherever the query terms actually
+  land, not necessarily the very start, e.g. searching "codigo civil" against the real Código
+  Civil highlights arts. 21/23/24, not article 1 — the point is that it never shows article
+  187 on alimony just because that article's text happens to contain both words); the response carries
   `modo` (`"and"`|`"or"`|`"filtros"` — the latter when only filters remain, ordered by
   `numero_ley DESC`), `filtros` (numero_ley/fecha_desde/fecha_hasta) and `sinonimos`
   applied, so the frontend can render active filters and "buscando también: …".
