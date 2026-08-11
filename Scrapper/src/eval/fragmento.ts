@@ -30,7 +30,9 @@ export type MedicionConsulta = {
   resaltados: number;
   /** Cuántos resultados se consideraron (min(topK, cantidad devuelta)). */
   considerados: number;
-  /** Cuántos de los considerados salieron de un artículo (campo `articulo` no nulo). */
+  /** Cuántos de los considerados salieron de un artículo (campo `articulo` no nulo NI
+   *  undefined — `origin/main` no manda ese campo, así que un `!== null` a secas contaría
+   *  como "con artículo" resultados que ni siquiera lo tienen). */
   conArticulo: number;
   /** fuente_ids TODOS los devueltos (no solo el top-K), en orden. Sirve para
    *  verificar que los dos lados del A/B rankearon igual. */
@@ -58,7 +60,11 @@ export async function medirResaltado(
     const resultados = await buscar(consulta.q);
     const top = resultados.slice(0, topK);
     const resaltados = top.filter((r) => typeof r.fragmento === "string" && REGEX_RESALTADO.test(r.fragmento)).length;
-    const conArticulo = top.filter((r) => r.articulo !== null).length;
+    // `!= null` (no `!==`) a propósito: descarta tanto `null` como `undefined`. Con `!==`,
+    // un resultado de `origin/main` (que no manda el campo `articulo`) da `undefined !== null`
+    // → true, así que `conArticulo` mentiría contando como "con artículo" resultados de un
+    // server que ni siquiera tiene ese campo.
+    const conArticulo = top.filter((r) => r.articulo != null).length;
     // `ids` guarda TODOS los resultados devueltos, no solo el top-K: así una
     // alteración de orden en la posición 9 también se detecta en compararAB,
     // aunque el resaltado se siga midiendo sobre el top-K.

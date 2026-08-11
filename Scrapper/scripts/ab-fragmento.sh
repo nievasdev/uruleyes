@@ -71,10 +71,17 @@ TMP_WORKTREE="$(mktemp -d "${TMPDIR:-/tmp}/ab-fragmento-main.XXXXXX")"
 PID_A=""
 PID_B=""
 
+# PID_A/PID_B son el PID del SUBSHELL que lanza `npx tsx src/server.ts`, no el del proceso
+# node real (npx → tsx → node): `kill "$PID_A"` mata el subshell pero puede no llegarle al
+# hijo, dejando el server real huérfano ocupando su puerto con ~2,4 GB de RSS — y la corrida
+# siguiente muere con exit 2 por "puerto ocupado". Con `set -m` cada `&` arranca su propio
+# grupo de procesos (el PID del subshell = el PGID del grupo), así que `kill -- -$PID` mata
+# TODO el grupo (subshell + npx + tsx + node) de una.
+set -m
 limpiar() {
   printf '\n%s▶ Limpiando…%s\n' "$AZUL" "$FIN"
-  [ -n "$PID_A" ] && kill "$PID_A" >/dev/null 2>&1 || true
-  [ -n "$PID_B" ] && kill "$PID_B" >/dev/null 2>&1 || true
+  [ -n "$PID_A" ] && kill -- "-$PID_A" >/dev/null 2>&1 || true
+  [ -n "$PID_B" ] && kill -- "-$PID_B" >/dev/null 2>&1 || true
   wait "$PID_A" "$PID_B" 2>/dev/null || true
   git -C "$RAIZ" worktree remove --force "$TMP_WORKTREE" >/dev/null 2>&1 || true
 }

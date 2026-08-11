@@ -489,14 +489,8 @@ adding search features.
   actual contra `origin/main` — `npm run eval:fragmento` (`scripts/ab-fragmento.sh`) levanta los
   dos servers contra `uruleyes_codigos` y corre `scripts/eval-fragmento.ts`. Criterio de
   aceptación: ninguna consulta empeoró (exit code 1 si no); ver
-  `docs/runbook-ab-fragmento.md`. No mide latencia (ver siguiente entrada).
-- **Latencia SQL de fragmento** (`scripts/medir-latencia-fragmento.ts`, `npm run
-  medir:latencia-fragmento`): compara el costo SQL directo de las dos formulaciones del
-  fragmento (vieja: headline sobre el prefijo de la ley; nueva: headline sobre el artículo vía
-  `LEFT JOIN LATERAL`) contra `uruleyes_codigos`, sin HTTP ni servers — levantar dos servers en
-  paralelo para cronometrarlos da mediciones inválidas por las arenas de onnxruntime del pool de
-  embeddings (~2,4 GB de RSS por server, compiten por memoria); ver
-  `docs/runbook-ab-fragmento.md`.
+  `docs/runbook-ab-fragmento.md`. No mide latencia — se mide ad-hoc con `psql` y
+  `EXPLAIN (ANALYZE, TIMING OFF)` cuando hace falta, ver el runbook.
 
 ### Deployment (`Dockerfile`, `docker-compose.yml`)
 

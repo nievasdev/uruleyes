@@ -63,8 +63,13 @@ memoria de la máquina. Se observó que los roles se daban vuelta a mitad de cor
 (A=300ms/B=150ms → A=40ms/B=400ms): el número medía qué proceso tenía la RAM en ese momento, no
 el costo del SQL.
 
-Para eso está `scripts/medir-latencia-fragmento.ts` (`npm run medir:latencia-fragmento`): compara
-las dos formulaciones del SQL directo contra la base, sin HTTP ni servers de por medio.
+Medir latencia puntualmente se hace ad-hoc con `psql` contra `uruleyes_codigos` y
+`EXPLAIN (ANALYZE, TIMING OFF)` sobre cada formulación del SQL de `detallesLeyes`
+(`crearHandlerBuscarLeyes`, `src/server.ts`) — copiada de ahí en el momento, nunca a mano de
+antemano (un script separado que copia el SQL de prod a mano queda desactualizado apenas se
+mergea un fix). Descartá la primera iteración (en frío la variante con `LEFT JOIN LATERAL` paga
+~4,5x) y alterná el orden de las dos variantes entre corridas para no favorecer sistemáticamente
+a la que corre segunda (páginas TOAST / shared buffers ya calientes).
 
 ## Criterio de aceptación
 
@@ -113,4 +118,24 @@ tailscale ssh usuario@servidor "psql -d uruleyes -A -F'|' -c \"
   SELECT q_normalizada, count(*) AS veces, count(DISTINCT ip_hash) AS usuarios
   FROM busquedas_log WHERE endpoint='leyes' AND q_normalizada <> ''
   GROUP BY 1 HAVING count(DISTINCT ip_hash) >= 3 ORDER BY 3 DESC, 2 DESC;\""
+```
+
+## Avisos pendientes (verificados, no arreglar acá)
+
+- **Cuando se mergee `feat/ranking-titulo-modificatorias`**, este harness deja de servir contra
+  `origin/main` tal cual: (a) esa rama cambia el ORDEN de resultados, así que el script sale con
+  **exit 4** antes de llegar a evaluar mejoró/empeoró; (b) aun arreglando la base de comparación
+  (por ejemplo comparando contra el commit previo al merge de esa rama en vez de `origin/main`),
+  la métrica de este harness (contar `<b>` en el fragmento) puntúa la regla de promoción por
+  título como **REGRESIÓN por construcción** — cuando la norma se promueve por título, el
+  fragmento sale del prefijo de la ley (a menudo sin resaltar, ver ARREGLO 3 del code review de
+  `fix/fragmento-articulo`), y eso es exactamente el comportamiento deseado, no una regresión de
+  verdad. Riesgo concreto: ver el portón rojo (exit 1 o 4) y revertir código bueno sin mirar qué
+  cambió.
+- **Hoy la regla de promoción por título es código INERTE en esta rama**, medido con el propio
+  harness: `codigo civil` da 1/2 vs 0/2 y `Código penal` da 0/2 en ambos lados (A y B), porque en
+  `origin/main` los códigos no rankean en el top-5 para esas queries — el harness solo compara
+  fragmentos de resultados que YA aparecen en ambos lados, así que si la norma promovible ni
+  siquiera entra al top-5 la regla nunca se ejercita ahí. Su única cobertura hoy son los tests de
+  integración (`api.int.test.ts`, suite "fragmento sobre el artículo que matchea", normas H/I).
 ```
