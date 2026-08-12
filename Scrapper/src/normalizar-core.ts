@@ -444,8 +444,17 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
     if (!cuerpo) continue;
 
     const localNum = texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
-    const numeroBase = capituloOrdinal > 0
-      ? `T${tituloOrdinal}C${capituloOrdinal}-${localNum}`
+    // Sin jerarquía TITULO/CAPITULO (tituloOrdinal === 0, nunca se vio un
+    // marcador TITULO) el prefijo "T0-" es ruido puro: nadie busca ni cita
+    // "artículo T0-11" (caso real: el Reglamento del decreto 200/022, cuyas
+    // secciones son encabezados en mayúsculas sin TITULO/CAPITULO). Se usa
+    // el número pelado y `desambiguarNumero` cubre la colisión residual si
+    // el mismo número se repite (ej. "1 bis"). Con jerarquía real (ej.
+    // decreto 406/988, donde la numeración SÍ reinicia por TITULO y el
+    // prefijo desambigua de verdad) el comportamiento no cambia.
+    const numeroBase =
+      tituloOrdinal === 0 && capituloOrdinal === 0 ? localNum
+      : capituloOrdinal > 0 ? `T${tituloOrdinal}C${capituloOrdinal}-${localNum}`
       : `T${tituloOrdinal}-${localNum}`;
     const numero = desambiguarNumero(numeroBase, usados);
 
@@ -547,20 +556,75 @@ export function quitarFragmento(href: string): string {
 }
 
 /**
- * Parsea el HTML de un anexo-reglamento probando los DOS formatos en los que
- * IMPO lo puede publicar:
- *   - Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
- *     caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
- *     parsearHtmlImpo ya lo resuelve.
- *   - Texto plano con jerarquía TITULO/CAPITULO y artículos que reinician
- *     su numeración (decretos-reglamento, ej. 406/988): parsearAnexoReglamento.
- * Se prueba primero el formato ficha porque es el más estructurado y su
- * parser es el más probado; si no encuentra artículos, se cae al plano.
+ * Normaliza un href de anexo-reglamento (etiqueta "Texto", ver
+ * extraerLinkOriginal) a la clave de documento completo: aplica
+ * `quitarFragmento` y además recorta el `/N` final de ancla de artículo, que
+ * en la mayoría de los casos SÍ viene presente (medido: 1.010 de 1.416 paths
+ * con etiqueta "Texto" traen ancla) y con él IMPO devuelve solo ESE artículo
+ * en vez del reglamento entero (verificado con el 200/022: 8,5 KB / 2 <pre>
+ * con `/1`, contra 24,4 KB / 20 <pre> sin él).
+ *
+ * Es la clave compartida entre este archivo (rellenarTextosOriginales, al
+ * hacer el lookup) y el SQL de textos-originales.ts (buscarPendientes, al
+ * guardar el path a descargar) — si los dos lados normalizan distinto, la
+ * norma queda sin rellenar EN SILENCIO (mismo síntoma que el bug ya
+ * documentado del `#28` del decreto 929/988 con `quitarFragmento`).
+ *
+ * OJO al recortar: el patrón `/\/\d+$/` a secas también se comería el año
+ * de un path SIN ancla (ej. ".../leyes-internacional/20196-2023" no matchea
+ * porque el año no va precedido de "/", pero conviene no confiar en eso a
+ * ojo — de ahí el test de paridad que ancla el patrón al segmento final).
+ */
+export function normalizarPathAnexo(href: string): string {
+  return quitarFragmento(href).replace(/\/\d+$/, "");
+}
+
+/**
+ * Parsea el HTML de un anexo-reglamento probando, en cascada, los formatos
+ * en los que IMPO lo puede publicar:
+ *   1. Ficha estándar de IMPO (<a name=N><h4>Artículo N</h4><pre>): es el
+ *      caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
+ *      parsearHtmlImpo ya lo resuelve.
+ *   2. Texto plano con jerarquía TITULO/CAPITULO/Artículo N reconocible por
+ *      parsearAnexoReglamento (decretos-reglamento, ej. 406/988, 200/022).
+ *   3. Reglamentos técnicos SIN "Artículo N" (numeración decimal propia,
+ *      ej. "I.1", "2.2.1" — medido: 603/2008 y 161/1997_MANZANA): ningún
+ *      parser de articulado los reconoce, así que se preserva el texto
+ *      entero de los <pre> "de cuerpo" (no `.italica`, que son notas) como
+ *      un único artículo "Anexo" — mismo criterio que `resolverArticulosDeAnexo`
+ *      para anexos pegados sin <h4> propio.
+ * Se prueba cada nivel en orden porque son cada vez menos estructurados;
+ * solo se cae al siguiente si el anterior no encontró NINGÚN artículo. El
+ * nivel 3 solo devuelve `[]` cuando el documento está genuinamente vacío de
+ * texto — nunca se descarta contenido en silencio.
  */
 export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[] {
   const ficha = parsearHtmlImpo(html);
   if (ficha.articulos.length > 0) return ficha.articulos;
-  return parsearAnexoReglamento(html).articulos;
+
+  const plano = parsearAnexoReglamento(html);
+  if (plano.articulos.length > 0) return plano.articulos;
+
+  const $ = cheerio.load(html);
+  const partes: string[] = [];
+  $("pre").each((_i, el) => {
+    const nodo = $(el);
+    if (nodo.hasClass("italica")) return;
+    const t = limpiarTexto(nodo.text());
+    if (t) partes.push(t);
+  });
+  const texto = partes.join("\n\n");
+  if (!texto) return [];
+
+  return [{
+    ordinal: 1,
+    numero: "Anexo",
+    texto,
+    notas: null,
+    linkOriginal: null,
+    tipoLinkOriginal: null,
+    derogadoPor: null,
+  }];
 }
 
 /**
@@ -571,14 +635,18 @@ export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[]
  *     documento original (ancla /N) — se extrae solo ese artículo
  *     (extraerArticuloOriginal), 1:1 con el artículo "(*)" de origen.
  *   - "reglamento": el link apunta a un anexo-reglamento completo (sin
- *     ancla de artículo) — IMPO publicó el articulado entero aparte, así
- *     que el ÚNICO artículo "(*)" del decreto se reemplaza por TODOS los
- *     artículos parseados del anexo (parsearAnexoReglamento).
+ *     ancla de artículo, una vez normalizado con `normalizarPathAnexo`) —
+ *     IMPO publicó el articulado entero aparte. Si el artículo de origen
+ *     era "(*)" (derogación/sustitución total), se REEMPLAZA por TODOS los
+ *     artículos parseados del anexo. Si tenía texto real, el anexo no
+ *     reemplaza: el propio decreto dice que "forma parte integrante" —
+ *     se AGREGA a continuación del artículo aprobatorio (ver bloqueo B/C
+ *     del plan, BUG-anexos-no-scrapeados.md §6 bis).
  *   - "codigo": el artículo nunca se inlinea acá — el código consolidado
  *     se puentea como norma propia aparte (ver esArticuloCodigoSinInlinear
  *     / puentearCodigosPendientes) y el "(*)" queda tal cual.
  * Self-healing: si el documento todavía no se bajó o la extracción falla,
- * deja el "(*)" tal cual — la próxima corrida de --textos-originales +
+ * deja el artículo tal cual — la próxima corrida de --textos-originales +
  * --normalizar lo rellena. `ordinal` se renumera secuencialmente al final
  * para que quede consistente con la posible expansión de artículos.
  *
@@ -604,6 +672,34 @@ export async function rellenarTextosOriginales(
     // pasa por acá con `eraAsterisco = true`.
     const derogadoPor = eraAsterisco ? extraerDerogacion(art.notas) : null;
 
+    // Caso nuevo (bloqueos A/B/C del plan): un artículo con texto REAL cuya
+    // nota apunta a un anexo-reglamento aparte (ej. decreto 200/022, art. 2:
+    // "Apruébase el Reglamento (*), el que se adjunta como Anexo" — el "(*)"
+    // ahí es solo la marca de nota, no el cuerpo del artículo). A diferencia
+    // del caso "(*)" de abajo, acá NO hay reemplazo: el artículo aprobatorio
+    // se conserva tal cual y los artículos del anexo se agregan DETRÁS,
+    // desambiguados contra los números ya usados en la norma (mismo patrón
+    // que articulosDeAnexoDesambiguados) para que, ej., el art. 1 del
+    // Reglamento no choque con el art. 1 del decreto. Nunca se marca
+    // `derogadoPor` acá: no es una derogación, es un agregado de contenido.
+    if (!eraAsterisco && art.tipoLinkOriginal === "reglamento" && art.linkOriginal) {
+      resultado.push({ ...art, origenTexto: "actualizado", derogadoPor: null });
+      const html = await buscarHtml(normalizarPathAnexo(art.linkOriginal), cacheHtml);
+      if (html) {
+        const anexo = parsearAnexoEnCualquierFormato(html);
+        const usados = new Set(resultado.map(a => a.numero));
+        for (const a of anexo) {
+          resultado.push({
+            ...a,
+            numero: desambiguarNumero(a.numero, usados),
+            origenTexto: "original",
+            derogadoPor: null,
+          });
+        }
+      }
+      continue;
+    }
+
     if (!eraAsterisco || !art.linkOriginal) {
       resultado.push({ ...art, origenTexto: "actualizado", derogadoPor });
       continue;
@@ -623,8 +719,10 @@ export async function rellenarTextosOriginales(
       // Acá el "(*)" no es una derogación del artículo: es un puente hacia
       // el articulado completo de un anexo-reglamento aparte, así que
       // NUNCA se marca `derogadoPor` en esta rama (ni sobre el fallback
-      // ni sobre los artículos derivados del anexo).
-      const html = await buscarHtml(quitarFragmento(art.linkOriginal), cacheHtml);
+      // ni sobre los artículos derivados del anexo). Caso "(*)" + "reglamento"
+      // = REEMPLAZO (no-regresión, ver plan §6 bis / Decisión 2): el ÚNICO
+      // artículo "(*)" del decreto se sustituye por TODOS los del anexo.
+      const html = await buscarHtml(normalizarPathAnexo(art.linkOriginal), cacheHtml);
       const anexo = html ? parsearAnexoEnCualquierFormato(html) : [];
       if (anexo.length > 0) {
         for (const a of anexo) resultado.push({ ...a, origenTexto: "original", derogadoPor: null });

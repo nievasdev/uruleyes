@@ -13,7 +13,7 @@ import type { Pool } from "pg";
 import { pool } from "../db";
 import { ejecutarMigraciones } from "../migrations";
 import { buscarPendientes } from "../textos-originales";
-import { extraerDerogacion } from "../normalizar-core";
+import { extraerDerogacion, normalizarPathAnexo } from "../normalizar-core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -82,6 +82,52 @@ async function sembrar(pool: Pool): Promise<void> {
     </body></html>`],
   );
 
+  // (d) Reglamento aprobado por decreto: el artículo aprobatorio tiene TEXTO
+  // REAL (no "(*)") — caso real del decreto 200/022 (fix del bloqueo A,
+  // BUG-anexos-no-scrapeados.md §6 bis). Antes del fix esta norma era
+  // invisible para normas_afectadas (ningún artículo suyo matchea "(*)").
+  // El href trae ancla de artículo (/1) para ejercitar el recorte del "/N"
+  // (bloqueo C) en el mismo paso.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-decreto-400', 400, 'Decreto que aprueba un Reglamento', 'Apruébase el Reglamento que se adjunta como Anexo.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-decreto-400', 1, '2', 'Apruébase el Reglamento que se adjunta como Anexo.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-decreto-400', 'https://www.impo.com.uy/bases/decretos/400-2022', 'completado', $1)`,
+    [`<html><body>
+      <a name="2"></a><h4><a>Artículo 2</a></h4>
+      <pre>Apruébase el Reglamento que se adjunta como Anexo.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/decretos-reglamento/400-2022/1">Texto</a>.</pre>
+    </body></html>`],
+  );
+
+  // (e) Tratado (leyes-internacional, etiqueta "Texto de la Norma
+  // Internacional") sin ningún "(*)": fuera de alcance de ESTE PR (fase 2,
+  // ver plan §6 bis "Fuera de este PR") — no debe entrar por la rama nueva
+  // de decretos-reglamento, que está acotada por base Y por etiqueta exacta.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-ley-500', 500, 'Ley que aprueba un Acuerdo internacional', 'Apruébase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-ley-500', 1, 'Unico', 'Apruébase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-ley-500', 'https://www.impo.com.uy/bases/leyes/500-2023', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo Unico</a></h4>
+      <pre>Apruébase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/500-2023">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`],
+  );
+
   // Un documento original ya bajado ('completado'): no debe volver a pedirse.
   await pool.query(
     `INSERT INTO raw_impo_textos_originales (path, url, estado, html)
@@ -125,6 +171,68 @@ suite("buscarPendientes (integración)", () => {
     const codigo = pendientes.find(p => p.path === "/bases/codigo-ejemplo/200-2000");
     expect(codigo?.url).toBe("https://www.impo.com.uy/bases/codigo-ejemplo/200-2000");
   });
+
+  // Bloqueo A del plan: una norma SIN ningún artículo "(*)" pero con ancla
+  // "Texto" hacia un decretos-reglamento tiene que entrar en la cola —
+  // antes del fix, normas_afectadas la ignoraba por completo.
+  it("una norma sin ningún '(*)' pero con ancla de anexo (decretos-reglamento) aparece en la cola", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).toContain("/bases/decretos-reglamento/400-2022");
+  });
+
+  // Bloqueo C del plan: el path que llega a la cola de descarga viene SIN
+  // el "/N" final de ancla de artículo — si no, IMPO devolvería solo ese
+  // artículo en vez del reglamento entero.
+  it("el path del anexo de reglamento viene sin el '/N' final", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).not.toContain("/bases/decretos-reglamento/400-2022/1");
+  });
+
+  // Alcance acotado del PR: los tratados (leyes-internacional, etiqueta
+  // "Texto de la Norma Internacional") quedan fuera — fase 2 aparte.
+  it("una norma con 'Texto de la Norma Internacional' y sin '(*)' NO entra por la rama nueva", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).not.toContain("/bases/leyes-internacional/500-2023");
+  });
+});
+
+/**
+ * Paridad normalizarPathAnexo (JS, normalizar-core.ts) <-> regexp_replace
+ * (SQL de buscarPendientes, bloqueo C): las dos capas recortan el "/N" final
+ * de ancla de artículo con implementaciones DISTINTAS (una regex de Postgres,
+ * un `.replace` de JS) — si algún día divergen, la norma queda sin rellenar
+ * EN SILENCIO (mismo síntoma ya documentado para quitarFragmento con el
+ * decreto 929/988). Mismo patrón que el test de paridad de extraerDerogacion
+ * de abajo: se corre la MISMA cascada de hrefs por los dos motores y se
+ * compara el resultado.
+ */
+suite("paridad normalizarPathAnexo (JS) vs regexp_replace (SQL de buscarPendientes)", () => {
+  async function normalizarConSql(href: string): Promise<string> {
+    const r = await pool.query<{ path: string }>(
+      `SELECT regexp_replace(split_part($1::text, '#', 1), '/[0-9]+$', '') AS path`,
+      [href],
+    );
+    return r.rows[0].path;
+  }
+
+  const casos: string[] = [
+    "/bases/decretos-reglamento/200-2022/1",
+    "/bases/decretos-reglamento/161-1997_MANZANA",
+    "/bases/leyes-internacional/20196-2023",
+    "/bases/decretos-reglamento/929-1988#28",
+    "/bases/decretos-reglamento/24-2003/13",
+  ];
+
+  for (const href of casos) {
+    it(`da el mismo resultado que normalizarPathAnexo (JS) — ${href}`, async () => {
+      const porJs = normalizarPathAnexo(href);
+      const porSql = await normalizarConSql(href);
+      expect(porSql).toBe(porJs);
+    });
+  }
 });
 
 /**

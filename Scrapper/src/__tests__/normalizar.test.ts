@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, type ArticuloParseado } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -575,6 +575,100 @@ describe("rellenarTextosOriginales", () => {
 
     for (const a of resultado) expect(a.derogadoPor).toBeNull();
   });
+
+  // Caso nuevo del fix (BUG-anexos-no-scrapeados.md §6 bis, bloqueos B/C):
+  // artículo con TEXTO REAL (no "(*)") cuya nota apunta a un anexo-reglamento
+  // aparte — caso real: decreto 200/022, art. 2 ("Apruébase el Reglamento
+  // (*), el que se adjunta como Anexo"). A diferencia del caso "(*)" de
+  // arriba (que REEMPLAZA), acá el artículo aprobatorio se conserva y los
+  // artículos del anexo se agregan detrás.
+  it("artículo con texto real + link 'reglamento': conserva el aprobatorio y agrega los del anexo detrás, sin pisarlo", async () => {
+    const buscarHtmlEspia = vi.fn(async (path: string) => {
+      expect(path).toBe("/bases/decretos-reglamento/200-2022");
+      return `<html><body><pre>
+Artículo 10. Texto del artículo diez del reglamento.
+Artículo 11. Texto del artículo once del reglamento.
+Artículo 12. Texto del artículo doce del reglamento.
+</pre></body></html>`;
+    });
+
+    const articulos = [
+      art({
+        numero: "2",
+        texto: "Apruébase el Reglamento (*), el que se adjunta como Anexo.",
+        tipoLinkOriginal: "reglamento",
+        linkOriginal: "/bases/decretos-reglamento/200-2022/1",
+      }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    expect(buscarHtmlEspia).toHaveBeenCalledTimes(1);
+    // El artículo aprobatorio sigue primero, intacto.
+    expect(resultado).toHaveLength(4);
+    expect(resultado[0].numero).toBe("2");
+    expect(resultado[0].texto).toBe("Apruébase el Reglamento (*), el que se adjunta como Anexo.");
+    expect(resultado[0].origenTexto).toBe("actualizado");
+    // Los 3 del anexo van detrás, con su propio texto, sin pisar al aprobatorio.
+    expect(resultado.slice(1).map(a => a.numero)).toEqual(["10", "11", "12"]);
+    for (const a of resultado.slice(1)) {
+      expect(a.origenTexto).toBe("original");
+      expect(a.derogadoPor).toBeNull();
+    }
+    expect(resultado[1].texto).toContain("artículo diez");
+    // ordinal secuencial sin huecos en toda la norma.
+    resultado.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
+  });
+
+  // Colisión de número: el anexo trae un artículo "1" que choca con el
+  // artículo "1" del propio decreto aprobatorio — desambiguarNumero debe
+  // resolverlo (mismo mecanismo que articulosDeAnexoDesambiguados).
+  it("colisión de número entre el aprobatorio y el anexo: se desambigua, sin duplicados", async () => {
+    const buscarHtmlEspia = vi.fn(async () => `<html><body><pre>
+Artículo 1. Texto del artículo uno DEL ANEXO (no del decreto).
+Artículo 2. Texto del artículo dos del anexo.
+</pre></body></html>`);
+
+    const articulos = [
+      art({
+        numero: "1",
+        texto: "Apruébase el Reglamento (*), el que se adjunta como Anexo.",
+        tipoLinkOriginal: "reglamento",
+        linkOriginal: "/bases/decretos-reglamento/200-2022",
+      }),
+    ];
+    const resultado = await rellenarTextosOriginales(articulos, new Map(), buscarHtmlEspia);
+
+    const numeros = resultado.map(a => a.numero);
+    expect(new Set(numeros).size).toBe(numeros.length); // sin duplicados
+    expect(numeros[0]).toBe("1"); // el aprobatorio conserva su número tal cual
+    expect(numeros).toContain("1 bis"); // el "1" del anexo se desambigua
+    expect(numeros).toContain("2");
+    // El texto del "1 bis" es el del anexo, no el del decreto.
+    const unoBis = resultado.find(a => a.numero === "1 bis");
+    expect(unoBis?.texto).toContain("DEL ANEXO");
+  });
+});
+
+describe("normalizarPathAnexo", () => {
+  it("recorta el /N final de ancla de artículo", () => {
+    expect(normalizarPathAnexo("/bases/decretos-reglamento/200-2022/1"))
+      .toBe("/bases/decretos-reglamento/200-2022");
+  });
+
+  it("deja igual un path sin ancla de artículo (sufijo no numérico)", () => {
+    expect(normalizarPathAnexo("/bases/decretos-reglamento/161-1997_MANZANA"))
+      .toBe("/bases/decretos-reglamento/161-1997_MANZANA");
+  });
+
+  it("no se come el año cuando el path no trae ancla de artículo", () => {
+    expect(normalizarPathAnexo("/bases/leyes-internacional/20196-2023"))
+      .toBe("/bases/leyes-internacional/20196-2023");
+  });
+
+  it("recorta el #fragmento Y el /N final juntos", () => {
+    expect(normalizarPathAnexo("/bases/decretos-reglamento/929-1988#28"))
+      .toBe("/bases/decretos-reglamento/929-1988");
+  });
 });
 
 describe("extraerDerogacion", () => {
@@ -684,16 +778,24 @@ describe("parsearHtmlImpo — dos anexos en la misma norma no colisionan en núm
   });
 
   it("dos anexos parseables: ningún numero se repite en toda la norma", () => {
+    // Encabezados "20"/"21" (no "5"/"6"): desde el fix del bloqueo E,
+    // parsearAnexoReglamento ya NO prefija "T0-" cuando el anexo no tiene
+    // jerarquía TITULO/CAPITULO (ver normalizar-core.ts), así que sus
+    // números locales quedan pelados ("1".."10") y PODRÍAN coincidir por
+    // casualidad con encabezados de artículo bajos como "5"/"6". Eso es un
+    // choque real de fixture, no del mecanismo bajo prueba acá (que dos
+    // ANEXOS entre sí no se pisen) — se corre el encabezado para no
+    // contaminar el caso con esa colisión aparte.
     const html = `
     <html><body>
       <h2>Ley con dos anexos parseables</h2>
-      <a name="5"></a>
-      <h4><a>Artículo 5</a></h4>
+      <a name="20"></a>
+      <h4><a>Artículo 20</a></h4>
       <pre>Comuníquese, etc.</pre>
       <pre>${preConNArticulos(10)}</pre>
 
-      <a name="6"></a>
-      <h4><a>Artículo 6</a></h4>
+      <a name="21"></a>
+      <h4><a>Artículo 21</a></h4>
       <pre>Otra disposición.</pre>
       <pre>${preConNArticulos(10)}</pre>
     </body></html>`;
@@ -767,5 +869,42 @@ describe("parsearAnexoEnCualquierFormato", () => {
     expect(r).toEqual(parsearAnexoReglamento(html).articulos);
     expect(r.length).toBeGreaterThan(300);
     expect(r[0].numero).toBe("T1-1");
+  });
+
+  // Bloqueo D del plan (BUG-anexos-no-scrapeados.md §6 bis): reglamentos
+  // técnicos SIN "Artículo N" (numeración decimal propia, ej. "I.1", "2.2.1")
+  // no matchean ni la ficha estándar ni parsearAnexoReglamento — antes de
+  // este fix se devolvía [] y el contenido se perdía en silencio. Ahora cae
+  // al tercer nivel: un único artículo "Anexo" con el texto entero.
+  it("anexo técnico sin 'Artículo N' (numeración decimal, ej. decreto 603/008): un solo artículo 'Anexo' con el texto íntegro", () => {
+    const html = readFileSync(join(__dirname, "fixtures/decretos-reglamento/anexo603-2008.html"), "utf-8");
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r).toHaveLength(1);
+    expect(r[0].numero).toBe("Anexo");
+    expect(r[0].texto).toContain("MARCADOR_FIN_FIXTURE_603");
+    expect(r[0].texto).toContain("Vehículo");
+  });
+});
+
+describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)", () => {
+  // Reglamento real del decreto 200/022 (requisitos y plazos para
+  // revalidar/reconocer títulos extranjeros): a diferencia del 406/988, sus
+  // secciones son encabezados en mayúsculas ("DEFINICIONES BÁSICAS",
+  // "PROCEDIMIENTO"), no TITULO/CAPITULO — así que el prefijo "T0-" sería
+  // ruido puro (ver Decisión 1 bis del plan). Los 13 artículos van con
+  // número pelado.
+  const html = readFileSync(join(__dirname, "fixtures/decretos-reglamento/anexo200-2022.html"), "utf-8");
+
+  it("numera 1..13 con número pelado, no T0-1..T0-13", () => {
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos).toHaveLength(13);
+    expect(r.articulos.map(a => a.numero)).toEqual(
+      Array.from({ length: 13 }, (_, i) => String(i + 1))
+    );
+  });
+
+  it("el ordinal sigue siendo secuencial global sin huecos", () => {
+    const r = parsearAnexoReglamento(html);
+    r.articulos.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
   });
 });
