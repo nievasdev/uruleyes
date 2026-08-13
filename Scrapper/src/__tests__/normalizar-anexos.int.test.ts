@@ -12,7 +12,8 @@
  *    anexo PEGADO + un anexo por LINK en la misma norma (numeración
  *    desambiguada, campo transitorio `anexo` nunca persistido).
  *  - "--solo-anexos": que el SELECTOR del flag elija exactamente las normas
- *    con ancla de anexo Y documento ya bajado, sin arrastrar el resto.
+ *    con ancla de anexo (reglamento O tratado — fase 2 de BUG-anexos-no-
+ *    scrapeados.md §6 bis) Y documento ya bajado, sin arrastrar el resto.
  *
  * Aislamiento entre grupos: el segundo grupo verifica CUÁNTAS normas quedan
  * en `leyes` tras correr `--solo-anexos` (incluido un conteo global), y las
@@ -186,6 +187,20 @@ suite("normalizar({ soloAnexos: true }) — selección de --solo-anexos, integra
     </body></html>`;
   }
 
+  /**
+   * Mismo patrón que htmlConAnexo pero con la etiqueta de tratado ("Texto de
+   * la Norma Internacional") — fase 2 de BUG-anexos-no-scrapeados.md §6 bis.
+   */
+  function htmlConAnexoTratado(pathSinAncla: string): string {
+    return `<html><body>
+      <h2>Ley con tratado</h2>
+      <a name="Unico"></a>
+      <h4><a>Artículo Unico</a></h4>
+      <pre>Apruébase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="${pathSinAncla}/1">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`;
+  }
+
   const HTML_SIN_ANCLA = `<html><body>
     <h2>Ley simple sin anexo</h2>
     <a name="1"></a>
@@ -247,6 +262,22 @@ suite("normalizar({ soloAnexos: true }) — selección de --solo-anexos, integra
       html: HTML_SIN_ANCLA,
     });
 
+    // E: ancla de TRATADO (leyes-internacional) + documento 'completado' ->
+    // ELEGIBLE (fase 2, §6 bis) — cubre la segunda rama del EXISTS OR.
+    await sembrarNorma(pool, {
+      fuenteId: "parlamento-ley-104",
+      numeroLey: "104",
+      titulo: "Norma con tratado bajado",
+      url: "https://www.impo.com.uy/bases/leyes/104-2020",
+      html: htmlConAnexoTratado("/bases/leyes-internacional/104-2020"),
+      documentoAnexo: {
+        path: "/bases/leyes-internacional/104-2020",
+        url: "https://www.impo.com.uy/bases/leyes-internacional/104-2020",
+        estado: "completado",
+        html: `<html><body><pre>Artículo 1. Texto del tratado de la norma 104.</pre></body></html>`,
+      },
+    });
+
     await normalizar({ dryRun: false, soloAnexos: true });
   });
 
@@ -274,8 +305,14 @@ suite("normalizar({ soloAnexos: true }) — selección de --solo-anexos, integra
     expect(r.rows).toHaveLength(0);
   });
 
-  it("no arrastra el resto del corpus: solo la norma elegible se procesó", async () => {
+  it("selecciona la norma con ancla de tratado y documento 'completado'", async () => {
+    const r = await pool.query(`SELECT titulo FROM leyes WHERE fuente_id = 'parlamento-ley-104'`);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].titulo).toBe("Ley con tratado");
+  });
+
+  it("no arrastra el resto del corpus: solo las normas elegibles (reglamento + tratado) se procesaron", async () => {
     const r = await pool.query(`SELECT count(*)::int AS n FROM leyes`);
-    expect(r.rows[0].n).toBe(1);
+    expect(r.rows[0].n).toBe(2);
   });
 });

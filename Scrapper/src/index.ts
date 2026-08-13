@@ -38,8 +38,9 @@
  *   --solo-vacios          (con --normalizar) solo normas con algún artículo
  *                          "(*)" pendiente de rellenar con su texto original
  *   --solo-anexos          (con --normalizar) solo normas con anexo-reglamento
- *                          ya descargado en raw_impo_textos_originales (fix
- *                          BUG-anexos-no-scrapeados.md §6 quater); reemplaza
+ *                          o de tratado/acuerdo internacional ya descargado en
+ *                          raw_impo_textos_originales (fix BUG-anexos-no-
+ *                          scrapeados.md §6 quater y §6 bis fase 2); reemplaza
  *                          al UPDATE manual de fecha_normalizacion
  *   --limite=N             (con --textos/--textos-originales/--leyes-historicas)
  *                          procesa a lo sumo N

@@ -1179,6 +1179,31 @@ describe("parsearAnexoEnCualquierFormato", () => {
     expect(r[0].texto).toContain("MARCADOR_FIN_FIXTURE_603");
     expect(r[0].texto).toContain("Vehículo");
   });
+
+  // Nivel 3, nuevo: un anexo (típicamente un tratado) con "ARTÍCULO N" en
+  // mayúsculas hoy caía al artículo único (nivel 4); el nivel 2 no lo
+  // reconoce (regex estricto), así que la cascada prueba el nivel 3
+  // tolerante y SÍ lo parsea en artículos numerados.
+  it("anexo con 'ARTÍCULO N' en mayúsculas (típico de tratados) se parsea en artículos numerados, no cae a 'Anexo' único", () => {
+    const html = `<pre>
+ARTÍCULO 1. Los Estados Parte se comprometen a cooperar.
+ARTÍCULO 2. El presente convenio entrará en vigor a los 30 días.
+ARTÍCULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r[0].texto).toContain("cooperar");
+  });
+
+  it("anexo con ordinales en palabras ('ARTÍCULO PRIMERO'...) se parsea como 1, 2, 3, no cae a 'Anexo' único", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Los Estados Parte se comprometen a cooperar.
+ARTÍCULO SEGUNDO. El presente convenio entrará en vigor a los 30 días.
+ARTÍCULO TERCERO. Disposición final.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r.map(a => a.numero)).toEqual(["1", "2", "3"]);
+  });
 });
 
 describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)", () => {
@@ -1201,5 +1226,147 @@ describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)"
   it("el ordinal sigue siendo secuencial global sin huecos", () => {
     const r = parsearAnexoReglamento(html);
     r.articulos.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
+  });
+});
+
+describe("parsearAnexoReglamento — marcadoresTolerantes (nivel 3 de la cascada)", () => {
+  // Medido sobre los 1.733 tratados reales en uruleyes_anexos: de los 608
+  // que caían al artículo único, 169 usan "ARTÍCULO" en mayúsculas y 26
+  // ordinales en palabras — este nivel los recupera SIN tocar el regex
+  // estricto del nivel 2 (147 documentos no-tratado en producción dependen
+  // de que ese regex no cambie).
+  it("con el parámetro apagado (default), 'ARTÍCULO' en mayúsculas NO se reconoce", () => {
+    const html = `<pre>
+ARTÍCULO 1. Disposición inicial.
+ARTÍCULO 2. Otra disposición.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos).toHaveLength(0);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO N' en mayúsculas se parsea en artículos numerados", () => {
+    const html = `<pre>
+ARTÍCULO 1. Disposición inicial.
+ARTÍCULO 2. Otra disposición.
+ARTÍCULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r.articulos[0].texto).toContain("Disposición inicial");
+    expect(r.articulos[2].texto).toContain("Disposición final");
+  });
+
+  it("con marcadoresTolerantes, ordinales en palabras ('ARTÍCULO PRIMERO'...) se numeran 1, 2, 3", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Disposición inicial.
+ARTÍCULO SEGUNDO. Otra disposición.
+ARTÍCULO TERCERO. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+  });
+
+  it("un ordinal fuera de la tabla (ej. 'ARTÍCULO CUADRAGÉSIMO', 40) no inventa numeración", () => {
+    // NO es "ARTÍCULO TRIGÉSIMO": ese pasó a estar en la tabla (30, ver
+    // ORDINALES_SIMPLES) para soportar los compuestos 31-39 (DÉCIMO/
+    // VIGÉSIMO/TRIGÉSIMO PRIMERO..NOVENO, caso real ley 20.196).
+    const html = `<pre>
+Texto suelto sin estructura reconocible.
+ARTÍCULO CUADRAGÉSIMO. Disposición cualquiera.
+Más texto suelto.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos).toHaveLength(0);
+  });
+
+  it("no-regresión: un anexo que YA parsea en el nivel 2 (Artículo capitalizado) da el mismo resultado por parsearAnexoEnCualquierFormato aunque contenga 'ARTÍCULO' en mayúsculas en otra parte del texto (nunca llega al nivel 3)", () => {
+    // Caso real de los 147 documentos no-tratado en producción: el regex
+    // estricto del nivel 2 ya reconoce "Artículo 1"/"Artículo 2" y arma 2
+    // artículos; el texto también menciona "ARTÍCULO" en mayúsculas (una
+    // cita a otra norma dentro del cuerpo) — eso NO debe alterar el
+    // resultado porque el nivel 2 devuelve >0 y la cascada nunca prueba el
+    // nivel 3 tolerante.
+    const html = `<pre>
+Artículo 1. Esta reglamentación deroga el ARTÍCULO 5 de la norma anterior.
+Artículo 2. Disposición final.
+</pre>`;
+    const antesDelCambio = parsearAnexoReglamento(html).articulos;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r).toEqual(antesDelCambio);
+    expect(r.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r[0].texto).toContain("ARTÍCULO 5");
+  });
+
+  // Caso real: el Acuerdo Marco del MERCOSUR (ley 20.196) usa ordinales
+  // compuestos ("ARTÍCULO DÉCIMO PRIMERO", "ARTÍCULO DÉCIMO SEGUNDO"). Antes
+  // del soporte de compuestos, el regex solo matcheaba "DÉCIMO" (10) y
+  // dejaba "PRIMERO"/"SEGUNDO" colgando al principio del cuerpo del
+  // artículo vecino, que además terminaba desambiguado como "10 bis"/
+  // "10 ter" en vez de 11/12 — un abogado no cita "artículo 10 bis".
+  it("con marcadoresTolerantes, 'ARTÍCULO DÉCIMO PRIMERO'/'DÉCIMO SEGUNDO' dan los artículos 11 y 12, sin arrastrar 'PRIMERO'/'SEGUNDO' al cuerpo", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+ARTÍCULO DÉCIMO SEGUNDO. Denuncia. Las Partes podrán denunciar.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11", "12"]);
+    // La mitad del bug: el cuerpo del artículo 11 NO puede arrancar con la
+    // palabra "PRIMERO" (que antes quedaba colgada del ordinal compuesto sin
+    // reconocer), ni el del 12 con "SEGUNDO".
+    expect(r.articulos[0].texto.startsWith("PRIMERO")).toBe(false);
+    expect(r.articulos[1].texto.startsWith("SEGUNDO")).toBe(false);
+    expect(r.articulos[0].texto).toContain("Revisión");
+    expect(r.articulos[1].texto).toContain("Denuncia");
+  });
+
+  it("con marcadoresTolerantes, una secuencia realista de tratado (DÉCIMO, DÉCIMO PRIMERO, DÉCIMO SEGUNDO) da 10, 11, 12 sin ningún 'bis'", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO. Entrada en vigor. El presente Acuerdo entrará en vigor.
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+ARTÍCULO DÉCIMO SEGUNDO. Denuncia. Las Partes podrán denunciar.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["10", "11", "12"]);
+    expect(r.articulos.some(a => a.numero.includes("bis"))).toBe(false);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO VIGÉSIMO PRIMERO' da el artículo 21", () => {
+    const html = `<pre>
+ARTÍCULO VIGÉSIMO PRIMERO. Disposición cualquiera.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["21"]);
+  });
+
+  it("con marcadoresTolerantes, la variante sin tilde ('DECIMO PRIMERO') y la pegada ('DECIMOPRIMERO') dan ambas el artículo 11", () => {
+    const htmlSinTilde = `<pre>
+ARTICULO DECIMO PRIMERO. Disposición cualquiera.
+</pre>`;
+    const htmlPegado = `<pre>
+ARTICULO DECIMOPRIMERO. Disposición cualquiera.
+</pre>`;
+    expect(parsearAnexoReglamento(htmlSinTilde, { marcadoresTolerantes: true }).articulos.map(a => a.numero)).toEqual(["11"]);
+    expect(parsearAnexoReglamento(htmlPegado, { marcadoresTolerantes: true }).articulos.map(a => a.numero)).toEqual(["11"]);
+  });
+
+  it("no-regresión: 'UNDÉCIMO' sigue dando 11 y los ordinales simples (PRIMERO..DÉCIMO) siguen igual", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Uno.
+ARTÍCULO DÉCIMO. Diez.
+ARTÍCULO UNDÉCIMO. Once, forma alternativa.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "10", "11"]);
+  });
+
+  it("no-regresión del nivel 2: un anexo con 'Artículo 1'/'Artículo 2' en minúscula da exactamente lo mismo que antes del soporte de compuestos", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r.articulos[0].texto).toContain("Disposición inicial");
+    expect(r.articulos[1].texto).toContain("Disposición final");
   });
 });

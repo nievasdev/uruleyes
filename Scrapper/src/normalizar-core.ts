@@ -449,7 +449,152 @@ export function desambiguarNumero(numero: string, usados: Set<string>): string {
  * CITACIÓN: `a.numero = $2` devolvería 2 filas si dos artículos comparten
  * número dentro de la misma norma.
  */
-export function parsearAnexoReglamento(html: string): { articulos: ArticuloParseado[] } {
+export interface OpcionesAnexoReglamento {
+  /**
+   * Amplía SOLO la alternativa de "artículo" del regex de marcadores (ver
+   * RE_MARCADOR_TOLERANTE) para reconocer además "ARTÍCULO"/"ARTICULO" en
+   * MAYÚSCULAS y ordinales en palabras ("ARTÍCULO PRIMERO" -> 1, ver
+   * ORDINALES_EN_PALABRAS). Apagado por defecto: el nivel 2 de la cascada de
+   * `parsearAnexoEnCualquierFormato` sigue comportándose exactamente igual
+   * que hoy. Pensado para usarse SOLO como nivel 3, nuevo, de esa cascada —
+   * nunca en el nivel 2 mismo — porque ampliar el regex por defecto movería
+   * 147 documentos NO-tratado (reglamentos, códigos) que hoy YA parsean bien
+   * con el regex estricto y están en producción (ver el comentario de
+   * `parsearAnexoEnCualquierFormato`).
+   */
+  marcadoresTolerantes?: boolean;
+}
+
+/**
+ * Ordinales en palabras -> número, para el marcador tolerante de artículo
+ * (ver `OpcionesAnexoReglamento.marcadoresTolerantes`). Medido sobre los
+ * 1.733 tratados reales ya descargados en `uruleyes_anexos`: cubre los 26
+ * casos que usan ordinal en vez de dígito. Un ordinal fuera de esta tabla
+ * (ej. "CUADRAGÉSIMO") deliberadamente NO tiene entrada — no se inventa
+ * numeración, ver `parsearAnexoReglamento`.
+ */
+const ORDINALES_SIMPLES: Record<string, number> = {
+  PRIMERO: 1,
+  SEGUNDO: 2,
+  TERCERO: 3,
+  CUARTO: 4,
+  QUINTO: 5,
+  SEXTO: 6,
+  SEPTIMO: 7,
+  SÉPTIMO: 7,
+  OCTAVO: 8,
+  NOVENO: 9,
+  DECIMO: 10,
+  DÉCIMO: 10,
+  UNDECIMO: 11,
+  UNDÉCIMO: 11,
+  DUODECIMO: 12,
+  DUODÉCIMO: 12,
+  DECIMOTERCERO: 13,
+  DECIMOCUARTO: 14,
+  DECIMOQUINTO: 15,
+  DECIMOSEXTO: 16,
+  DECIMOSEPTIMO: 17,
+  DECIMOSÉPTIMO: 17,
+  DECIMOCTAVO: 18,
+  DECIMOOCTAVO: 18,
+  DECIMONOVENO: 19,
+  VIGESIMO: 20,
+  VIGÉSIMO: 20,
+  TRIGESIMO: 30,
+  TRIGÉSIMO: 30,
+};
+
+// Unidades (1-9) que se combinan con una decena ("DÉCIMO PRIMERO" = 10+1,
+// "VIGÉSIMO SEGUNDO" = 20+2, etc). Con y sin tilde donde aplica (SEPTIMO):
+// misma dualidad que ya tenía ORDINALES_SIMPLES para el 7.
+const UNIDADES_ORDINALES: Array<[nombre: string, valor: number]> = [
+  ["PRIMERO", 1],
+  ["SEGUNDO", 2],
+  ["TERCERO", 3],
+  ["CUARTO", 4],
+  ["QUINTO", 5],
+  ["SEXTO", 6],
+  ["SEPTIMO", 7],
+  ["SÉPTIMO", 7],
+  ["OCTAVO", 8],
+  ["NOVENO", 9],
+];
+
+// Decenas compuestas: 10, 20 y 30 (con y sin tilde). No incluye 40+ porque
+// no se midió ningún caso real que las use (ver comentario de
+// ORDINALES_SIMPLES) — un ordinal fuera de esta lista se sigue ignorando.
+const DECENAS_ORDINALES: Array<[nombre: string, valor: number]> = [
+  ["DECIMO", 10],
+  ["DÉCIMO", 10],
+  ["VIGESIMO", 20],
+  ["VIGÉSIMO", 20],
+  ["TRIGESIMO", 30],
+  ["TRIGÉSIMO", 30],
+];
+
+/**
+ * Ordinales compuestos (11-19, 21-29, 31-39) generados como decena+unidad,
+ * en sus dos formas: separadas por espacio ("DECIMO PRIMERO", como aparece
+ * en el Acuerdo Marco del MERCOSUR, ley 20.196: "ARTÍCULO DÉCIMO PRIMERO") y
+ * pegadas ("DECIMOPRIMERO", como ya traían 13-19 en ORDINALES_SIMPLES).
+ * Generado en vez de tipeado a mano para no repetir a mano las 6
+ * combinaciones de tilde × 10 unidades × 2 formas por cada decena (120
+ * entradas) con el riesgo de tipeo que eso implica.
+ */
+const ORDINALES_COMPUESTOS: Record<string, number> = {};
+for (const [decNombre, decValor] of DECENAS_ORDINALES) {
+  for (const [uniNombre, uniValor] of UNIDADES_ORDINALES) {
+    ORDINALES_COMPUESTOS[`${decNombre} ${uniNombre}`] = decValor + uniValor;
+    ORDINALES_COMPUESTOS[`${decNombre}${uniNombre}`] = decValor + uniValor;
+  }
+}
+
+const ORDINALES_EN_PALABRAS: Record<string, number> = {
+  ...ORDINALES_SIMPLES,
+  ...ORDINALES_COMPUESTOS,
+};
+
+/**
+ * Alternativa de regex para el ordinal en palabras del marcador tolerante,
+ * construida a partir de las claves de ORDINALES_EN_PALABRAS (el espacio
+ * interno de las formas compuestas se vuelve `[ \t]+`, para tolerar más de
+ * un espacio/tab en el <pre> de origen).
+ *
+ * CRÍTICO — orden de las alternativas: en una alternancia de regex gana la
+ * PRIMERA alternativa que matchea. Si "DECIMO" (simple) fuera antes que
+ * "DECIMO PRIMERO" (compuesto), el motor pararía en "DECIMO" y jamás
+ * probaría la forma compuesta — exactamente el bug real (ley 20.196: quedaba
+ * "10 (Anexo)" con "PRIMERO" colgando al principio del cuerpo del artículo
+ * siguiente, en vez de "11"). Por eso las claves se ordenan por LONGITUD
+ * DESCENDENTE antes de armar la alternancia: las formas compuestas (más
+ * largas) siempre se evalúan antes que sus decenas simples. Si alguien
+ * agrega ordinales a mano en el futuro sin pasar por este `.sort`, este
+ * bug puede volver a aparecer en silencio.
+ */
+const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
+  .sort((a, b) => b.length - a.length)
+  .map((clave) => clave.replace(/ /g, "[ \\t]+"))
+  .join("|");
+
+const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°]?\.?)/gm;
+
+// Mismo regex que RE_MARCADOR, con la alternativa de artículo ampliada para
+// aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (grupo 3, dígitos) y ordinales
+// en palabras, simples o compuestos (grupo 4, resuelto vía
+// ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA). Solo se usa cuando
+// `marcadoresTolerantes` está activo — ver `OpcionesAnexoReglamento`.
+const RE_MARCADOR_TOLERANTE = new RegExp(
+  "^[ \\t]*(?:T[ÍI]TULO\\s+([IVXLCDM]+)|CAP[ÍI]TULO\\s+([IVXLCDM]+|\\d+)|" +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(\\d+)[º°]?\\.?|" +
+    `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?)`,
+  "gm",
+);
+
+export function parsearAnexoReglamento(
+  html: string,
+  opciones?: OpcionesAnexoReglamento,
+): { articulos: ArticuloParseado[] } {
   const $ = cheerio.load(html);
 
   // Todo el articulado vive en <pre> "de cuerpo" (no ".italica", que son
@@ -462,14 +607,32 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
   });
   const texto = partes.join("\n");
 
-  const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°]?\.?)/gm;
+  const tolerante = opciones?.marcadoresTolerantes ?? false;
+  const re = tolerante ? new RegExp(RE_MARCADOR_TOLERANTE) : new RegExp(RE_MARCADOR);
 
-  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo" }
+  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo"; numeroPalabra?: number }
   const marcadores: Marcador[] = [];
   let m: RegExpExecArray | null;
-  while ((m = RE_MARCADOR.exec(texto)) !== null) {
-    const tipo = m[1] !== undefined ? "titulo" : m[2] !== undefined ? "capitulo" : "articulo";
-    marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo });
+  while ((m = re.exec(texto)) !== null) {
+    if (m[1] !== undefined) {
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "titulo" });
+    } else if (m[2] !== undefined) {
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "capitulo" });
+    } else if (m[3] !== undefined) {
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo" });
+    } else if (m[4] !== undefined) {
+      // Ordinal en palabras: solo cuenta como marcador si está en la tabla —
+      // uno desconocido (ej. "TRIGÉSIMO") se descarta en silencio, sin
+      // inventar numeración; el texto queda dentro del cuerpo del artículo
+      // vecino (o cae al fallback si no queda ningún marcador válido).
+      // Normaliza espacios/tabs internos a un solo espacio (la clave de la
+      // tabla usa exactamente un espacio para las formas compuestas, ver
+      // ALTERNATIVA_ORDINAL_PALABRA) antes de buscar en la tabla.
+      const numeroPalabra = ORDINALES_EN_PALABRAS[m[4].replace(/[ \t]+/g, " ")];
+      if (numeroPalabra !== undefined) {
+        marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo", numeroPalabra });
+      }
+    }
   }
 
   const articulos: ArticuloParseado[] = [];
@@ -499,7 +662,10 @@ export function parsearAnexoReglamento(html: string): { articulos: ArticuloParse
     const cuerpo = limpiarTexto(texto.slice(marcador.fin, finCuerpo));
     if (!cuerpo) continue;
 
-    const localNum = texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
+    const localNum =
+      marcador.numeroPalabra !== undefined
+        ? String(marcador.numeroPalabra)
+        : texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
     // Sin jerarquía TITULO/CAPITULO (tituloOrdinal === 0, nunca se vio un
     // marcador TITULO) el prefijo "T0-" es ruido puro: nadie busca ni cita
     // "artículo T0-11" (caso real: el Reglamento del decreto 200/022, cuyas
@@ -642,8 +808,23 @@ export function normalizarPathAnexo(href: string): string {
  *      caso de los códigos (codigo-ninez-adolescencia, codigo-aduanero, …).
  *      parsearHtmlImpo ya lo resuelve.
  *   2. Texto plano con jerarquía TITULO/CAPITULO/Artículo N reconocible por
- *      parsearAnexoReglamento (decretos-reglamento, ej. 406/988, 200/022).
- *   3. Reglamentos técnicos SIN "Artículo N" (numeración decimal propia,
+ *      parsearAnexoReglamento (decretos-reglamento, ej. 406/988, 200/022) con
+ *      su regex ESTRICTO (Art[íi]culo/Art. + dígitos, minúscula/capitalizado).
+ *   3. Mismo parser que el nivel 2, pero con marcadores "tolerantes"
+ *      (`marcadoresTolerantes: true`, ver `OpcionesAnexoReglamento`): acepta
+ *      además "ARTÍCULO"/"ARTICULO" en MAYÚSCULAS y ordinales en palabras
+ *      ("ARTÍCULO PRIMERO" -> 1). Nivel separado — y no una ampliación del
+ *      regex del nivel 2 — porque de los 1.733 tratados reales medidos en
+ *      `uruleyes_anexos`, 608 caían antes al nivel 4 (artículo único); de
+ *      esos, 169 usan "ARTÍCULO" en mayúsculas y 26 usan ordinales en
+ *      palabras. Pero el regex estricto del nivel 2 NO se puede tocar
+ *      directamente: hay 166 documentos NO-tratado (reglamentos, códigos)
+ *      que también contienen "ARTÍCULO" en mayúsculas, de los cuales 147 YA
+ *      parsean bien hoy con el regex estricto y están en producción —
+ *      ampliarlo ahí los cambiaría. Insertar el nivel tolerante DESPUÉS del
+ *      nivel 2 (solo se prueba si el nivel 2 dio `[]`) garantiza que esos 147
+ *      documentos nunca lo alcanzan.
+ *   4. Reglamentos técnicos SIN "Artículo N" (numeración decimal propia,
  *      ej. "I.1", "2.2.1" — medido: 603/2008 y 161/1997_MANZANA): ningún
  *      parser de articulado los reconoce, así que se preserva el texto
  *      entero de los <pre> "de cuerpo" (no `.italica`, que son notas) como
@@ -651,7 +832,7 @@ export function normalizarPathAnexo(href: string): string {
  *      para anexos pegados sin <h4> propio.
  * Se prueba cada nivel en orden porque son cada vez menos estructurados;
  * solo se cae al siguiente si el anterior no encontró NINGÚN artículo. El
- * nivel 3 solo devuelve `[]` cuando el documento está genuinamente vacío de
+ * nivel 4 solo devuelve `[]` cuando el documento está genuinamente vacío de
  * texto — nunca se descarta contenido en silencio.
  */
 export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[] {
@@ -660,6 +841,9 @@ export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[]
 
   const plano = parsearAnexoReglamento(html);
   if (plano.articulos.length > 0) return plano.articulos;
+
+  const tolerante = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+  if (tolerante.articulos.length > 0) return tolerante.articulos;
 
   const $ = cheerio.load(html);
   const partes: string[] = [];

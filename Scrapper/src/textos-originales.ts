@@ -87,11 +87,34 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       -- normas_afectadas y el anexo nunca se bajaba. Alcance ACOTADO a
       -- decretos-reglamento con la etiqueta "Texto" exacta (cerrada con
       -- </a>, sin "de la Norma Internacional" ni "/imagen" — ver el filtro
-      -- de la etiqueta en la rama "paths" de abajo, mismo criterio):
-      -- tratados y escaneos quedan fuera de este PR.
+      -- de la etiqueta en la rama "paths" de abajo, mismo criterio). Los
+      -- tratados tienen su propia rama, más abajo; los escaneos siguen fuera
+      -- de alcance.
       SELECT t.fuente_id, t.html
       FROM raw_impo_textos_leyes t
       WHERE t.html ~ 'href="/bases/decretos-reglamento/[^"#]+"[^>]*>[[:space:]]*Texto</a>'
+      UNION ALL
+      -- Tratados y acuerdos internacionales (fase 2 de BUG-anexos-no-scrapeados.md
+      -- §6 bis): el articulado real vive en un anexo aparte referenciado por la
+      -- nota "Texto de la Norma Internacional", en tres bases (leyes-
+      -- internacional, decretos-internacional, decretos-ley-internacional). La
+      -- CTE "paths" de abajo YA los venía capturando — su regex de la etiqueta
+      -- "Texto" no cierra la etiqueta, y "Texto de la Norma Internacional"
+      -- empieza con "Texto" — así que el ÚNICO bloqueo era que estas normas
+      -- nunca entraban a normas_afectadas (la medición previa que las declaraba
+      -- "no sirven" era del parser PRE-fix del Bloqueo A/D y ya no aplica). Se
+      -- re-midió hoy corriendo parsearAnexoEnCualquierFormato (SIN TOCAR) sobre
+      -- 24 tratados reales bajados de IMPO: 14 parsean con numeración limpia
+      -- (1, 2, 3…), 6 caen al artículo único "Anexo" (texto preservado y
+      -- buscable — el fallback del Bloqueo D, PR #37) y 4 quedan con el prefijo
+      -- "T0C1-…" (funcional pero feo de citar, ver la nota de esa regla en
+      -- normalizar-core.ts) — 0 pierden texto. Por eso alcanza con habilitar la
+      -- descarga acá: no hizo falta tocar ningún parser. Etiqueta cerrada con
+      -- </a> por el mismo motivo que la rama de reglamentos: sin cerrar coaría
+      -- variantes como "Texto/imagen" (los escaneos, fuera de alcance).
+      SELECT t.fuente_id, t.html
+      FROM raw_impo_textos_leyes t
+      WHERE t.html ~ 'href="/bases/(leyes|decretos|decretos-ley)-internacional/[^"#]+"[^>]*>[[:space:]]*Texto de la Norma Internacional</a>'
     ),
     paths AS (
       -- "*-originales": documento original, con ancla /N de artículo.

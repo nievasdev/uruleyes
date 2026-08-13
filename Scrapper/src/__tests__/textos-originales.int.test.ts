@@ -107,9 +107,11 @@ async function sembrar(pool: Pool): Promise<void> {
   );
 
   // (e) Tratado (leyes-internacional, etiqueta "Texto de la Norma
-  // Internacional") sin ningún "(*)": fuera de alcance de ESTE PR (fase 2,
-  // ver plan §6 bis "Fuera de este PR") — no debe entrar por la rama nueva
-  // de decretos-reglamento, que está acotada por base Y por etiqueta exacta.
+  // Internacional") sin ningún "(*)": fase 2 de BUG-anexos-no-scrapeados.md
+  // §6 bis — la medición previa que los declaraba "fuera de alcance" era del
+  // parser PRE-fix; ya no aplica (ver comentario largo en textos-
+  // originales.ts). El href trae ancla de artículo (/1) para ejercitar el
+  // mismo recorte del "/N" que el caso (d).
   await pool.query(
     `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
      VALUES ('parlamento-ley-500', 500, 'Ley que aprueba un Acuerdo internacional', 'Apruébase el Acuerdo que se adjunta.', 'completo')`,
@@ -124,7 +126,90 @@ async function sembrar(pool: Pool): Promise<void> {
     [`<html><body>
       <a name="1"></a><h4><a>Artículo Unico</a></h4>
       <pre>Apruébase el Acuerdo que se adjunta.</pre>
-      <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/500-2023">Texto de la Norma Internacional</a>.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/500-2023/1">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`],
+  );
+
+  // (f) Tratado vía decretos-internacional — misma etiqueta, otra base de la
+  // familia (el decreto ratifica el acuerdo en vez de la ley). Path distinto
+  // del de (f2) para no pisarse con el caso "ya completado" de más abajo.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-decreto-600', 600, 'Decreto que ratifica un Acuerdo internacional', 'Ratifícase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-decreto-600', 1, '1', 'Ratifícase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-decreto-600', 'https://www.impo.com.uy/bases/decretos/600-2023', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo 1</a></h4>
+      <pre>Ratifícase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/decretos-internacional/600-2023">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`],
+  );
+
+  // (f2) Tratado vía decretos-internacional cuyo documento YA está bajado
+  // ('completado') — path DISTINTO de (f) para no pisarse con el caso
+  // pendiente de arriba.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-decreto-650', 650, 'Decreto que ratifica un Acuerdo ya bajado', 'Ratifícase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-decreto-650', 1, '1', 'Ratifícase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-decreto-650', 'https://www.impo.com.uy/bases/decretos/650-2023', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo 1</a></h4>
+      <pre>Ratifícase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/decretos-internacional/650-2023">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`],
+  );
+
+  // (g) Tratado vía decretos-ley-internacional — tercera base de la familia.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-decreto-ley-700', 700, 'Decreto-Ley que aprueba un Acuerdo internacional', 'Apruébase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-decreto-ley-700', 1, '1', 'Apruébase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-decreto-ley-700', 'https://www.impo.com.uy/bases/decretos-ley/700-1975', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo 1</a></h4>
+      <pre>Apruébase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/decretos-ley-internacional/700-1975">Texto de la Norma Internacional</a>.</pre>
+    </body></html>`],
+  );
+
+  // (h) Escaneo de un tratado: ancla "Texto/imagen" (etiqueta que EMPIEZA con
+  // "Texto" pero no es "Texto de la Norma Internacional" — no debe colar por
+  // la rama nueva, mismo criterio de etiqueta cerrada que la rama de
+  // reglamentos).
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-ley-800', 800, 'Ley que aprueba un Acuerdo escaneado', 'Apruébase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-ley-800', 1, 'Unico', 'Apruébase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-ley-800', 'https://www.impo.com.uy/bases/leyes/800-2023', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo Unico</a></h4>
+      <pre>Apruébase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/800-2023">Texto/imagen</a>.</pre>
     </body></html>`],
   );
 
@@ -132,6 +217,13 @@ async function sembrar(pool: Pool): Promise<void> {
   await pool.query(
     `INSERT INTO raw_impo_textos_originales (path, url, estado, html)
      VALUES ('/bases/leyes-originales/100-2000', 'https://www.impo.com.uy/bases/leyes-originales/100-2000', 'completado', '<html></html>')`,
+  );
+
+  // El tratado (f2) ya bajado -> no debe volver a pedirse (mismo chequeo que
+  // el caso (a), pero por la rama nueva).
+  await pool.query(
+    `INSERT INTO raw_impo_textos_originales (path, url, estado, html)
+     VALUES ('/bases/decretos-internacional/650-2023', 'https://www.impo.com.uy/bases/decretos-internacional/650-2023', 'completado', '<html></html>')`,
   );
 }
 
@@ -190,12 +282,42 @@ suite("buscarPendientes (integración)", () => {
     expect(paths).not.toContain("/bases/decretos-reglamento/400-2022/1");
   });
 
-  // Alcance acotado del PR: los tratados (leyes-internacional, etiqueta
-  // "Texto de la Norma Internacional") quedan fuera — fase 2 aparte.
-  it("una norma con 'Texto de la Norma Internacional' y sin '(*)' NO entra por la rama nueva", async () => {
+  // Fase 2 de BUG-anexos-no-scrapeados.md §6 bis: un tratado (etiqueta "Texto
+  // de la Norma Internacional") sin ningún "(*)" entra por la rama nueva,
+  // igual que el reglamento del caso (d) — y con el "/N" final recortado.
+  it("un tratado (leyes-internacional) sin '(*)' entra por la rama nueva, con el '/N' recortado", async () => {
     const pendientes = await buscarPendientes();
     const paths = pendientes.map(p => p.path);
-    expect(paths).not.toContain("/bases/leyes-internacional/500-2023");
+    expect(paths).toContain("/bases/leyes-internacional/500-2023");
+    expect(paths).not.toContain("/bases/leyes-internacional/500-2023/1");
+  });
+
+  // Cubre las tres bases de la familia "-internacional".
+  it("un tratado vía decretos-internacional entra por la rama nueva", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).toContain("/bases/decretos-internacional/600-2023");
+  });
+
+  it("un tratado vía decretos-ley-internacional entra por la rama nueva", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).toContain("/bases/decretos-ley-internacional/700-1975");
+  });
+
+  // El tratado (f2) ya está 'completado' -> no debe volver a pedirse.
+  it("un tratado ya completado no vuelve a aparecer en la cola", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).not.toContain("/bases/decretos-internacional/650-2023");
+  });
+
+  // Un escaneo ("Texto/imagen") NO debe colar: la etiqueta tiene que ser
+  // "Texto de la Norma Internacional" exacta, cerrada con </a>.
+  it("no cuela un escaneo con etiqueta 'Texto/imagen'", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).not.toContain("/bases/leyes-internacional/800-2023");
   });
 });
 
