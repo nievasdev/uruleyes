@@ -665,29 +665,166 @@ const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
 // "Artículo 27 bis a que asuma competencia..." son texto legítimo, y
 // tolerarla se comería la "a" del cuerpo. Medido: 5 casos, todos legítimos.
 // No "simplificar" quitando el lookahead ni el signo de interrogación.
-const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°ª]?\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?)/gm;
+//
+const VALORES_ROMANOS: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+
+/**
+ * Convierte un numeral romano ("I", "XLII", "MCMXCIV") a su valor entero,
+ * regla sustractiva incluida (IV=4, IX=9, XL=40, XC=90, CD=400, CM=900):
+ * si un símbolo vale menos que el que le sigue, se resta en vez de sumar.
+ * Función pura, solo para DECIDIR ORDEN (ver `filtrarCitasRomanasAisladas`
+ * más abajo) — el `numero` que se persiste sigue siendo el romano TAL CUAL
+ * vino en el documento, nunca este valor convertido.
+ */
+export function romanoANumero(romano: string): number {
+  let total = 0;
+  for (let i = 0; i < romano.length; i++) {
+    const actual = VALORES_ROMANOS[romano[i]];
+    const siguiente = i + 1 < romano.length ? VALORES_ROMANOS[romano[i + 1]] : 0;
+    total += actual < siguiente ? -actual : actual;
+  }
+  return total;
+}
+
+// Alternativa de artículo con NUMERACIÓN ROMANA ("Artículo V", "Artículo
+// XLII"): la usan los tratados internacionales y muchas leyes viejas —
+// medido sobre los 6.650 documentos de `raw_impo_textos_originales`
+// (`uruleyes_anexos`): 306 documentos tienen 3+ ocurrencias de "Artículo
+// <romano>", sumando 4.494 artículos hoy no reconocidos (2.190 en
+// MAYÚSCULAS, "ARTICULO V", y 2.304 capitalizado, "Artículo V" — de ahí que
+// la alternativa se agregue en LOS DOS regex, no solo en el tolerante: la
+// grafía capitalizada pasa por este regex estricto). El número se captura
+// TAL CUAL vino ("I", "XLII"), nunca se convierte a arábigo (ver
+// `desambiguarNumero`/citación IMPO). El lookahead negativo
+// `(?![A-Za-z...]|\.?\d)`, evaluado ANTES de consumir el ordinal/punto
+// opcional, descarta dos falsos positivos reales del corpus: una palabra
+// que empieza con letras romanas ("Artículo Vigésimo" — sin esto "V"
+// matchearía y dejaría "igésimo" colgando; ya cubierto por la alternativa de
+// ordinales en palabras) y la numeración decimal ("Artículo I.1" — sin
+// el `\.?\d` en el lookahead, "I" matchearía y ".1" quedaría pegado al
+// cuerpo del artículo siguiente). El anclaje a principio de línea
+// (`^[ \t]*`, ya presente) es lo que evita que una letra romana suelta en
+// medio de un párrafo ("...el punto V del anexo...") dispare esta
+// alternativa. Ver MIN_ARTICULOS_ROMANOS más abajo: por debajo de 3
+// ocurrencias en el documento, estos marcadores NO se usan para cortar el
+// texto (son casi seguro citas, no encabezados de artículo).
+//
+// Todos los grupos de captura son NOMBRADOS (en vez de posicionales, `m[N]`)
+// a propósito: RE_MARCADOR y RE_MARCADOR_TOLERANTE tienen distinta cantidad
+// de alternativas (el tolerante suma ordinales en palabras + el fallback
+// "articulo-desconocido"), así que la MISMA posición numérica significa cosas
+// distintas en cada uno — un error fácil de cometer en silencio si el bucle
+// de marcadores (más abajo) leyera `m[4]` sin saber cuál de los dos regex
+// generó el match. Con nombres, `m.groups?.artRomano` significa lo mismo
+// sin importar cuál de los dos regex matcheó.
+const RE_MARCADOR =
+  /^[ \t]*(?:T[ÍI]TULO\s+(?<titulo>[IVXLCDM]+)|CAP[ÍI]TULO\s+(?<capitulo>[IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(?:(?<artDigito>\d+)[º°ª]?\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?|(?<artRomano>[IVXLCDM]+)(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]|\.?\d)[º°]?\.?))/gm;
 
 // Mismo regex que RE_MARCADOR, con la alternativa de artículo ampliada para
-// aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (grupo 3, dígitos), ordinales
-// en palabras conocidos, simples o compuestos (grupo 4, resuelto vía
-// ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA), y — grupo 5, al
-// final, solo alcanzado cuando el grupo 4 NO matcheó nada — un ordinal en
-// palabras DESCONOCIDO (una o dos palabras en MAYÚSCULAS tras "Artículo",
-// ej. "ARTÍCULO CENTÉSIMO"): no se resuelve a ningún número (no está en la
-// tabla), pero SÍ cuenta como marcador — ver el bucle de marcadores más
-// abajo, tipo "articulo-desconocido" — para que el tramo de texto que sigue
-// no quede tragado por el cuerpo del artículo anterior. Solo se usa cuando
-// `marcadoresTolerantes` está activo — ver `OpcionesAnexoReglamento`. El
-// grupo de dígitos también tolera "1.o"/"1.º"/"1.ª" (ver comentario de
-// RE_MARCADOR); las alternativas de ordinales en palabras (grupos 4 y 5) no
-// necesitan este ajuste.
+// aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (`artDigito`), ordinales en
+// palabras conocidos, simples o compuestos (`artPalabra`, resuelto vía
+// ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA), numeración romana
+// (`artRomano`, ver el comentario de RE_MARCADOR — TAL CUAL, sin convertir)
+// y — al final, solo alcanzado cuando ninguna de las anteriores matcheó —
+// un ordinal en palabras DESCONOCIDO (`artDesconocido`: una o dos palabras
+// en MAYÚSCULAS tras "Artículo", ej. "ARTÍCULO CENTÉSIMO"): no se resuelve a
+// ningún número (no está en la tabla), pero SÍ cuenta como marcador — ver el
+// bucle de marcadores más abajo, tipo "articulo-desconocido" — para que el
+// tramo de texto que sigue no quede tragado por el cuerpo del artículo
+// anterior. Solo se usa cuando `marcadoresTolerantes` está activo — ver
+// `OpcionesAnexoReglamento`. El grupo de dígitos también tolera
+// "1.o"/"1.º"/"1.ª" (ver comentario de RE_MARCADOR); las alternativas de
+// ordinales en palabras y de romanos no necesitan ese ajuste.
+//
+// ORDEN de las alternativas — CRÍTICO (alternancia de regex: gana la
+// primera que matchea, aun con grupos nombrados): dígitos y
+// ordinales-en-palabras van primero (sin cambios respecto de antes de
+// agregar romanos); romanos va DESPUÉS de esas dos, para no competir con
+// ellas donde ya ganan (p. ej. "Artículo Vigésimo" lo resuelve la
+// alternativa de palabras si "V..." también intentara romanos — en la
+// práctica el lookahead de romanos ya lo rechaza solo, pero el orden es la
+// red de seguridad); y romanos va ANTES de la alternativa
+// "articulo-desconocido" (1-2 palabras en MAYÚSCULAS) porque un romano
+// suelto como "V" o "XII" es, sintácticamente, también "1-2 palabras en
+// MAYÚSCULAS" — sin este orden, "desconocido" se comería los romanos.
 const RE_MARCADOR_TOLERANTE = new RegExp(
-  "^[ \\t]*(?:T[ÍI]TULO\\s+([IVXLCDM]+)|CAP[ÍI]TULO\\s+([IVXLCDM]+|\\d+)|" +
-    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(\\d+)[º°ª]?\\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?|" +
-    `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?|` +
-    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+([A-ZÁÉÍÓÚÜÑ]+(?:[ \\t]+[A-ZÁÉÍÓÚÜÑ]+)?)(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))",
+  "^[ \\t]*(?:T[ÍI]TULO\\s+(?<titulo>[IVXLCDM]+)|CAP[ÍI]TULO\\s+(?<capitulo>[IVXLCDM]+|\\d+)|" +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(?<artDigito>\\d+)[º°ª]?\\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?|" +
+    `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(?<artPalabra>${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?|` +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(?<artRomano>[IVXLCDM]+)(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]|\\.?\\d)[º°]?\\.?|" +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(?<artDesconocido>[A-ZÁÉÍÓÚÜÑ]+(?:[ \\t]+[A-ZÁÉÍÓÚÜÑ]+)?)(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))",
   "gm",
 );
+
+// Umbral de ocurrencias de "Artículo <romano>" en un mismo documento para
+// tratarlas como marcadores de artículo real en vez de CITAS dentro del
+// cuerpo de otro artículo (ej. "...conforme al Artículo V del presente
+// Acuerdo..."). Medido sobre los 306 documentos con 3+ ocurrencias
+// (4.494 artículos): 35 documentos adicionales tienen solo 1-2 ocurrencias
+// (45 en total) y son casi con seguridad citas — partir el texto ahí
+// rompería un artículo real en dos. Mismo criterio que
+// UMBRAL_ENCABEZADOS_ANEXO (más arriba, `esPreDeAnexo`): un puñado de
+// menciones sueltas es normal en un documento real; una decena o más solo
+// se explica por ser el propio articulado.
+const MIN_ARTICULOS_ROMANOS = 3;
+
+interface Marcador {
+  inicio: number;
+  fin: number;
+  tipo: "titulo" | "capitulo" | "articulo" | "articulo-romano" | "articulo-desconocido";
+  numeroPalabra?: number;
+  numeral?: string;
+}
+
+/**
+ * Filtra CITAS AISLADAS de artículos romanos dentro de un documento cuyo
+ * articulado romano SÍ es real (ya pasó MIN_ARTICULOS_ROMANOS) — el umbral
+ * por sí solo no alcanza: distingue "el documento entero son citas" de "hay
+ * UNA cita suelta en medio de un articulado romano real" (caso medido:
+ * /bases/leyes-internacional/16174-1991, "Artículo II" citado a principio
+ * de línea después de haber llegado al "Artículo X").
+ *
+ * Recorre los marcadores romanos EN ORDEN DE DOCUMENTO llevando el valor
+ * del último aceptado. Un romano cuyo valor es MENOR O IGUAL al último
+ * aceptado es sospechoso — pero solo se descarta como cita si, además, el
+ * SIGUIENTE romano del documento RETOMA (vale más que ese último
+ * aceptado): eso es lo que delata que el de en medio es una cita ajena a la
+ * secuencia, no un nuevo tramo. Si el siguiente NO retoma (sigue bajo,
+ * continuando desde el valor chico), no es una cita sino un REINICIO DE
+ * BLOQUE legítimo — un segundo anexo que vuelve a numerar desde I — y el
+ * marcador se acepta, pasando a ser el nuevo "último aceptado". Caso
+ * testigo de reinicio: /bases/decretos-ley-internacional/14885-1979
+ * (MARPOL), con un segundo bloque I..V después de otro I..V — esos 5 tienen
+ * que seguir saliendo (hoy como "I bis"…"V bis" vía `desambiguarNumero`, la
+ * colisión de número la resuelve esa función, no esta).
+ *
+ * Medido sobre los 4.494 marcadores romanos de los 306 documentos con 3+
+ * ocurrencias: 52 citas aisladas en 31 documentos, contra 104 reinicios de
+ * bloque legítimos que este filtro NO debe romper.
+ */
+function filtrarCitasRomanasAisladas(marcadores: Marcador[]): Marcador[] {
+  const romanos = marcadores.filter(mk => mk.tipo === "articulo-romano");
+  const descartados = new Set<Marcador>();
+  let ultimoAceptado: number | null = null;
+  for (let i = 0; i < romanos.length; i++) {
+    const actual = romanos[i];
+    const valor = romanoANumero(actual.numeral!);
+    if (ultimoAceptado === null || valor > ultimoAceptado) {
+      ultimoAceptado = valor;
+      continue;
+    }
+    // valor <= ultimoAceptado: cita aislada o reinicio de bloque — decide el
+    // SIGUIENTE romano de la secuencia completa (no el próximo aceptado).
+    const siguiente = romanos[i + 1];
+    const siguienteRetoma = siguiente !== undefined && romanoANumero(siguiente.numeral!) > ultimoAceptado;
+    if (siguienteRetoma) {
+      descartados.add(actual);
+    } else {
+      ultimoAceptado = valor;
+    }
+  }
+  return marcadores.filter(mk => !descartados.has(mk));
+}
 
 // Umbral (chars, ya pasado por `limpiarTexto` y trimmeado) para que un tramo
 // de texto SUELTO — no cubierto por el cuerpo de ningún artículo — se emita
@@ -724,49 +861,69 @@ export function parsearAnexoReglamento(
   const tolerante = opciones?.marcadoresTolerantes ?? false;
   const re = tolerante ? new RegExp(RE_MARCADOR_TOLERANTE) : new RegExp(RE_MARCADOR);
 
-  interface Marcador {
-    inicio: number;
-    fin: number;
-    tipo: "titulo" | "capitulo" | "articulo" | "articulo-desconocido";
-    numeroPalabra?: number;
-    numeral?: string;
-  }
   const marcadores: Marcador[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(texto)) !== null) {
-    if (m[1] !== undefined) {
+    const g = m.groups ?? {};
+    if (g.titulo !== undefined) {
       // `numeral` conserva el numeral TAL CUAL vino en el documento (romano
       // o dígito, ver RE_MARCADOR) — nunca se convierte; alimenta la
       // etiqueta del hueco que este marcador de sección deja (ver
       // agregarHuecoSeccion).
-      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "titulo", numeral: m[1] });
-    } else if (m[2] !== undefined) {
-      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "capitulo", numeral: m[2] });
-    } else if (m[3] !== undefined) {
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "titulo", numeral: g.titulo });
+    } else if (g.capitulo !== undefined) {
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "capitulo", numeral: g.capitulo });
+    } else if (g.artDigito !== undefined) {
       marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo" });
-    } else if (m[4] !== undefined) {
-      // Ordinal en palabras CONOCIDO (la alternativa del grupo 4 solo
-      // matchea si el texto es literalmente una clave de
-      // ORDINALES_EN_PALABRAS, ver ALTERNATIVA_ORDINAL_PALABRA) — el lookup
-      // nunca da `undefined` acá; se guarda igual con el operador opcional
-      // por prolijidad de tipos. Normaliza espacios/tabs internos a un solo
-      // espacio (la clave de la tabla usa exactamente un espacio para las
-      // formas compuestas) antes de buscar en la tabla.
-      const numeroPalabra = ORDINALES_EN_PALABRAS[m[4].replace(/[ \t]+/g, " ")];
+    } else if (g.artPalabra !== undefined) {
+      // Ordinal en palabras CONOCIDO (`artPalabra` solo matchea si el texto
+      // es literalmente una clave de ORDINALES_EN_PALABRAS, ver
+      // ALTERNATIVA_ORDINAL_PALABRA) — el lookup nunca da `undefined` acá;
+      // se guarda igual con el operador opcional por prolijidad de tipos.
+      // Normaliza espacios/tabs internos a un solo espacio (la clave de la
+      // tabla usa exactamente un espacio para las formas compuestas) antes
+      // de buscar en la tabla.
+      const numeroPalabra = ORDINALES_EN_PALABRAS[g.artPalabra.replace(/[ \t]+/g, " ")];
       marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo", numeroPalabra });
-    } else if (m[5] !== undefined) {
-      // Ordinal en palabras DESCONOCIDO (grupo 5 de RE_MARCADOR_TOLERANTE,
-      // solo alcanzado cuando el grupo 4 no matcheó ninguna clave conocida —
-      // ej. "ARTÍCULO CENTÉSIMO"): no se inventa numeración, pero el
-      // marcador SE EMPUJA igual, con tipo "articulo-desconocido", para que
-      // corte acá el cuerpo del artículo anterior (el corte lo da la sola
-      // presencia de un marcador en `marcadores`, sea cual sea su tipo —
-      // ver el bucle principal más abajo) en vez de que el tramo siguiente
-      // se lo trague el artículo vecino. Ese tramo se emite aparte como
-      // artículo suelto "Anexo" (ver `agregarHuecoDesconocido` más abajo).
+    } else if (g.artRomano !== undefined) {
+      // Numeral romano TAL CUAL vino ("I", "XLII" — ver el comentario de
+      // RE_MARCADOR): se empuja siempre como marcador acá; el umbral
+      // MIN_ARTICULOS_ROMANOS que decide si se usa de verdad para cortar el
+      // texto se aplica DESPUÉS, sobre el array completo (ver más abajo) —
+      // hace falta ver todas las ocurrencias del documento antes de decidir.
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo-romano", numeral: g.artRomano });
+    } else if (g.artDesconocido !== undefined) {
+      // Ordinal en palabras DESCONOCIDO (`artDesconocido`, solo alcanzado
+      // cuando ninguna alternativa anterior matcheó — ej. "ARTÍCULO
+      // CENTÉSIMO"): no se inventa numeración, pero el marcador SE EMPUJA
+      // igual, con tipo "articulo-desconocido", para que corte acá el
+      // cuerpo del artículo anterior (el corte lo da la sola presencia de
+      // un marcador en `marcadores`, sea cual sea su tipo — ver el bucle
+      // principal más abajo) en vez de que el tramo siguiente se lo trague
+      // el artículo vecino. Ese tramo se emite aparte como artículo suelto
+      // "Anexo" (ver `agregarHuecoDesconocido` más abajo).
       marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo-desconocido" });
     }
   }
+
+  // Umbral anti-citas (ver MIN_ARTICULOS_ROMANOS): un "Artículo <romano>"
+  // aislado o repetido solo una vez es casi seguro una CITA dentro del
+  // cuerpo de otro artículo, no un encabezado real — partir el texto ahí
+  // rompería un artículo real en dos. Se cuenta sobre el documento COMPLETO
+  // (no alcanza con mirar de a un marcador) y, si no llega al umbral, esos
+  // marcadores se descartan ANTES de armar los tramos — el bucle principal
+  // de abajo ni se entera de que existieron, así que el texto de la cita
+  // queda pegado al cuerpo que lo contiene, exactamente el comportamiento de
+  // antes de este cambio. Si SÍ llega al umbral (el documento tiene
+  // articulado romano real), eso NO significa que todas las ocurrencias
+  // sean encabezados: puede haber una cita aislada en medio de un
+  // articulado real (ver `filtrarCitasRomanasAisladas`), que se aplica
+  // recién acá porque necesita ver la secuencia completa de valores.
+  const totalRomanos = marcadores.filter(mk => mk.tipo === "articulo-romano").length;
+  const marcadoresUsados =
+    totalRomanos < MIN_ARTICULOS_ROMANOS
+      ? marcadores.filter(mk => mk.tipo !== "articulo-romano")
+      : filtrarCitasRomanasAisladas(marcadores);
 
   const articulos: ArticuloParseado[] = [];
   let tituloOrdinal = 0;
@@ -869,17 +1026,19 @@ export function parsearAnexoReglamento(
   // NINGÚN marcador, se deja tal cual (articulos queda vacío) para no
   // interferir con la cascada de parsearAnexoEnCualquierFormato, que en ese
   // caso prueba el nivel tolerante y por último el fallback "Anexo" único.
-  if (marcadores.length > 0) {
-    agregarHuecoSuelto(texto.slice(0, marcadores[0].inicio));
+  // Usa `marcadoresUsados` (no `marcadores`): si el documento no llegó al
+  // umbral de romanos, esos marcadores ya fueron descartados más arriba.
+  if (marcadoresUsados.length > 0) {
+    agregarHuecoSuelto(texto.slice(0, marcadoresUsados[0].inicio));
   }
 
-  for (let i = 0; i < marcadores.length; i++) {
-    const marcador = marcadores[i];
+  for (let i = 0; i < marcadoresUsados.length; i++) {
+    const marcador = marcadoresUsados[i];
     // Tramo hasta el próximo marcador (de cualquier tipo) o el fin del
     // texto — se usa tanto para el cuerpo de un artículo como para el hueco
     // que deja un marcador de SECCIÓN (TITULO/CAPITULO) que no consume
     // cuerpo propio.
-    const finTramo = i + 1 < marcadores.length ? marcadores[i + 1].inicio : texto.length;
+    const finTramo = i + 1 < marcadoresUsados.length ? marcadoresUsados[i + 1].inicio : texto.length;
     if (marcador.tipo === "titulo") {
       tituloOrdinal++;
       capituloOrdinal = 0;
@@ -913,7 +1072,12 @@ export function parsearAnexoReglamento(
     const localNum =
       marcador.numeroPalabra !== undefined
         ? String(marcador.numeroPalabra)
-        : texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
+        : marcador.tipo === "articulo-romano"
+          // Numeral romano: se conserva TAL CUAL vino (nunca se convierte a
+          // arábigo, ver el comentario de RE_MARCADOR), así que no pasa por
+          // el regex de dígitos de la rama de abajo.
+          ? marcador.numeral!
+          : texto.slice(marcador.inicio, marcador.fin).match(/(\d+)/)![1];
     // Sin jerarquía TITULO/CAPITULO (tituloOrdinal === 0, nunca se vio un
     // marcador TITULO) el prefijo "T0-" es ruido puro: nadie busca ni cita
     // "artículo T0-11" (caso real: el Reglamento del decreto 200/022, cuyas

@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, type ArticuloParseado } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, romanoANumero, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -1570,6 +1570,179 @@ ARTÍCULO DÉCIMO TERCERO Contenido del artículo trece.
     expect(r.articulos[0].texto).toContain("Contenido del artículo once");
     expect(r.articulos[1].texto).toContain("Contenido del artículo doce");
     expect(r.articulos[2].texto).toContain("Contenido del artículo trece");
+  });
+});
+
+describe("parsearAnexoReglamento — numeración romana ('Artículo V', tratados y leyes viejas)", () => {
+  // Medido sobre los 6.650 documentos de raw_impo_textos_originales
+  // (uruleyes_anexos): 306 documentos tienen 3+ ocurrencias de "Artículo
+  // <romano>" (4.494 artículos hoy no reconocidos), mitad en MAYÚSCULAS y
+  // mitad capitalizado — de ahí MIN_ARTICULOS_ROMANOS = 3 y que la
+  // alternativa se agregue en los dos regex (estricto y tolerante).
+  it("'Artículo I'/'Artículo II'/'Artículo III' (capitalizado, regex estricto) da los artículos 'I', 'II', 'III'", () => {
+    const html = `<pre>
+Artículo I. Objeto del presente Acuerdo.
+Artículo II. Definiciones.
+Artículo III. Ámbito de aplicación.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III"]);
+    expect(r.articulos[0].texto).toContain("Objeto del presente Acuerdo");
+    expect(r.articulos[2].texto).toContain("Ámbito de aplicación");
+  });
+
+  it("con marcadoresTolerantes, 'ARTICULO I'/'ARTICULO II'/'ARTICULO III' en MAYÚSCULAS da los mismos artículos 'I', 'II', 'III'", () => {
+    const html = `<pre>
+ARTICULO I. Objeto del presente Acuerdo.
+ARTICULO II. Definiciones.
+ARTICULO III. Ámbito de aplicación.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III"]);
+  });
+
+  it("umbral anti-citas: UNA sola mención 'Artículo V' a principio de línea dentro del cuerpo de otro artículo NO parte el documento — queda pegada al artículo que la contiene", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Esta disposición deroga lo dispuesto por el
+Artículo V
+del convenio anterior, que queda sin efecto.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r.articulos[1].texto).toContain("Artículo V");
+    expect(r.articulos[1].texto).toContain("del convenio anterior");
+  });
+
+  it("'Artículo I.1' (numeración decimal) NO se toma como artículo romano 'I' — el lookahead lo descarta", () => {
+    // Tres ocurrencias (no una o dos) a propósito: por encima de
+    // MIN_ARTICULOS_ROMANOS, así que si el lookahead NO descartara la
+    // numeración decimal, "I" pasaría el umbral y SÍ partiría el documento
+    // (en vez de que el resultado coincida por casualidad con el umbral
+    // anti-citas, que es lo que ejercita el test anterior).
+    const html = `<pre>
+Artículo I.1 Disposición con numeración decimal.
+Artículo I.2 Otra disposición decimal.
+Artículo I.3 Otra disposición decimal más.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).not.toContain("I");
+    // Sin ningún marcador reconocido (ni dígito puro ni romano válido), el
+    // documento entero queda sin partir en este nivel — la cascada de
+    // parsearAnexoEnCualquierFormato es quien decide qué hacer con eso, no
+    // es objeto de este test.
+    expect(r.articulos).toHaveLength(0);
+  });
+
+  it("un documento que mezcla 'Artículo 1' (dígito) y 'Artículo I' (romano) da ambos, con números '1' y 'I', sin colisionar", () => {
+    const html = `<pre>
+Artículo 1. Disposición con numeración arábiga.
+Artículo I. Disposición con numeración romana.
+Artículo II. Otra disposición romana.
+Artículo III. Otra disposición romana más.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "I", "II", "III"]);
+  });
+
+  it("no-regresión: 'ARTÍCULO DÉCIMO PRIMERO' sigue dando 11 — la alternativa de ordinales en palabras no fue desplazada por la de romanos", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11"]);
+  });
+});
+
+describe("romanoANumero", () => {
+  it("casos simples", () => {
+    expect(romanoANumero("I")).toBe(1);
+    expect(romanoANumero("V")).toBe(5);
+    expect(romanoANumero("X")).toBe(10);
+    expect(romanoANumero("L")).toBe(50);
+    expect(romanoANumero("C")).toBe(100);
+    expect(romanoANumero("D")).toBe(500);
+    expect(romanoANumero("M")).toBe(1000);
+  });
+
+  it("casos sustractivos", () => {
+    expect(romanoANumero("IV")).toBe(4);
+    expect(romanoANumero("IX")).toBe(9);
+    expect(romanoANumero("XL")).toBe(40);
+    expect(romanoANumero("XC")).toBe(90);
+    expect(romanoANumero("CD")).toBe(400);
+    expect(romanoANumero("CM")).toBe(900);
+  });
+
+  it("casos compuestos", () => {
+    expect(romanoANumero("XIII")).toBe(13);
+    expect(romanoANumero("XLII")).toBe(42);
+    expect(romanoANumero("MCMXCIV")).toBe(1994);
+  });
+});
+
+describe("parsearAnexoReglamento — filtro de citas romanas aisladas (vs. reinicio de bloque legítimo)", () => {
+  // Medido sobre los 4.494 marcadores romanos de los 306 documentos con 3+
+  // ocurrencias: 52 citas aisladas en 31 documentos contra 104 reinicios de
+  // bloque legítimos — el filtro tiene que distinguir ambos casos, no
+  // simplemente rechazar cualquier romano que "retroceda".
+  it("cita aislada: 'Artículo II' repetido después de llegar a X, con XI retomando después, se descarta — su texto queda en el cuerpo del artículo X", () => {
+    // Caso real: /bases/leyes-internacional/16174-1991.
+    const html = `<pre>
+Artículo I. Primero.
+Artículo II. Segundo.
+Artículo III. Tercero.
+Artículo IV. Cuarto.
+Artículo V. Quinto.
+Artículo VI. Sexto.
+Artículo VII. Séptimo.
+Artículo VIII. Octavo.
+Artículo IX. Noveno.
+Artículo X. Décimo, que cita en su propio texto lo dispuesto por el
+Artículo II
+de este mismo acuerdo, sin que eso reabra un artículo nuevo.
+Artículo XI. Décimo primero.
+Artículo XII. Décimo segundo.
+Artículo XIII. Décimo tercero.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(numeros).not.toContain("II bis");
+    expect(numeros).toEqual(["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII"]);
+    const articuloX = r.articulos.find(a => a.numero === "X")!;
+    expect(articuloX.texto).toContain("Artículo II");
+    expect(articuloX.texto).toContain("de este mismo acuerdo");
+  });
+
+  it("reinicio de bloque: un segundo 'Artículo I, II, III' después del primero NO se descarta — salen los seis, los tres segundos desambiguados", () => {
+    // Caso real: /bases/decretos-ley-internacional/14885-1979 (MARPOL), con
+    // un segundo bloque I..V después de otro I..V — acá con I..III para que
+    // el test sea corto, misma forma.
+    const html = `<pre>
+Artículo I. Primer bloque, primero.
+Artículo II. Primer bloque, segundo.
+Artículo III. Primer bloque, tercero.
+Artículo I. Segundo bloque, primero.
+Artículo II. Segundo bloque, segundo.
+Artículo III. Segundo bloque, tercero.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos).toHaveLength(6);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III", "I bis", "II bis", "III bis"]);
+    expect(r.articulos[3].texto).toContain("Segundo bloque, primero");
+  });
+
+  it("no-regresión: romanos estrictamente crecientes no cambian en nada", () => {
+    const html = `<pre>
+Artículo I. Primero.
+Artículo II. Segundo.
+Artículo III. Tercero.
+Artículo IV. Cuarto.
+Artículo V. Quinto.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III", "IV", "V"]);
   });
 });
 
