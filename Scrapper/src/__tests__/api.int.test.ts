@@ -2767,6 +2767,115 @@ suite("API de integración (/api/*)", () => {
       expect(hit.fragmento).toContain("<b>");
     });
   });
+
+  /**
+   * Filtro por número de artículo vs. la convención de anexo
+   * (numerarArticulosDeAnexo, normalizar-core.ts): un artículo que viene de
+   * un ANEXO lleva `numero = "N (Anexo)"` (un solo anexo) o
+   * "N (Anexo K)" (varios anexos), no "N" pelado. Sin el OR agregado a
+   * filtroNumeroArticulo (articulos-matching.ts), "artículo 11" no
+   * encontraba el Reglamento anexo del decreto — la cita más directa
+   * quedaba con cero resultados.
+   */
+  describe("filtro por número de artículo incluye las variantes de anexo", () => {
+    beforeAll(async () => {
+      // Norma A: solo un artículo propio "1" y otro propio "11" — cubre la
+      // no-regresión del "11" pelado y que "artículo 1" no matchee de más.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50020', 50020, 'Ley de prueba anexo A', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50020', 1, '1', 'Artículo propio uno.'),
+         ('parlamento-ley-50020', 2, '11', 'Artículo propio once.')`,
+      );
+
+      // Norma B (decreto): un solo anexo, el artículo 11 vive SOLO como
+      // "11 (Anexo)" — no hay "11" propio en esta norma.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, anio_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('impo-decreto-50021-2022', 50021, 'Decreto de prueba anexo B', 'decreto', 2022, '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('impo-decreto-50021-2022', 1, '11 (Anexo)', 'Artículo once del reglamento anexo.')`,
+      );
+
+      // Norma C: varios anexos, el artículo 11 del segundo anexo lleva
+      // "11 (Anexo 2)".
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50022', 50022, 'Ley de prueba anexo C', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50022', 1, '11 (Anexo 2)', 'Artículo once del segundo anexo.')`,
+      );
+
+      // Norma D: convive un artículo propio "11" CON uno de anexo
+      // "11 (Anexo)" en la MISMA norma — los dos deben aparecer.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50023', 50023, 'Ley de prueba anexo D', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50023', 1, '11', 'Artículo propio once de la norma D.'),
+         ('parlamento-ley-50023', 2, '11 (Anexo)', 'Artículo once del anexo de la norma D.')`,
+      );
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" encuentra el "11" pelado (no regresión)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50020:11");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" también encuentra "11 (Anexo)" (un solo anexo)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("impo-decreto-50021-2022:11 (Anexo)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" también encuentra "11 (Anexo 2)" (varios anexos)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50022:11 (Anexo 2)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 1" NO matchea "11" ni "11 (Anexo)" (el comodín va después de \' (Anexo\', no pegado al número)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 1"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50020:1");
+      expect(fuentes).not.toContain("parlamento-ley-50020:11");
+      expect(fuentes).not.toContain("impo-decreto-50021-2022:11 (Anexo)");
+      expect(fuentes).not.toContain("parlamento-ley-50022:11 (Anexo 2)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" trae AMBOS artículos de una norma que tiene "11" propio y "11 (Anexo)"', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50023:11");
+      expect(fuentes).toContain("parlamento-ley-50023:11 (Anexo)");
+    });
+
+    it('/api/buscar/leyes?q="decreto 50021/2022 articulo 11" (unidad NORMA, EXISTS) encuentra la norma cuyo artículo 11 es solo "11 (Anexo)"', async () => {
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent("decreto 50021/2022 articulo 11"),
+      );
+      expect(r.status).toBe(200);
+      const numeros = r.body.data.map((l: { numero_ley: number }) => l.numero_ley);
+      // Sin el fix, el EXISTS de construirFiltrosLeyes exigía a.numero='11'
+      // exacto — esta norma solo tiene "11 (Anexo)", así que daría 0 filas.
+      expect(numeros).toContain(50021);
+    });
+  });
 });
 
 /**

@@ -37,6 +37,10 @@
  *   --solo-novedades       (con --diario) solo manda mail si hay leyes nuevas
  *   --solo-vacios          (con --normalizar) solo normas con algún artículo
  *                          "(*)" pendiente de rellenar con su texto original
+ *   --solo-anexos          (con --normalizar) solo normas con anexo-reglamento
+ *                          ya descargado en raw_impo_textos_originales (fix
+ *                          BUG-anexos-no-scrapeados.md §6 quater); reemplaza
+ *                          al UPDATE manual de fecha_normalizacion
  *   --limite=N             (con --textos/--textos-originales/--leyes-historicas)
  *                          procesa a lo sumo N
  * ──────────────────────────────────────────────────────────
@@ -77,6 +81,7 @@ async function main() {
   const modoReporteSentencias = args.includes("--reporte-sentencias");
   const full = args.includes("--full");
   const soloVacios = args.includes("--solo-vacios");
+  const soloAnexos = args.includes("--solo-anexos");
   const dryRun = args.includes("--dry-run");
   const soloNovedades = args.includes("--solo-novedades");
   const argSoloAño = args.find(a => a.startsWith("--solo-año="));
@@ -122,7 +127,7 @@ async function main() {
       await enviarReporteResumenes(res, embebidas);
     }
   } else if (modoNormalizar) {
-    await normalizar({ dryRun, limite, full, soloVacios });
+    await normalizar({ dryRun, limite, full, soloVacios, soloAnexos });
   } else if (modoTextosOriginales) {
     await textosOriginales({ dryRun, limite });
   } else if (modoTextos) {

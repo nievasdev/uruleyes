@@ -20,6 +20,13 @@ export interface ArticuloParseado {
   linkOriginal: string | null; // href de la nota "TEXTO ORIGINAL", ej. "/bases/leyes-originales/8569-1929/1"
   tipoLinkOriginal: "original" | "reglamento" | "codigo" | null; // qué clase de documento es linkOriginal (ver extraerLinkOriginal)
   derogadoPor: string | null; // cita de la norma que declaró derogado ESTE artículo (ver extraerDerogacion); null = IMPO no lo declara derogado, no implica vigencia
+  // Campo TRANSITORIO: marca que este artículo proviene de un anexo (pegado
+  // sin <h4> propio o reemplazado desde un anexo-reglamento aparte, ver
+  // numerarArticulosDeAnexo) y con qué número lo devolvió el parser del
+  // anexo, ANTES de cualquier sufijo de desambiguación. NO se persiste: el
+  // INSERT de normalizar.ts (~línea 435) lista columnas explícitas y no
+  // incluye `anexo` — se consume y descarta en numerarArticulosDeAnexo.
+  anexo?: { idx: number; numeroCrudo: string } | null;
 }
 
 export interface LeyParseada {
@@ -145,23 +152,60 @@ export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[]
 }
 
 /**
- * Resuelve los artículos derivados de un anexo (ver `resolverArticulosDeAnexo`)
- * y les asigna un `numero` que no colisione con los `yaPresentes` (ej. el
- * "Anexo" de un anexo anterior de la misma norma), sembrando el Set de
- * `desambiguarNumero` con los números YA presentes para que un segundo o
- * tercer anexo no colisione en número con los anteriores — dos anexos no
- * parseables darían ambos "Anexo", dos anexos parseables podrían compartir
- * "T1-1", etc.
+ * Renumera, en un solo paso final, TODOS los artículos de anexo de una norma
+ * (marcados con el campo transitorio `anexo`, ver ArticuloParseado) — sea
+ * cual sea el call site que los generó (anexo pegado sin `<h4>`, anexo-
+ * reglamento que reemplaza un "(*)", o anexo que convive con un artículo con
+ * texto real). Reemplaza a `articulosDeAnexoDesambiguados`, que sembraba el
+ * Set de `desambiguarNumero` solo con los artículos YA ACUMULADOS al momento
+ * de procesar el anexo — los `<h4>` reales que venían DESPUÉS del anexo en
+ * el documento nunca entraban al Set, y podían colisionar en número con un
+ * artículo del anexo (medido: 336 normas / 853 pares duplicados contra un
+ * baseline de 9/126; ver BUG-anexos-no-scrapeados.md §6 ter). Al operar
+ * sobre la lista COMPLETA de una sola vez, este chequeo desaparece.
+ *
+ * Convención de numeración (decisión de Mauro, ver §6 ter): un artículo de
+ * anexo lleva `numero = "<n> (Anexo)"` SI Y SOLO SI la norma conserva
+ * artículos propios (no provenientes de anexo) — si el anexo es TODO el
+ * articulado, los números quedan pelados como antes. Se descartó el sufijo
+ * `bis` como desempate: en técnica legislativa "bis" significa un artículo
+ * INTERCALADO por una norma modificativa posterior, así que usarlo acá le
+ * afirmaría al abogado algo falso sobre la estructura de la norma, y sería
+ * indistinguible de los 393 `-BIS` legítimos que ya existen en el corpus. El
+ * formato `"<n> (Anexo)"` se eligió porque el frontend renderiza
+ * `Art. ${numero}` literal (uruleyes-frontend/src/data/buscar.ts:363), y así
+ * lee "Art. 11 (Anexo)" sin tocar el otro repo.
+ *
+ * Idempotente: el número siempre se recompone desde `anexo.numeroCrudo`
+ * (nunca desde `numero`, que puede ya traer un sufijo de una pasada
+ * anterior), así que correr esta función dos veces sobre la misma lista da
+ * el mismo resultado.
+ *
+ * Genérica en `T` (en vez de fija a `ArticuloParseado[]`) solo para que
+ * `rellenarTextosOriginales` pueda pasarle su acumulado, que ya trae el
+ * campo extra `origenTexto`, sin perder ese campo en el tipo de retorno —
+ * el comportamiento es el mismo que si el parámetro fuera `ArticuloParseado[]`.
  */
-export function articulosDeAnexoDesambiguados(
-  anexoTexto: string,
-  yaPresentes: ReadonlyArray<Pick<ArticuloParseado, "numero">>
-): ArticuloParseado[] {
-  const usados = new Set(yaPresentes.map(a => a.numero));
-  return resolverArticulosDeAnexo(anexoTexto).map(derivado => ({
-    ...derivado,
-    numero: desambiguarNumero(derivado.numero, usados),
-  }));
+export function numerarArticulosDeAnexo<T extends ArticuloParseado>(articulos: T[]): T[] {
+  const propios = articulos.filter(a => !a.anexo);
+  const deAnexo = articulos.filter(a => a.anexo);
+  // Sin mezcla (ningún artículo de anexo, o el anexo es TODA la norma): no
+  // se toca ningún numero — preserva los códigos puenteados como norma
+  // propia y las normas donde el anexo es todo el articulado.
+  if (deAnexo.length === 0 || propios.length === 0) return articulos;
+
+  const idxDistintos = new Set(deAnexo.map(a => a.anexo!.idx));
+  const varios = idxDistintos.size > 1;
+
+  const usados = new Set(propios.map(a => a.numero));
+  return articulos.map(a => {
+    if (!a.anexo) return a;
+    const { idx, numeroCrudo } = a.anexo;
+    const base = numeroCrudo === "Anexo"
+      ? (varios ? `Anexo ${idx}` : "Anexo")
+      : (varios ? `${numeroCrudo} (Anexo ${idx})` : `${numeroCrudo} (Anexo)`);
+    return { ...a, numero: desambiguarNumero(base, usados) };
+  });
 }
 
 /**
@@ -253,6 +297,11 @@ export function parsearHtmlImpo(html: string): LeyParseada {
   });
 
   const articulos: ArticuloParseado[] = [];
+  // Contador de anexos distintos vistos en esta ficha (1-based) — alimenta
+  // el campo transitorio `anexo.idx` de cada artículo derivado, para que
+  // numerarArticulosDeAnexo pueda distinguir "Anexo 1" de "Anexo 2" cuando
+  // la norma trae más de un anexo pegado.
+  let idxAnexo = 0;
   $("h4").each((_i, h4) => {
     const encabezado = limpiarTexto($(h4).text());
     const m = /Art[íi]culo\s+(.+)/i.exec(encabezado);
@@ -280,20 +329,27 @@ export function parsearHtmlImpo(html: string): LeyParseada {
     // 'codigo' en normalizar.ts) — incluir acá el anexo duplicaría su
     // contenido en dos normas.
     if (anexoTexto && linkOriginal?.tipo !== "codigo") {
-      for (const derivado of articulosDeAnexoDesambiguados(anexoTexto, articulos)) {
-        articulos.push({ ...derivado, ordinal: articulos.length + 1 });
+      idxAnexo++;
+      for (const derivado of resolverArticulosDeAnexo(anexoTexto)) {
+        articulos.push({
+          ...derivado,
+          ordinal: articulos.length + 1,
+          anexo: { idx: idxAnexo, numeroCrudo: derivado.numero },
+        });
       }
     }
   });
 
+  const articulosNumerados = numerarArticulosDeAnexo(articulos);
+
   const firmantes = limpiarTexto($("br.limpiar").next("pre").text()) || null;
 
-  const textoCompleto = articulos.length
-    ? articulos.map(a => `Artículo ${a.numero}\n${a.texto}`).join("\n\n")
+  const textoCompleto = articulosNumerados.length
+    ? articulosNumerados.map(a => `Artículo ${a.numero}\n${a.texto}`).join("\n\n")
     : null;
 
   return {
-    titulo, fechaPromulgacion, fechaPublicacion, firmantes, articulos, textoCompleto,
+    titulo, fechaPromulgacion, fechaPublicacion, firmantes, articulos: articulosNumerados, textoCompleto,
     sinAcceso: false,
     vigencia: derogadaPor ? "derogada" : "vigente",
     derogadaPor,
@@ -661,6 +717,18 @@ export async function rellenarTextosOriginales(
   buscarHtml: (path: string, cache: Map<string, string | null>) => Promise<string | null>
 ): Promise<Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }>> {
   const resultado: Array<ArticuloParseado & { origenTexto: "actualizado" | "original" }> = [];
+  // Contador de anexos distintos vistos en esta norma (compartido entre las
+  // tres ramas de abajo que agregan artículos de anexo), para el campo
+  // transitorio `anexo.idx` — ver numerarArticulosDeAnexo. Se siembra con el
+  // máximo `idx` que YA venga marcado en `articulos` (en vez de arrancar en
+  // 0): los anexos pegados sin `<h4>` propio ya fueron numerados por
+  // parsearHtmlImpo con su PROPIO contador `idxAnexo`, independiente de
+  // este. Si no se siembra, una norma con un anexo pegado (idx 1) y otro
+  // por link (que acá también arrancaría en idx 1) produce dos anexos con
+  // `idx: 1` — numerarArticulosDeAnexo los cree el mismo anexo, sus números
+  // colisionan, y el desempate de desambiguarNumero les agrega " bis" (la
+  // convención que se descartó justamente para esto).
+  let idxAnexo = Math.max(0, ...articulos.map(a => a.anexo?.idx ?? 0));
 
   for (const art of articulos) {
     const eraAsterisco = RE_SOLO_ASTERISCO.test(art.texto);
@@ -677,23 +745,23 @@ export async function rellenarTextosOriginales(
     // "Apruébase el Reglamento (*), el que se adjunta como Anexo" — el "(*)"
     // ahí es solo la marca de nota, no el cuerpo del artículo). A diferencia
     // del caso "(*)" de abajo, acá NO hay reemplazo: el artículo aprobatorio
-    // se conserva tal cual y los artículos del anexo se agregan DETRÁS,
-    // desambiguados contra los números ya usados en la norma (mismo patrón
-    // que articulosDeAnexoDesambiguados) para que, ej., el art. 1 del
-    // Reglamento no choque con el art. 1 del decreto. Nunca se marca
+    // se conserva tal cual y los artículos del anexo se agregan DETRÁS. La
+    // numeración definitiva (con sufijo "(Anexo)" si corresponde) la decide
+    // numerarArticulosDeAnexo al final, sobre la lista completa — acá solo
+    // se marcan con el campo transitorio `anexo`. Nunca se marca
     // `derogadoPor` acá: no es una derogación, es un agregado de contenido.
     if (!eraAsterisco && art.tipoLinkOriginal === "reglamento" && art.linkOriginal) {
       resultado.push({ ...art, origenTexto: "actualizado", derogadoPor: null });
       const html = await buscarHtml(normalizarPathAnexo(art.linkOriginal), cacheHtml);
       if (html) {
         const anexo = parsearAnexoEnCualquierFormato(html);
-        const usados = new Set(resultado.map(a => a.numero));
+        idxAnexo++;
         for (const a of anexo) {
           resultado.push({
             ...a,
-            numero: desambiguarNumero(a.numero, usados),
             origenTexto: "original",
             derogadoPor: null,
+            anexo: { idx: idxAnexo, numeroCrudo: a.numero },
           });
         }
       }
@@ -725,7 +793,15 @@ export async function rellenarTextosOriginales(
       const html = await buscarHtml(normalizarPathAnexo(art.linkOriginal), cacheHtml);
       const anexo = html ? parsearAnexoEnCualquierFormato(html) : [];
       if (anexo.length > 0) {
-        for (const a of anexo) resultado.push({ ...a, origenTexto: "original", derogadoPor: null });
+        idxAnexo++;
+        for (const a of anexo) {
+          resultado.push({
+            ...a,
+            origenTexto: "original",
+            derogadoPor: null,
+            anexo: { idx: idxAnexo, numeroCrudo: a.numero },
+          });
+        }
       } else {
         resultado.push({ ...art, origenTexto: "actualizado", derogadoPor: null });
       }
@@ -748,8 +824,14 @@ export async function rellenarTextosOriginales(
       // link. No hay caso "codigo" acá: esos artículos ya se filtraron
       // arriba (esArticuloCodigoSinInlinear) antes de llegar a este branch.
       if (original.anexoTexto) {
-        for (const derivado of articulosDeAnexoDesambiguados(original.anexoTexto, resultado)) {
-          resultado.push({ ...derivado, origenTexto: "original", derogadoPor: null });
+        idxAnexo++;
+        for (const derivado of resolverArticulosDeAnexo(original.anexoTexto)) {
+          resultado.push({
+            ...derivado,
+            origenTexto: "original",
+            derogadoPor: null,
+            anexo: { idx: idxAnexo, numeroCrudo: derivado.numero },
+          });
         }
       }
     } else {
@@ -760,5 +842,5 @@ export async function rellenarTextosOriginales(
     }
   }
 
-  return resultado.map((a, i) => ({ ...a, ordinal: i + 1 }));
+  return numerarArticulosDeAnexo(resultado).map((a, i) => ({ ...a, ordinal: i + 1 }));
 }

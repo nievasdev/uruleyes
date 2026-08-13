@@ -20,6 +20,7 @@ import type { Pool } from "pg";
 import { QueryInterpretada, type TipoNorma, type FnTsquery } from "./busqueda";
 import { vectorALiteral } from "./embeddings-core";
 import { totalCoincidencias } from "./ranking";
+import { filtroNumeroArticulo } from "./articulos-matching";
 
 export interface OpcionesFiltrosLeyes {
   /**
@@ -75,10 +76,13 @@ export function construirFiltrosLeyes(
   }
   if (interp.numeroArticulo !== null) {
     // "ley N artículo M": la ley debe tener ese artículo. Identificador
-    // exacto (leyes_articulos.numero es TEXT), nunca fuzzy.
-    params.push(String(interp.numeroArticulo));
+    // exacto (leyes_articulos.numero es TEXT), nunca fuzzy — más las
+    // variantes "N (Anexo)"/"N (Anexo K)" (ver filtroNumeroArticulo en
+    // articulos-matching.ts, mismo fragmento SQL que usa la unidad ARTÍCULO,
+    // acá dentro de un EXISTS porque la unidad es NORMA: "la ley que tenga
+    // ese artículo").
     where.push(
-      `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND a.numero = $${params.length})`
+      `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND ${filtroNumeroArticulo(String(interp.numeroArticulo), params)})`
     );
   }
   if (interp.numeroDecreto !== null) {
