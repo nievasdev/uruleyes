@@ -423,6 +423,40 @@ Artículo 3. Disposición final.
     expect(r.articulos[0].numero).toBe("1");
     expect(r.articulos[0].texto).toContain("obligaciones de las partes contratantes");
   });
+
+  it("con marcadoresTolerantes, 'ARTICULO 1.o' (mayúsculas, tratado) tampoco deja residuo — mismo arreglo duplicado en RE_MARCADOR_TOLERANTE", () => {
+    // RE_MARCADOR_TOLERANTE tiene el mismo ajuste de la abreviatura ordinal
+    // que RE_MARCADOR, pero como un string con doble escapado — los tests de
+    // arriba llaman a parsearAnexoReglamento(html) SIN opciones, así que solo
+    // ejercitan RE_MARCADOR y nunca cubren esta copia.
+    const html = `<pre>
+ARTICULO 1.o El Río de la Plata se extiende desde el paralelo de Punta Gorda.
+ARTICULO 2. Otra disposición.
+ARTICULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.trim().startsWith("El Río de la Plata")).toBe(true);
+  });
+
+  it("'Artículo 1º.'/'Artículo 2°.' (ordinal tipográfico pegado al número, con el punto después) no deja el símbolo ni el punto en el cuerpo", () => {
+    // El regex acepta (\d+)[º°ª]?\.? — el ordinal pegado directamente al
+    // número (sin punto entre medio) y LUEGO el punto final del marcador.
+    // "º" (U+00BA, ordinal masculino) y "°" (U+00B0, grado) son dos
+    // caracteres distintos y IMPO usa los dos indistintamente. Si se saca el
+    // [º°ª]? completo, el punto que sigue al ordinal ("1º.") ya no forma
+    // parte del marcador y queda pegado como residuo al inicio del cuerpo.
+    const html = `<pre>
+Artículo 1º. Primera disposición sin espacio antes del punto.
+Artículo 2°. Segunda disposición sin espacio antes del punto.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[1].numero).toBe("2");
+    expect(r.articulos[0].texto.trim().startsWith("Primera disposición")).toBe(true);
+    expect(r.articulos[1].texto.trim().startsWith("Segunda disposición")).toBe(true);
+  });
 });
 
 describe("esArticuloCodigoSinInlinear", () => {
@@ -1445,5 +1479,25 @@ Artículo 2. Disposición final.
     expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
     expect(r.articulos[0].texto).toContain("Disposición inicial");
     expect(r.articulos[1].texto).toContain("Disposición final");
+  });
+
+  it("con marcadoresTolerantes, un ordinal compuesto separado por TAB o por dos espacios se normaliza igual que uno separado por un solo espacio", () => {
+    // El regex acepta [ \t]+ entre decena y unidad, y el código normaliza con
+    // m[4].replace(/[ \t]+/g, " ") antes de buscar en ORDINALES_EN_PALABRAS
+    // (la tabla usa un solo espacio como clave). Sin ese replace, "DÉCIMO\tPRIMERO"
+    // o "DÉCIMO  SEGUNDO" no matchean ninguna entrada de la tabla.
+    const html = `<pre>
+ARTÍCULO DÉCIMO\tPRIMERO Contenido del artículo once.
+ARTÍCULO DÉCIMO  SEGUNDO Contenido del artículo doce.
+ARTÍCULO DÉCIMO TERCERO Contenido del artículo trece.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11", "12", "13"]);
+    expect(r.articulos[0].texto.trim().startsWith("PRIMERO")).toBe(false);
+    expect(r.articulos[1].texto.trim().startsWith("SEGUNDO")).toBe(false);
+    expect(r.articulos[2].texto.trim().startsWith("TERCERO")).toBe(false);
+    expect(r.articulos[0].texto).toContain("Contenido del artículo once");
+    expect(r.articulos[1].texto).toContain("Contenido del artículo doce");
+    expect(r.articulos[2].texto).toContain("Contenido del artículo trece");
   });
 });
