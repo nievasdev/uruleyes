@@ -348,6 +348,83 @@ describe("parsearAnexoReglamento", () => {
   });
 });
 
+describe("parsearAnexoReglamento — abreviatura ordinal antigua de IMPO ('1.o')", () => {
+  // IMPO usa a veces "Artículo 1.o" (por "1.º" = primero, abreviatura
+  // ordinal antigua). El regex se comía la "o" suelta como primer carácter
+  // del cuerpo del artículo ("o El Río de la Plata..."). Medido: 93
+  // artículos afectados en la base local, 15 ya en producción.
+  it("'Artículo 1.o' da numero '1' sin residuo 'o ' al inicio del cuerpo", () => {
+    const html = `<pre>
+Artículo 1.o El Río de la Plata se extiende desde la línea de Punta del Este.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.startsWith("o ")).toBe(false);
+    expect(r.articulos[0].texto).toContain("El Río de la Plata se extiende");
+  });
+
+  it("'Artículo 1.º' (carácter ordinal masculino real) no deja residuo 'º' en el cuerpo", () => {
+    const html = `<pre>
+Artículo 1.º El Río de la Plata se extiende desde la línea de Punta del Este.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    // Se compara el ARRANQUE exacto del cuerpo, no `startsWith("o ")`: esa
+    // aserción daba verde con el residuo "º " (otro carácter) todavía adentro.
+    expect(r.articulos[0].texto.trim().startsWith("El Río de la Plata")).toBe(true);
+  });
+
+  it("'Artículo 1.ª' (ordinal femenino) tampoco deja residuo", () => {
+    const html = `<pre>
+Artículo 1.ª Otorgamiento de licencias sindicales para los dirigentes.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.trim().startsWith("Otorgamiento de licencias")).toBe(true);
+  });
+
+  it("no-regresión: 'Artículo 118 a 120' (rango) conserva la 'a' — el ordinal femenino ASCII NO se tolera", () => {
+    // Caso real del decreto 130/998: la "a" ASCII es texto legítimo (rango de
+    // artículos), no una abreviatura ordinal. Ver el comentario de RE_MARCADOR.
+    const html = `<pre>
+Artículo 118 a 120 Reservado a determinar por la autoridad competente.
+Artículo 121. Otra disposición.
+Artículo 122. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("118");
+    expect(r.articulos[0].texto.trim().startsWith("a 120 Reservado")).toBe(true);
+  });
+
+  it("no-regresión: 'Artículo 1 o 2' (con espacios) no pierde la 'o'", () => {
+    const html = `<pre>
+Artículo 1 o 2, a elección del interesado, deberán presentarse ante la autoridad.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto).toContain("o 2, a elección del interesado");
+  });
+
+  it("no-regresión: 'Artículo 1.obligaciones' conserva la palabra 'obligaciones' entera", () => {
+    const html = `<pre>
+Artículo 1.obligaciones de las partes contratantes se rigen por este reglamento.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto).toContain("obligaciones de las partes contratantes");
+  });
+});
+
 describe("esArticuloCodigoSinInlinear", () => {
   it("un artículo con link tipo 'codigo' NO se inlinea (queda como estaba)", () => {
     expect(esArticuloCodigoSinInlinear({ tipoLinkOriginal: "codigo" })).toBe(true);

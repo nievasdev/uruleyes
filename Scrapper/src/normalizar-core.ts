@@ -577,16 +577,34 @@ const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
   .map((clave) => clave.replace(/ /g, "[ \\t]+"))
   .join("|");
 
-const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°]?\.?)/gm;
+// El `(?:[º°ª]|o(?!letra))?` final en la alternativa de artículo tolera la
+// abreviatura ordinal que usa IMPO DESPUÉS del punto: "1.o" (la forma antigua
+// de "1.º" = primero), "1.º" y "1.ª". El número se toma igual del grupo de
+// dígitos, y lo que queda pegado al punto se descarta en vez de colarse como
+// primer carácter del cuerpo del artículo ("o El Río de la Plata...").
+// El lookahead negativo aplica SOLO a la "o" ASCII, que es ambigua: evita
+// comerse una "o" que sea el comienzo real del cuerpo y no parte de la
+// abreviatura (ej. "Artículo 1.obligaciones..." conserva "obligaciones"
+// entero). Los ordinales tipográficos (º ° ª) no lo necesitan: nunca abren
+// una palabra.
+// DELIBERADAMENTE NO se acepta la "a" ASCII como ordinal femenino: en el
+// corpus real "Artículo 118 a 120 Reservado..." (rango de artículos) y
+// "Artículo 27 bis a que asuma competencia..." son texto legítimo, y
+// tolerarla se comería la "a" del cuerpo. Medido: 5 casos, todos legítimos.
+// No "simplificar" quitando el lookahead ni el signo de interrogación.
+const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°ª]?\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?)/gm;
 
 // Mismo regex que RE_MARCADOR, con la alternativa de artículo ampliada para
 // aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (grupo 3, dígitos) y ordinales
 // en palabras, simples o compuestos (grupo 4, resuelto vía
 // ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA). Solo se usa cuando
-// `marcadoresTolerantes` está activo — ver `OpcionesAnexoReglamento`.
+// `marcadoresTolerantes` está activo — ver `OpcionesAnexoReglamento`. El
+// grupo de dígitos también tolera "1.o"/"1.º"/"1.ª" (ver comentario de
+// RE_MARCADOR); la alternativa de ordinales en palabras (grupo 4) no necesita
+// este ajuste.
 const RE_MARCADOR_TOLERANTE = new RegExp(
   "^[ \\t]*(?:T[ÍI]TULO\\s+([IVXLCDM]+)|CAP[ÍI]TULO\\s+([IVXLCDM]+|\\d+)|" +
-    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(\\d+)[º°]?\\.?|" +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(\\d+)[º°ª]?\\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?|" +
     `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?)`,
   "gm",
 );
