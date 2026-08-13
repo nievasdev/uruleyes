@@ -213,6 +213,33 @@ async function sembrar(pool: Pool): Promise<void> {
     </body></html>`],
   );
 
+  // (i) Ficha con LAS DOS anclas a la vez: un tratado real ("Texto de la
+  // Norma Internacional") Y un escaneo ("Texto/imagen") de OTRO documento en
+  // la misma nota — a diferencia de (h) (que solo tiene el escaneo y por eso
+  // nunca entra en normas_afectadas, no ejercitando el filtro de la rama
+  // "Texto"). Acá la norma SÍ entra (por la rama tratado), así que el
+  // filtro `m[2] NOT LIKE '%imagen%'` de la rama "Texto" recién se pone a
+  // prueba de verdad: tiene que devolver el path del tratado y NO el de la
+  // imagen.
+  await pool.query(
+    `INSERT INTO leyes (fuente_id, numero_ley, titulo, texto_completo, acceso)
+     VALUES ('parlamento-ley-900', 900, 'Ley que aprueba un Acuerdo con anexo escaneado aparte', 'Apruébase el Acuerdo que se adjunta.', 'completo')`,
+  );
+  await pool.query(
+    `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto)
+     VALUES ('parlamento-ley-900', 1, 'Unico', 'Apruébase el Acuerdo que se adjunta.')`,
+  );
+  await pool.query(
+    `INSERT INTO raw_impo_textos_leyes (fuente_id, url, estado, html)
+     VALUES ('parlamento-ley-900', 'https://www.impo.com.uy/bases/leyes/900-2023', 'completado', $1)`,
+    [`<html><body>
+      <a name="1"></a><h4><a>Artículo Unico</a></h4>
+      <pre>Apruébase el Acuerdo que se adjunta.</pre>
+      <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/900-2023/1">Texto de la Norma Internacional</a>.
+      Escaneo: <a class="linkFicha" href="/bases/leyes-internacional/900-2023-escaneo/1">Texto/imagen</a>.</pre>
+    </body></html>`],
+  );
+
   // Un documento original ya bajado ('completado'): no debe volver a pedirse.
   await pool.query(
     `INSERT INTO raw_impo_textos_originales (path, url, estado, html)
@@ -313,11 +340,26 @@ suite("buscarPendientes (integración)", () => {
   });
 
   // Un escaneo ("Texto/imagen") NO debe colar: la etiqueta tiene que ser
-  // "Texto de la Norma Internacional" exacta, cerrada con </a>.
-  it("no cuela un escaneo con etiqueta 'Texto/imagen'", async () => {
+  // "Texto de la Norma Internacional" exacta, cerrada con </a>. Nota: la
+  // norma (h) NUNCA entra en normas_afectadas (no tiene "(*)" ni ninguna
+  // etiqueta reconocida — solo el escaneo), así que este caso por sí solo no
+  // ejercita el filtro de la rama "Texto"; ver el caso (i) más abajo para
+  // eso.
+  it("no cuela un escaneo con etiqueta 'Texto/imagen' (norma que NO entra en normas_afectadas)", async () => {
     const pendientes = await buscarPendientes();
     const paths = pendientes.map(p => p.path);
     expect(paths).not.toContain("/bases/leyes-internacional/800-2023");
+  });
+
+  // Caso (i): la ficha SÍ entra en normas_afectadas (por el tratado real) y
+  // trae AMBAS anclas en la misma nota — acá el filtro `m[2] NOT LIKE
+  // '%imagen%'` de la rama "Texto" se pone a prueba de verdad: tiene que
+  // devolver el path del tratado y descartar el del escaneo.
+  it("con las dos anclas a la vez (tratado real + escaneo), devuelve el path del tratado y NO el del escaneo", async () => {
+    const pendientes = await buscarPendientes();
+    const paths = pendientes.map(p => p.path);
+    expect(paths).toContain("/bases/leyes-internacional/900-2023");
+    expect(paths).not.toContain("/bases/leyes-internacional/900-2023-escaneo");
   });
 });
 

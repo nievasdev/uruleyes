@@ -123,10 +123,20 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       UNION
       -- Anexos con el articulado completo aparte (sin ancla de artículo — ver
       -- parsearAnexoReglamento). Se detectan por la ETIQUETA del ancla ("Texto",
-      -- "Texto del Código"), no por la base: IMPO usa una familia entera
-      -- (decretos-reglamento, codigo-*, decretos-ley, leyes-internacional, …).
-      -- Filtrar por path obligaría a enumerarlas y además colaría los links de
-      -- "Derogada/o por", que apuntan a /bases/leyes/…
+      -- "Texto del Código", "Texto de la Norma Internacional"), no por la base:
+      -- IMPO usa una familia entera (decretos-reglamento, codigo-*, decretos-ley,
+      -- leyes-internacional, …). Filtrar por path obligaría a enumerarlas y
+      -- además colaría los links de "Derogada/o por", que apuntan a /bases/leyes/…
+      -- La etiqueta se captura COMPLETA, cerrada con "</a>" (grupo 2, "Texto[^<]*")
+      -- — a diferencia de una versión anterior que la dejaba sin cerrar (">Texto"
+      -- a secas) para que entraran "Texto", "Texto del Código" y "Texto de la
+      -- Norma Internacional" a la vez: el efecto colateral de esa forma abierta
+      -- era que también entraba "Texto/imagen" (los escaneos, declarados fuera de
+      -- alcance — un prefijo de "Texto/imagen" es igual de válido que uno de
+      -- "Texto del Código" para un regex sin cerrar). Cerrando la etiqueta se
+      -- puede filtrar por su contenido completo: el WHERE de abajo descarta
+      -- cualquier etiqueta que contenga "imagen", sin perder ninguna de las
+      -- formas reales en alcance.
       -- El [^"#] recorta el #ancla: si no, el mismo documento se baja dos veces
       -- bajo claves distintas (ej. decretos-reglamento/929-1988 y …#28).
       -- Se usa [[:space:]] (clase POSIX) en vez de la forma con barra: dentro
@@ -143,8 +153,10 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       -- sin rellenar en silencio. El DISTINCT de afuera dedupea DESPUÉS del
       -- recorte, así que dos anclas del mismo documento (.../200-2022/1 y
       -- .../200-2022/2) colapsan a un solo path a descargar.
-      SELECT DISTINCT regexp_replace((regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*Texto', 'g'))[1], '/[0-9]+$', '') AS path
-      FROM normas_afectadas
+      SELECT DISTINCT regexp_replace(m[1], '/[0-9]+$', '') AS path
+      FROM normas_afectadas,
+           regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*(Texto[^<]*)</a>', 'g') AS m
+      WHERE m[2] NOT LIKE '%imagen%'
     )
     SELECT p.path
     FROM paths p

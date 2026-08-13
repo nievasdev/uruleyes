@@ -305,14 +305,17 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   // reglamento O de tratado/acuerdo internacional (fase 2 del mismo bug, §6 bis) Y
   // cuyo documento ya está 'completado' en raw_impo_textos_originales.
   //
-  // Dos EXISTS unidos por OR (uno por familia de ancla) en vez de un único
-  // `substring(...)`: ese `substring` con un solo patrón devuelve UN path, y con
-  // dos familias de ancla (reglamento / tratado) una misma norma puede traer
-  // ambas o ninguna — un solo substring perdería la segunda. Un LATERAL con
-  // `regexp_matches(..., 'g')` sería más compacto pero exigiría una segunda
-  // fuente en el FROM solo para esto; dos EXISTS explícitos, uno por familia, se
-  // lee más directo y es lo que mantiene este comentario mirroreado con las dos
-  // ramas equivalentes de normas_afectadas en textos-originales.ts.
+  // Dos EXISTS unidos por OR (uno por familia de ancla). Cada EXISTS recorre
+  // TODAS las anclas del html con `regexp_matches(..., 'g')` en vez de
+  // `substring(...)`: `substring` con un patrón devuelve solo la PRIMERA
+  // coincidencia del documento, así que una ficha con dos anclas de la misma
+  // familia (dos instrumentos internacionales aprobados por la misma norma,
+  // o dos anexos de reglamento) donde la primera todavía no está
+  // `completado` pero la segunda sí quedaba afuera del WHERE — la norma se
+  // saltea en silencio aunque su anexo ya esté descargado (medido: 8 normas
+  // del corpus con 2+ anclas internacionales). `regexp_matches` devuelve
+  // TODAS las coincidencias; el `EXISTS` alcanza con que UNA cualquiera esté
+  // `completado`.
   //
   // El regex de cada EXISTS y el recorte del `/N` final con `regexp_replace`
   // tienen que ser IDÉNTICOS a los de buscarPendientes() (src/textos-
@@ -334,18 +337,18 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
     )
     ` : soloAnexos ? `
     WHERE EXISTS (
-      SELECT 1 FROM raw_impo_textos_originales o
+      SELECT 1
+      FROM raw_impo_textos_originales o,
+           regexp_matches(t.html, 'href="(/bases/decretos-reglamento/[^"#]+)"[^>]*>[[:space:]]*Texto</a>', 'g') AS m
       WHERE o.estado = 'completado'
-        AND o.path = regexp_replace(
-              substring(t.html from 'href="(/bases/decretos-reglamento/[^"#]+)"[^>]*>[[:space:]]*Texto</a>'),
-              '/[0-9]+$', '')
+        AND o.path = regexp_replace(m[1], '/[0-9]+$', '')
     )
     OR EXISTS (
-      SELECT 1 FROM raw_impo_textos_originales o
+      SELECT 1
+      FROM raw_impo_textos_originales o,
+           regexp_matches(t.html, 'href="(/bases/(?:leyes|decretos|decretos-ley)-internacional/[^"#]+)"[^>]*>[[:space:]]*Texto de la Norma Internacional</a>', 'g') AS m
       WHERE o.estado = 'completado'
-        AND o.path = regexp_replace(
-              substring(t.html from 'href="(/bases/(?:leyes|decretos|decretos-ley)-internacional/[^"#]+)"[^>]*>[[:space:]]*Texto de la Norma Internacional</a>'),
-              '/[0-9]+$', '')
+        AND o.path = regexp_replace(m[1], '/[0-9]+$', '')
     )
     ` : `
     WHERE ${full ? "TRUE" : `

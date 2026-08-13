@@ -516,9 +516,11 @@ export interface OpcionesAnexoReglamento {
  * Ordinales en palabras -> número, para el marcador tolerante de artículo
  * (ver `OpcionesAnexoReglamento.marcadoresTolerantes`). Medido sobre los
  * 1.733 tratados reales ya descargados en `uruleyes_anexos`: cubre los 26
- * casos que usan ordinal en vez de dígito. Un ordinal fuera de esta tabla
- * (ej. "CUADRAGÉSIMO") deliberadamente NO tiene entrada — no se inventa
- * numeración, ver `parsearAnexoReglamento`.
+ * casos que usan ordinal en vez de dígito, más las decenas 40-90 (sin caso
+ * real medido todavía, agregadas por completitud — ver DECENAS_ORDINALES).
+ * Un ordinal fuera de esta tabla (ej. "CENTÉSIMO") deliberadamente NO tiene
+ * entrada — no se inventa numeración, ver `parsearAnexoReglamento` y el
+ * tipo "articulo-desconocido" del bucle de marcadores más abajo.
  */
 const ORDINALES_SIMPLES: Record<string, number> = {
   PRIMERO: 1,
@@ -550,6 +552,18 @@ const ORDINALES_SIMPLES: Record<string, number> = {
   VIGÉSIMO: 20,
   TRIGESIMO: 30,
   TRIGÉSIMO: 30,
+  CUADRAGESIMO: 40,
+  CUADRAGÉSIMO: 40,
+  QUINCUAGESIMO: 50,
+  QUINCUAGÉSIMO: 50,
+  SEXAGESIMO: 60,
+  SEXAGÉSIMO: 60,
+  SEPTUAGESIMO: 70,
+  SEPTUAGÉSIMO: 70,
+  OCTOGESIMO: 80,
+  OCTOGÉSIMO: 80,
+  NONAGESIMO: 90,
+  NONAGÉSIMO: 90,
 };
 
 // Unidades (1-9) que se combinan con una decena ("DÉCIMO PRIMERO" = 10+1,
@@ -568,9 +582,9 @@ const UNIDADES_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["NOVENO", 9],
 ];
 
-// Decenas compuestas: 10, 20 y 30 (con y sin tilde). No incluye 40+ porque
-// no se midió ningún caso real que las use (ver comentario de
-// ORDINALES_SIMPLES) — un ordinal fuera de esta lista se sigue ignorando.
+// Decenas compuestas: 10 a 90 (con y sin tilde). Un ordinal fuera de esta
+// lista (ej. "CENTÉSIMO", 100+) se sigue ignorando como marcador reconocido
+// (ver el tipo "articulo-desconocido" del bucle de marcadores más abajo).
 const DECENAS_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["DECIMO", 10],
   ["DÉCIMO", 10],
@@ -578,6 +592,18 @@ const DECENAS_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["VIGÉSIMO", 20],
   ["TRIGESIMO", 30],
   ["TRIGÉSIMO", 30],
+  ["CUADRAGESIMO", 40],
+  ["CUADRAGÉSIMO", 40],
+  ["QUINCUAGESIMO", 50],
+  ["QUINCUAGÉSIMO", 50],
+  ["SEXAGESIMO", 60],
+  ["SEXAGÉSIMO", 60],
+  ["SEPTUAGESIMO", 70],
+  ["SEPTUAGÉSIMO", 70],
+  ["OCTOGESIMO", 80],
+  ["OCTOGÉSIMO", 80],
+  ["NONAGESIMO", 90],
+  ["NONAGÉSIMO", 90],
 ];
 
 /**
@@ -642,17 +668,24 @@ const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
 const RE_MARCADOR = /^[ \t]*(?:T[ÍI]TULO\s+([IVXLCDM]+)|CAP[ÍI]TULO\s+([IVXLCDM]+|\d+)|(?:Art[íi]culo|Art\.)\s+(\d+)[º°ª]?\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?)/gm;
 
 // Mismo regex que RE_MARCADOR, con la alternativa de artículo ampliada para
-// aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (grupo 3, dígitos) y ordinales
-// en palabras, simples o compuestos (grupo 4, resuelto vía
-// ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA). Solo se usa cuando
+// aceptar "ARTÍCULO"/"ARTICULO" en mayúsculas (grupo 3, dígitos), ordinales
+// en palabras conocidos, simples o compuestos (grupo 4, resuelto vía
+// ORDINALES_EN_PALABRAS/ALTERNATIVA_ORDINAL_PALABRA), y — grupo 5, al
+// final, solo alcanzado cuando el grupo 4 NO matcheó nada — un ordinal en
+// palabras DESCONOCIDO (una o dos palabras en MAYÚSCULAS tras "Artículo",
+// ej. "ARTÍCULO CENTÉSIMO"): no se resuelve a ningún número (no está en la
+// tabla), pero SÍ cuenta como marcador — ver el bucle de marcadores más
+// abajo, tipo "articulo-desconocido" — para que el tramo de texto que sigue
+// no quede tragado por el cuerpo del artículo anterior. Solo se usa cuando
 // `marcadoresTolerantes` está activo — ver `OpcionesAnexoReglamento`. El
 // grupo de dígitos también tolera "1.o"/"1.º"/"1.ª" (ver comentario de
-// RE_MARCADOR); la alternativa de ordinales en palabras (grupo 4) no necesita
-// este ajuste.
+// RE_MARCADOR); las alternativas de ordinales en palabras (grupos 4 y 5) no
+// necesitan este ajuste.
 const RE_MARCADOR_TOLERANTE = new RegExp(
   "^[ \\t]*(?:T[ÍI]TULO\\s+([IVXLCDM]+)|CAP[ÍI]TULO\\s+([IVXLCDM]+|\\d+)|" +
     "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(\\d+)[º°ª]?\\.?(?:[º°ª]|o(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))?|" +
-    `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?)`,
+    `(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+(${ALTERNATIVA_ORDINAL_PALABRA})[º°]?\\.?|` +
+    "(?:Art[íi]culo|Art\\.|ART[ÍI]CULO)\\s+([A-ZÁÉÍÓÚÜÑ]+(?:[ \\t]+[A-ZÁÉÍÓÚÜÑ]+)?)(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]))",
   "gm",
 );
 
@@ -691,7 +724,13 @@ export function parsearAnexoReglamento(
   const tolerante = opciones?.marcadoresTolerantes ?? false;
   const re = tolerante ? new RegExp(RE_MARCADOR_TOLERANTE) : new RegExp(RE_MARCADOR);
 
-  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo"; numeroPalabra?: number; numeral?: string }
+  interface Marcador {
+    inicio: number;
+    fin: number;
+    tipo: "titulo" | "capitulo" | "articulo" | "articulo-desconocido";
+    numeroPalabra?: number;
+    numeral?: string;
+  }
   const marcadores: Marcador[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(texto)) !== null) {
@@ -706,17 +745,26 @@ export function parsearAnexoReglamento(
     } else if (m[3] !== undefined) {
       marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo" });
     } else if (m[4] !== undefined) {
-      // Ordinal en palabras: solo cuenta como marcador si está en la tabla —
-      // uno desconocido (ej. "TRIGÉSIMO") se descarta en silencio, sin
-      // inventar numeración; el texto queda dentro del cuerpo del artículo
-      // vecino (o cae al fallback si no queda ningún marcador válido).
-      // Normaliza espacios/tabs internos a un solo espacio (la clave de la
-      // tabla usa exactamente un espacio para las formas compuestas, ver
-      // ALTERNATIVA_ORDINAL_PALABRA) antes de buscar en la tabla.
+      // Ordinal en palabras CONOCIDO (la alternativa del grupo 4 solo
+      // matchea si el texto es literalmente una clave de
+      // ORDINALES_EN_PALABRAS, ver ALTERNATIVA_ORDINAL_PALABRA) — el lookup
+      // nunca da `undefined` acá; se guarda igual con el operador opcional
+      // por prolijidad de tipos. Normaliza espacios/tabs internos a un solo
+      // espacio (la clave de la tabla usa exactamente un espacio para las
+      // formas compuestas) antes de buscar en la tabla.
       const numeroPalabra = ORDINALES_EN_PALABRAS[m[4].replace(/[ \t]+/g, " ")];
-      if (numeroPalabra !== undefined) {
-        marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo", numeroPalabra });
-      }
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo", numeroPalabra });
+    } else if (m[5] !== undefined) {
+      // Ordinal en palabras DESCONOCIDO (grupo 5 de RE_MARCADOR_TOLERANTE,
+      // solo alcanzado cuando el grupo 4 no matcheó ninguna clave conocida —
+      // ej. "ARTÍCULO CENTÉSIMO"): no se inventa numeración, pero el
+      // marcador SE EMPUJA igual, con tipo "articulo-desconocido", para que
+      // corte acá el cuerpo del artículo anterior (el corte lo da la sola
+      // presencia de un marcador en `marcadores`, sea cual sea su tipo —
+      // ver el bucle principal más abajo) en vez de que el tramo siguiente
+      // se lo trague el artículo vecino. Ese tramo se emite aparte como
+      // artículo suelto "Anexo" (ver `agregarHuecoDesconocido` más abajo).
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo-desconocido" });
     }
   }
 
@@ -794,6 +842,29 @@ export function parsearAnexoReglamento(
     });
   }
 
+  // Emite el tramo de texto que sigue a un marcador de ordinal-en-palabras
+  // NO RECONOCIDO (tipo "articulo-desconocido", ver el bucle de marcadores
+  // más arriba) como artículo suelto "Anexo" — mismo umbral y mismo
+  // mecanismo de desambiguación que los demás huecos sueltos (ver
+  // agregarHuecoSuelto/agregarHuecoSeccion). Deliberadamente NO se inventa
+  // un número de artículo (el ordinal no está en ORDINALES_EN_PALABRAS, así
+  // que no hay forma confiable de saber qué número le correspondía): el
+  // nombre "Anexo" dice explícitamente "esto es contenido preservado, sin
+  // numeración reconocida", en vez de mentir con un número inventado.
+  function agregarHuecoDesconocido(bruto: string): void {
+    const cuerpo = limpiarTexto(bruto);
+    if (cuerpo.length < UMBRAL_TEXTO_SUELTO) return;
+    articulos.push({
+      ordinal: articulos.length + 1,
+      numero: desambiguarNumero("Anexo", usados),
+      texto: cuerpo,
+      notas: null,
+      linkOriginal: null,
+      tipoLinkOriginal: null,
+      derogadoPor: null,
+    });
+  }
+
   // Hueco P1: preámbulo del documento, antes del primer marcador. Si no hay
   // NINGÚN marcador, se deja tal cual (articulos queda vacío) para no
   // interferir con la cascada de parsearAnexoEnCualquierFormato, que en ese
@@ -823,6 +894,14 @@ export function parsearAnexoReglamento(
     if (marcador.tipo === "capitulo") {
       capituloOrdinal++;
       agregarHuecoSeccion(texto.slice(marcador.fin, finTramo), "capitulo", marcador.numeral!);
+      continue;
+    }
+    if (marcador.tipo === "articulo-desconocido") {
+      // Corta acá el cuerpo del artículo anterior (el corte lo da la sola
+      // presencia de este marcador en `marcadores`, no su tipo) y emite el
+      // tramo siguiente como artículo suelto "Anexo" — ver
+      // agregarHuecoDesconocido.
+      agregarHuecoDesconocido(texto.slice(marcador.fin, finTramo));
       continue;
     }
     // "articulo": el cuerpo va desde el fin de este marcador hasta el

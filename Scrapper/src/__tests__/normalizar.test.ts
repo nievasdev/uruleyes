@@ -1413,17 +1413,52 @@ ARTÍCULO TERCERO. Disposición final.
     expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
   });
 
-  it("un ordinal fuera de la tabla (ej. 'ARTÍCULO CUADRAGÉSIMO', 40) no inventa numeración", () => {
-    // NO es "ARTÍCULO TRIGÉSIMO": ese pasó a estar en la tabla (30, ver
-    // ORDINALES_SIMPLES) para soportar los compuestos 31-39 (DÉCIMO/
-    // VIGÉSIMO/TRIGÉSIMO PRIMERO..NOVENO, caso real ley 20.196).
+  it("con marcadoresTolerantes, 'ARTÍCULO CUADRAGÉSIMO' da el artículo 40", () => {
     const html = `<pre>
-Texto suelto sin estructura reconocible.
 ARTÍCULO CUADRAGÉSIMO. Disposición cualquiera.
-Más texto suelto.
 </pre>`;
     const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
-    expect(r.articulos).toHaveLength(0);
+    expect(r.articulos.map(a => a.numero)).toEqual(["40"]);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO NONAGÉSIMO NOVENO' da el artículo 99", () => {
+    const html = `<pre>
+ARTÍCULO NONAGÉSIMO NOVENO. Disposición cualquiera.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["99"]);
+  });
+
+  it("un ordinal REALMENTE fuera de la tabla (ej. 'ARTÍCULO CENTÉSIMO', 100) no inventa numeración: el artículo anterior conserva solo SU texto, y el tramo siguiente sale como artículo suelto 'Anexo' en vez de tragado", () => {
+    // Relleno >= UMBRAL_TEXTO_SUELTO (200 chars) para que el tramo posterior
+    // al marcador no reconocido supere el umbral y se emita como "Anexo" en
+    // vez de descartarse.
+    const relleno =
+      "Disposición cualquiera que sigue al ordinal no reconocido, con texto de " +
+      "relleno suficiente para superar el umbral de artículo suelto y así poder " +
+      "verificar que no quedó pegada al artículo anterior ni se perdió en silencio.";
+    const html = `<pre>
+ARTÍCULO TRIGÉSIMO NOVENO Treinta y nueve.
+ARTÍCULO CENTÉSIMO ${relleno}
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["39", "Anexo"]);
+    expect(r.articulos[0].texto).toBe("Treinta y nueve.");
+    expect(r.articulos[0].texto).not.toContain("Disposición cualquiera");
+    expect(r.articulos[1].texto).toContain("Disposición cualquiera");
+  });
+
+  it("caso real del review: 39, 40 y 41 en palabras ya NO colapsan en un solo artículo — CUADRAGÉSIMO y CUADRAGÉSIMO PRIMERO ahora están en la tabla", () => {
+    const html = `<pre>
+ARTÍCULO TRIGÉSIMO NOVENO Treinta y nueve.
+ARTÍCULO CUADRAGÉSIMO Cuarenta.
+ARTÍCULO CUADRAGÉSIMO PRIMERO Cuarenta y uno.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["39", "40", "41"]);
+    expect(r.articulos[0].texto).toBe("Treinta y nueve.");
+    expect(r.articulos[1].texto).toBe("Cuarenta.");
+    expect(r.articulos[2].texto).toBe("Cuarenta y uno.");
   });
 
   it("no-regresión: un anexo que YA parsea en el nivel 2 (Artículo capitalizado) da el mismo resultado por parsearAnexoEnCualquierFormato aunque contenga 'ARTÍCULO' en mayúsculas en otra parte del texto (nunca llega al nivel 3)", () => {

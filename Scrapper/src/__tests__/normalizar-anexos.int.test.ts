@@ -278,6 +278,40 @@ suite("normalizar({ soloAnexos: true }) — selección de --solo-anexos, integra
       },
     });
 
+    // F: DOS anclas de tratado — la PRIMERA todavía no se bajó, la SEGUNDA
+    // sí está 'completado' -> ELEGIBLE (arreglo del bug: antes el WHERE
+    // usaba `substring(...)`, que solo mira la primera coincidencia del
+    // html, así que esta norma quedaba afuera aunque su segundo anexo ya
+    // estuviera descargado — ver el comentario de las dos ramas EXISTS más
+    // arriba, en normalizar.ts).
+    await sembrarNorma(pool, {
+      fuenteId: "parlamento-ley-105",
+      numeroLey: "105",
+      titulo: "Ley con dos tratados",
+      url: "https://www.impo.com.uy/bases/leyes/105-2020",
+      html: `<html><body>
+        <h2>Ley con dos tratados</h2>
+        <a name="Unico"></a>
+        <h4><a>Artículo Unico</a></h4>
+        <pre>Apruébanse los dos Acuerdos que se adjuntan.</pre>
+        <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/105-2020/1">Texto de la Norma Internacional</a>.</pre>
+        <pre class="italica">Ver: <a class="linkFicha" href="/bases/leyes-internacional/105-2020-B/1">Texto de la Norma Internacional</a>.</pre>
+      </body></html>`,
+      // Sin documentoAnexo acá: la PRIMERA ancla (105-2020) queda sin fila
+      // en raw_impo_textos_originales (pendiente).
+    });
+    // La SEGUNDA ancla (105-2020-B) sí está 'completado' — se inserta
+    // aparte porque sembrarNorma solo soporta un documentoAnexo por norma.
+    await pool.query(
+      `INSERT INTO raw_impo_textos_originales (path, url, estado, html)
+       VALUES ($1, $2, 'completado', $3)`,
+      [
+        "/bases/leyes-internacional/105-2020-B",
+        "https://www.impo.com.uy/bases/leyes-internacional/105-2020-B",
+        `<html><body><pre>Artículo 1. Texto del segundo tratado de la norma 105.</pre></body></html>`,
+      ],
+    );
+
     await normalizar({ dryRun: false, soloAnexos: true });
   });
 
@@ -311,8 +345,14 @@ suite("normalizar({ soloAnexos: true }) — selección de --solo-anexos, integra
     expect(r.rows[0].titulo).toBe("Ley con tratado");
   });
 
-  it("no arrastra el resto del corpus: solo las normas elegibles (reglamento + tratado) se procesaron", async () => {
+  it("selecciona la norma con DOS anclas de tratado cuando solo la SEGUNDA está 'completado' (no solo la primera ancla del html)", async () => {
+    const r = await pool.query(`SELECT titulo FROM leyes WHERE fuente_id = 'parlamento-ley-105'`);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].titulo).toBe("Ley con dos tratados");
+  });
+
+  it("no arrastra el resto del corpus: solo las normas elegibles (reglamento + tratado, incluida la de dos anclas) se procesaron", async () => {
     const r = await pool.query(`SELECT count(*)::int AS n FROM leyes`);
-    expect(r.rows[0].n).toBe(2);
+    expect(r.rows[0].n).toBe(3);
   });
 });
