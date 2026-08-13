@@ -174,7 +174,18 @@ export function resolverArticulosDeAnexo(anexoTexto: string): ArticuloParseado[]
  * indistinguible de los 393 `-BIS` legítimos que ya existen en el corpus. El
  * formato `"<n> (Anexo)"` se eligió porque el frontend renderiza
  * `Art. ${numero}` literal (uruleyes-frontend/src/data/buscar.ts:363), y así
- * lee "Art. 11 (Anexo)" sin tocar el otro repo.
+ * lee "Art. 11 (Anexo)" sin tocar el otro repo. "Preámbulo", "Anexo",
+ * "Capítulo <n>" y "Título <n>" (los huecos sueltos que emite
+ * parsearAnexoReglamento cuando un tramo de texto no está cubierto por
+ * ningún artículo con número real — ver UMBRAL_TEXTO_SUELTO y
+ * `esNumeroSuelto`) NO son números de artículo reales, así que van pegados
+ * en vez de envueltos entre paréntesis — salvo "Capítulo"/"Título", que SÍ
+ * se envuelven cuando hay varios anexos (`"Capítulo IX (Anexo 2)"`, ver
+ * `numerarArticulosDeAnexo` más abajo): a diferencia de "Anexo 2" o
+ * "Preámbulo 2", que se leen como "el segundo anexo/preámbulo", un sufijo
+ * pegado a un nombre de sección ("Capítulo IX 2") se lee mal — no queda
+ * claro si el "2" es parte del capítulo o del anexo. Nunca
+ * "Preámbulo (Anexo)" ni "Anexo (Anexo)".
  *
  * Idempotente: el número siempre se recompone desde `anexo.numeroCrudo`
  * (nunca desde `numero`, que puede ya traer un sufijo de una pasada
@@ -201,11 +212,47 @@ export function numerarArticulosDeAnexo<T extends ArticuloParseado>(articulos: T
   return articulos.map(a => {
     if (!a.anexo) return a;
     const { idx, numeroCrudo } = a.anexo;
-    const base = numeroCrudo === "Anexo"
-      ? (varios ? `Anexo ${idx}` : "Anexo")
+    // Los huecos sueltos (ver esNumeroSuelto) no son números reales: el
+    // sufijo de desambiguación por "varios anexos" se aplica pegado al
+    // nombre ("Anexo 2", "Preámbulo 2"), nunca envolviéndolo ("2 (Anexo 2)"),
+    // a diferencia de un numeroCrudo numérico real — CON UNA EXCEPCIÓN:
+    // "Capítulo <n>"/"Título <n>" sí llevan sufijo envuelto ("Capítulo IX
+    // (Anexo 2)"), porque son un nombre compuesto y pegarle el índice
+    // ("Capítulo IX 2") se lee mal — no queda claro si el "2" es parte del
+    // capítulo o del anexo (ver comentario de más arriba).
+    const esSuelto = esNumeroSuelto(numeroCrudo);
+    const esNombreDeSeccion = numeroCrudo.startsWith("Capítulo") || numeroCrudo.startsWith("Título");
+    const base = esSuelto
+      ? (varios
+          ? (esNombreDeSeccion ? `${numeroCrudo} (Anexo ${idx})` : `${numeroCrudo} ${idx}`)
+          : numeroCrudo)
       : (varios ? `${numeroCrudo} (Anexo ${idx})` : `${numeroCrudo} (Anexo)`);
     return { ...a, numero: desambiguarNumero(base, usados) };
   });
+}
+
+/**
+ * true si `numero` es un "hueco suelto" — un tramo de texto no cubierto por
+ * el cuerpo de ningún artículo con número real, que `parsearAnexoReglamento`
+ * preserva igual como artículo (ver UMBRAL_TEXTO_SUELTO) en vez de
+ * descartarlo, y `parsearAnexoEnCualquierFormato`/`resolverArticulosDeAnexo`
+ * hacen lo mismo con el documento entero cuando no hay articulado numerado.
+ * Los cuatro nombres posibles son "Preámbulo" (tramo antes del primer
+ * marcador), "Anexo" (fallback sin sección — nivel 4 de la cascada, o cola
+ * de una norma no partible, ver resolverArticulosDeAnexo) y "Capítulo <n>"/
+ * "Título <n>" (el hueco hereda la etiqueta de la sección que lo precede,
+ * ver agregarHuecoSeccion). El chequeo por prefijo es seguro porque un
+ * número de artículo REAL es siempre dígitos puros o el formato compuesto
+ * "T<t>[C<c>]-<n>" (ver parsearAnexoReglamento) — nunca arranca con
+ * "Preámbulo", "Anexo", "Capítulo" ni "Título".
+ */
+export function esNumeroSuelto(numero: string): boolean {
+  return (
+    numero.startsWith("Preámbulo") ||
+    numero.startsWith("Anexo") ||
+    numero.startsWith("Capítulo") ||
+    numero.startsWith("Título")
+  );
 }
 
 /**
@@ -609,6 +656,22 @@ const RE_MARCADOR_TOLERANTE = new RegExp(
   "gm",
 );
 
+// Umbral (chars, ya pasado por `limpiarTexto` y trimmeado) para que un tramo
+// de texto SUELTO — no cubierto por el cuerpo de ningún artículo — se emita
+// como artículo "Preámbulo" (tramo antes del primer marcador) o
+// "Capítulo <n>"/"Título <n>" (hueco que deja un marcador de sección, con el
+// nombre de esa sección — ver agregarHuecoSeccion) en vez de descartarse.
+// "Anexo" pelado, en cambio, ya no sale de acá: es el fallback del nivel 4
+// de `parsearAnexoEnCualquierFormato` (documento sin NINGÚN marcador
+// reconocido) o de `resolverArticulosDeAnexo` (anexo no partible). Medido
+// sobre 2.268
+// documentos parseados por marcadores: 1.362 tienen preámbulo no vacío y la
+// mediana es 410 chars; por debajo de ~120 lo que aparece son rúbricas de
+// sección ("I. MISION", "SECCIÓN I - DEFINICIONES GENERALES") que no son
+// contenido normativo. Con 200 se conservan 1.257 preámbulos reales y se
+// descartan 105 encabezados sueltos.
+const UMBRAL_TEXTO_SUELTO = 200;
+
 export function parsearAnexoReglamento(
   html: string,
   opciones?: OpcionesAnexoReglamento,
@@ -628,14 +691,18 @@ export function parsearAnexoReglamento(
   const tolerante = opciones?.marcadoresTolerantes ?? false;
   const re = tolerante ? new RegExp(RE_MARCADOR_TOLERANTE) : new RegExp(RE_MARCADOR);
 
-  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo"; numeroPalabra?: number }
+  interface Marcador { inicio: number; fin: number; tipo: "titulo" | "capitulo" | "articulo"; numeroPalabra?: number; numeral?: string }
   const marcadores: Marcador[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(texto)) !== null) {
     if (m[1] !== undefined) {
-      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "titulo" });
+      // `numeral` conserva el numeral TAL CUAL vino en el documento (romano
+      // o dígito, ver RE_MARCADOR) — nunca se convierte; alimenta la
+      // etiqueta del hueco que este marcador de sección deja (ver
+      // agregarHuecoSeccion).
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "titulo", numeral: m[1] });
     } else if (m[2] !== undefined) {
-      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "capitulo" });
+      marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "capitulo", numeral: m[2] });
     } else if (m[3] !== undefined) {
       marcadores.push({ inicio: m.index, fin: m.index + m[0].length, tipo: "articulo" });
     } else if (m[4] !== undefined) {
@@ -656,6 +723,11 @@ export function parsearAnexoReglamento(
   const articulos: ArticuloParseado[] = [];
   let tituloOrdinal = 0;
   let capituloOrdinal = 0;
+  // Numeral (tal cual vino en el documento, ver el comentario del Marcador
+  // "titulo" más arriba) del último TÍTULO visto — null si todavía no
+  // apareció ninguno. Se usa para calificar un hueco "Capítulo <n>" que
+  // colisiona con otro igual bajo un TÍTULO distinto (ver agregarHuecoSeccion).
+  let ultimoTituloNumeral: string | null = null;
   // Desambigua números de artículo repetidos DENTRO del mismo Título/Capítulo
   // (no un reinicio de sección, sino un quirk del propio texto original —
   // ej. el decreto 406/988 repite "Artículo 17" dos veces seguidas dentro
@@ -663,20 +735,99 @@ export function parsearAnexoReglamento(
   // desambiguarNumero).
   const usados = new Set<string>();
 
+  // Emite el tramo de texto SUELTO previo al primer marcador (el preámbulo
+  // del documento) como artículo propio, si supera UMBRAL_TEXTO_SUELTO — ver
+  // ese comentario. Pasa por `desambiguarNumero` con el mismo `usados` que
+  // el resto, así dos preámbulos del mismo documento (no debería pasar, pero
+  // por las dudas) no colisionan. Se agrega en el momento en que se
+  // detecta, así el array `articulos` queda en orden de documento.
+  function agregarHuecoSuelto(bruto: string): void {
+    const cuerpo = limpiarTexto(bruto);
+    if (cuerpo.length < UMBRAL_TEXTO_SUELTO) return;
+    articulos.push({
+      ordinal: articulos.length + 1,
+      numero: desambiguarNumero("Preámbulo", usados),
+      texto: cuerpo,
+      notas: null,
+      linkOriginal: null,
+      tipoLinkOriginal: null,
+      derogadoPor: null,
+    });
+  }
+
+  // Emite el hueco que deja un marcador de SECCIÓN (TÍTULO/CAPÍTULO) que no
+  // consume cuerpo propio — cola tras el último marcador del documento, o
+  // tramo entre este marcador de sección y el siguiente (ej. numeración
+  // decimal propia de un reglamento técnico, ver decreto 325/997) — si
+  // supera UMBRAL_TEXTO_SUELTO. A diferencia del preámbulo, acá el número no
+  // es un placeholder genérico: es la etiqueta de la sección que precede al
+  // hueco ("Capítulo IX", "Título III"), porque literalmente eso es lo que
+  // contiene — capítulos de reglamentos técnicos cuya numeración interna es
+  // decimal en vez de "Artículo N" (decisión de Mauro). La palabra se
+  // normaliza a Capitalizado con tilde ("Capítulo"/"Título") sin importar
+  // cómo venga en el documento (CAPITULO, CAPÍTULO, Capitulo...); el
+  // `numeral` se conserva TAL CUAL matcheó el marcador (nunca se convierte
+  // de romano a dígito ni viceversa).
+  //
+  // Colisión (medido: 29% de las etiquetas se repiten dentro de un mismo
+  // documento, típicamente el mismo "CAPITULO I" bajo distintos TÍTULOS): si
+  // la etiqueta ya está usada Y hay un TÍTULO vigente, se califica con él
+  // ("Título II, Capítulo I"); si aun así colisiona (o no hay TÍTULO vigente
+  // que calificar — el propio hueco es de un TÍTULO, o el documento no tiene
+  // jerarquía de TÍTULOs), `desambiguarNumero` hace de red final (bis/ter/...).
+  function agregarHuecoSeccion(bruto: string, tipo: "titulo" | "capitulo", numeral: string): void {
+    const cuerpo = limpiarTexto(bruto);
+    if (cuerpo.length < UMBRAL_TEXTO_SUELTO) return;
+    const etiqueta = tipo === "titulo" ? `Título ${numeral}` : `Capítulo ${numeral}`;
+    const candidato =
+      tipo === "capitulo" && usados.has(etiqueta) && ultimoTituloNumeral !== null
+        ? `Título ${ultimoTituloNumeral}, Capítulo ${numeral}`
+        : etiqueta;
+    articulos.push({
+      ordinal: articulos.length + 1,
+      numero: desambiguarNumero(candidato, usados),
+      texto: cuerpo,
+      notas: null,
+      linkOriginal: null,
+      tipoLinkOriginal: null,
+      derogadoPor: null,
+    });
+  }
+
+  // Hueco P1: preámbulo del documento, antes del primer marcador. Si no hay
+  // NINGÚN marcador, se deja tal cual (articulos queda vacío) para no
+  // interferir con la cascada de parsearAnexoEnCualquierFormato, que en ese
+  // caso prueba el nivel tolerante y por último el fallback "Anexo" único.
+  if (marcadores.length > 0) {
+    agregarHuecoSuelto(texto.slice(0, marcadores[0].inicio));
+  }
+
   for (let i = 0; i < marcadores.length; i++) {
     const marcador = marcadores[i];
+    // Tramo hasta el próximo marcador (de cualquier tipo) o el fin del
+    // texto — se usa tanto para el cuerpo de un artículo como para el hueco
+    // que deja un marcador de SECCIÓN (TITULO/CAPITULO) que no consume
+    // cuerpo propio.
+    const finTramo = i + 1 < marcadores.length ? marcadores[i + 1].inicio : texto.length;
     if (marcador.tipo === "titulo") {
       tituloOrdinal++;
       capituloOrdinal = 0;
+      ultimoTituloNumeral = marcador.numeral!;
+      // Huecos P2 (cola final, sin más marcadores después) y P3 (tramo
+      // entre este marcador de sección y el siguiente, ej. numeración
+      // decimal propia de un reglamento técnico) — heredan la etiqueta de
+      // este TÍTULO (ver agregarHuecoSeccion).
+      agregarHuecoSeccion(texto.slice(marcador.fin, finTramo), "titulo", marcador.numeral!);
       continue;
     }
     if (marcador.tipo === "capitulo") {
       capituloOrdinal++;
+      agregarHuecoSeccion(texto.slice(marcador.fin, finTramo), "capitulo", marcador.numeral!);
       continue;
     }
     // "articulo": el cuerpo va desde el fin de este marcador hasta el
     // inicio del próximo marcador (de cualquier tipo) o el fin del texto.
-    const finCuerpo = i + 1 < marcadores.length ? marcadores[i + 1].inicio : texto.length;
+    const finCuerpo = finTramo;
     const cuerpo = limpiarTexto(texto.slice(marcador.fin, finCuerpo));
     if (!cuerpo) continue;
 
@@ -851,18 +1002,62 @@ export function normalizarPathAnexo(href: string): string {
  * Se prueba cada nivel en orden porque son cada vez menos estructurados;
  * solo se cae al siguiente si el anterior no encontró NINGÚN artículo. El
  * nivel 4 solo devuelve `[]` cuando el documento está genuinamente vacío de
- * texto — nunca se descarta contenido en silencio.
+ * texto. En los niveles 2 y 3, cualquier tramo de texto que quede fuera del
+ * cuerpo de un artículo con número real — preámbulo antes del primer
+ * marcador, cola tras el último marcador de sección, hueco entre el fin de
+ * una sección y el marcador siguiente — se recupera como artículo
+ * "Preámbulo" o "Capítulo <n>"/"Título <n>" (nombre de la sección que
+ * precede al hueco, ver `agregarHuecoSeccion`) si supera
+ * UMBRAL_TEXTO_SUELTO (ver ese comentario en `parsearAnexoReglamento`); por
+ * debajo del umbral (rúbricas de sección sueltas, sin contenido normativo)
+ * sí se descarta, a propósito.
  */
+// true si `articulos` trae al menos un artículo con número REAL (no un
+// hueco suelto, ver `esNumeroSuelto` y UMBRAL_TEXTO_SUELTO en
+// parsearAnexoReglamento). Decide el corte de la cascada de
+// parsearAnexoEnCualquierFormato: un documento sin NINGÚN "Artículo N" (solo
+// TITULO/CAPITULO con texto suelto alrededor) ahora puede dar huecos no
+// vacíos en el nivel 2 (estricto) aun cuando el nivel 3 (tolerante) sea el
+// que de verdad reconocería su articulado (ordinales en palabras, "ARTÍCULO"
+// en mayúsculas) — sin este chequeo, el nivel 2 cortaría la cascada ahí y
+// esos artículos numerados nunca se probarían, perdiéndolos de verdad (no
+// como hueco, sino descontándolos del conteo total). Medido sobre los 6.650
+// documentos de raw_impo_textos_originales: con el chequeo, los artículos con
+// número real pasan de 136.441 (baseline) a 136.445 y NINGÚN documento pierde
+// artículos; sin él, el nivel 2 se queda con la cascada en documentos como
+// /bases/decretos-reglamento/390-2004, cuyos 619 artículos reales caen a 17.
+function tieneArticuloNumerado(articulos: ArticuloParseado[]): boolean {
+  // OJO: NO comparar con `=== "Anexo"`/`=== "Preámbulo"` a secas — cuando un
+  // mismo documento tiene varios huecos, `desambiguarNumero` les agrega
+  // sufijo ("Anexo bis", "Capítulo IX ter"...) para no colisionar entre
+  // ellos, y una comparación estricta los contaría como "reales" (bug real:
+  // un documento con 619 artículos numerados y CERO huecos válidos en el
+  // nivel estricto colisionaba de otra forma, dando 17 huecos "Anexo"/"Anexo
+  // bis"/... que -mal contados como reales- cortaban la cascada antes de
+  // llegar al nivel tolerante, perdiendo los 619 artículos reales). Se
+  // delega en `esNumeroSuelto` (prefijo "Preámbulo"/"Anexo"/"Capítulo"/
+  // "Título") — un numeroBase real (dígitos, o "T<t>[C<c>]-<n>") nunca
+  // arranca así.
+  return articulos.some(a => !esNumeroSuelto(a.numero));
+}
+
 export function parsearAnexoEnCualquierFormato(html: string): ArticuloParseado[] {
   const ficha = parsearHtmlImpo(html);
   if (ficha.articulos.length > 0) return ficha.articulos;
 
   const plano = parsearAnexoReglamento(html);
-  if (plano.articulos.length > 0) return plano.articulos;
+  if (tieneArticuloNumerado(plano.articulos)) return plano.articulos;
 
   const tolerante = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
-  if (tolerante.articulos.length > 0) return tolerante.articulos;
+  if (tieneArticuloNumerado(tolerante.articulos)) return tolerante.articulos;
 
+  // Ninguno de los dos niveles encontró articulado NUMERADO real — un
+  // documento sin ningún "Artículo N" es dominio del nivel 4 (abajo), que
+  // preserva el texto entero como un único artículo "Anexo": los huecos que
+  // haya podido encontrar `plano`/`tolerante` (ej. entre TITULO/CAPITULO
+  // sueltos, sin ningún artículo real) se descartan a propósito acá, para no
+  // cambiar el comportamiento de nivel 4 — mismo criterio que antes de este
+  // cambio, siguen preservados enteros, solo que sin partir en huecos.
   const $ = cheerio.load(html);
   const partes: string[] = [];
   $("pre").each((_i, el) => {

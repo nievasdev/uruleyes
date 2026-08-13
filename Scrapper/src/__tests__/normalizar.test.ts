@@ -1315,6 +1315,37 @@ ARTÍCULO TERCERO. Disposición final.
     const r = parsearAnexoEnCualquierFormato(html);
     expect(r.map(a => a.numero)).toEqual(["1", "2", "3"]);
   });
+
+  // tieneArticuloNumerado (el chequeo que decide el corte de la cascada)
+  // tiene que seguir usando esNumeroSuelto, no un `=== "Anexo"` a secas: con
+  // los nombres de sección nuevos, el nivel estricto de un documento como
+  // este produce ÚNICAMENTE huecos "Capítulo I" (ningún "Artículo N" real,
+  // porque "ARTÍCULO" en mayúsculas solo lo reconoce el nivel tolerante) —
+  // si se los contara como "reales" la cascada cortaría ahí y nunca
+  // probaría el nivel tolerante, perdiendo los artículos de verdad.
+  it("nivel estricto que solo produce huecos con nombre de sección (Capítulo/Título) no corta la cascada — sigue al nivel tolerante", () => {
+    // El texto de los "ARTÍCULO" en mayúsculas tiene que superar
+    // UMBRAL_TEXTO_SUELTO (200 chars): si fuera corto, el nivel estricto ni
+    // siquiera emitiría el hueco "Capítulo I" (se descartaría por chico) y
+    // el test pasaría igual sin ejercitar la predicado esNumeroSuelto.
+    const html = `<pre>
+TÍTULO I
+CAPÍTULO I
+ARTÍCULO PRIMERO. Los Estados Parte se comprometen a cooperar de buena fe en
+todas las materias reguladas por el presente convenio, garantizando su
+cumplimiento efectivo en el territorio de ambos Estados.
+ARTÍCULO SEGUNDO. El presente convenio entrará en vigor a los 30 días de su
+ratificación por ambas partes, salvo denuncia expresa comunicada con
+antelación suficiente por la vía diplomática correspondiente.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    // El TÍTULO I/CAPÍTULO I reales hacen que el nivel tolerante numere
+    // compuesto ("T1C1-1"/"T1C1-2", misma jerarquía que el nivel estricto) —
+    // lo que importa acá no es el formato del número sino que la cascada SÍ
+    // llegó al nivel tolerante y recuperó los 2 artículos reales, en vez de
+    // cortarse en el nivel estricto con sus huecos "Capítulo I".
+    expect(r.map(a => a.numero)).toEqual(["T1C1-1", "T1C1-2"]);
+  });
 });
 
 describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)", () => {
@@ -1328,8 +1359,13 @@ describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)"
 
   it("numera 1..13 con número pelado, no T0-1..T0-13", () => {
     const r = parsearAnexoReglamento(html);
-    expect(r.articulos).toHaveLength(13);
-    expect(r.articulos.map(a => a.numero)).toEqual(
+    // El documento trae un preámbulo real (>= UMBRAL_TEXTO_SUELTO) antes del
+    // primer marcador, así que sale primero como artículo "Preámbulo" — ver
+    // describe("parsearAnexoReglamento — huecos sueltos..."). Los 13
+    // artículos numerados que importan a este test siguen pelados 1..13.
+    const numerados = r.articulos.filter(a => a.numero !== "Preámbulo");
+    expect(numerados).toHaveLength(13);
+    expect(numerados.map(a => a.numero)).toEqual(
       Array.from({ length: 13 }, (_, i) => String(i + 1))
     );
   });
@@ -1499,5 +1535,184 @@ ARTÍCULO DÉCIMO TERCERO Contenido del artículo trece.
     expect(r.articulos[0].texto).toContain("Contenido del artículo once");
     expect(r.articulos[1].texto).toContain("Contenido del artículo doce");
     expect(r.articulos[2].texto).toContain("Contenido del artículo trece");
+  });
+});
+
+describe("parsearAnexoReglamento — huecos sueltos (preámbulo, cola, tramos entre secciones)", () => {
+  // Texto de relleno >= UMBRAL_TEXTO_SUELTO (200 chars) para simular un
+  // preámbulo/cola real (ej. la fórmula de estilo de un tratado), en vez de
+  // una rúbrica de sección corta.
+  const PREAMBULO_LARGO =
+    "Las Altas Partes Contratantes, conscientes de la necesidad de establecer un " +
+    "marco de cooperación mutua en las materias reguladas por el presente acuerdo, " +
+    "y deseando garantizar su cumplimiento efectivo en el territorio de ambos " +
+    "Estados, convienen lo siguiente:";
+
+  it("preámbulo largo (>200 chars) antes del primer Artículo 1 aparece como artículo 'Preámbulo' primero, sin tocar los numerados", () => {
+    const html = `<pre>
+${PREAMBULO_LARGO}
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Preámbulo", "1", "2"]);
+    expect(r.articulos[0].texto).toContain("Las Altas Partes Contratantes");
+    expect(r.articulos[1].texto).toContain("Disposición inicial");
+    expect(r.articulos[2].texto).toContain("Disposición final");
+  });
+
+  it("preámbulo corto (rúbrica de sección, < 200 chars) NO se emite como artículo", () => {
+    const html = `<pre>
+SECCIÓN I - DEFINICIONES
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+  });
+
+  it("cola tras el último marcador de sección (CAPÍTULO I sin más artículos después, caso MARPOL) se emite como artículo 'Capítulo I' (nombre de la sección) con el texto completo", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo I"]);
+    expect(r.articulos[1].texto).toContain("Las Altas Partes Contratantes");
+    expect(r.articulos[1].texto).toContain("convienen lo siguiente");
+  });
+
+  it("hueco intermedio (Artículo 1 / CAPÍTULO II / texto suelto / Artículo 2) se emite en orden de documento, con ordinales correlativos y el nombre de la sección ('Capítulo II')", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO II
+${PREAMBULO_LARGO}
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    // El CAPÍTULO II (sin TÍTULO previo) hace que el artículo 2 quede
+    // numerado "T0C1-2" por la jerarquía normal (ver comentario de
+    // numeroBase en parsearAnexoReglamento) — no es parte de lo que este
+    // test cubre, solo importa el ORDEN y que el hueco se intercale bien.
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo II", "T0C1-2"]);
+    expect(r.articulos.map(a => a.ordinal)).toEqual([1, 2, 3]);
+    expect(r.articulos[1].texto).toContain("Las Altas Partes Contratantes");
+  });
+
+  it("sin preámbulo, sin huecos ni cola: resultado idéntico al de siempre", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r.articulos).toHaveLength(2);
+  });
+
+  it("preámbulo Y cola a la vez: ambos se emiten, ordinales correlativos", () => {
+    const html = `<pre>
+${PREAMBULO_LARGO}
+Artículo 1. Disposición inicial.
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Preámbulo", "1", "Capítulo I"]);
+    expect(r.articulos.map(a => a.ordinal)).toEqual([1, 2, 3]);
+  });
+
+  it("hueco tras CAPÍTULO IX (>200 chars) se emite como artículo 'Capítulo IX'", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO IX
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo IX"]);
+  });
+
+  it("hueco tras TÍTULO III se emite como artículo 'Título III'", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+TÍTULO III
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Título III"]);
+  });
+
+  it("el documento trae 'CAPITULO I' sin tilde y en mayúsculas: igual se emite 'Capítulo I' (se normaliza la palabra, el numeral queda intacto)", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPITULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo I"]);
+  });
+
+  it("colisión: dos CAPÍTULO I bajo TÍTULO I y TÍTULO II — el segundo se califica con el TÍTULO vigente ('Título II, Capítulo I')", () => {
+    const html = `<pre>
+TÍTULO I
+CAPÍTULO I
+${PREAMBULO_LARGO}
+TÍTULO II
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Capítulo I", "Título II, Capítulo I"]);
+  });
+});
+
+describe("numerarArticulosDeAnexo — huecos sueltos ('Preámbulo'/'Anexo' no llevan sufijo '(Anexo)')", () => {
+  it("un artículo con anexo.numeroCrudo 'Preámbulo' conviviendo con artículos propios queda con numero 'Preámbulo', NO 'Preámbulo (Anexo)'", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexoPreambulo: ArticuloParseado = {
+      ordinal: 0, numero: "Preámbulo", texto: "Texto del preámbulo del anexo.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Preámbulo" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexoPreambulo]);
+    expect(r.map(a => a.numero)).toEqual(["1", "Preámbulo"]);
+  });
+
+  it("un artículo con anexo.numeroCrudo 'Capítulo IX' conviviendo con artículos propios queda con numero 'Capítulo IX', NO 'Capítulo IX (Anexo)'", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexoCapitulo: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Capítulo IX" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexoCapitulo]);
+    expect(r.map(a => a.numero)).toEqual(["1", "Capítulo IX"]);
+  });
+
+  it("varios anexos con el mismo hueco 'Capítulo IX': sufijo ENVUELTO ('Capítulo IX (Anexo 2)'), no pegado ('Capítulo IX 2') — se leería mal", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexo1: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Capítulo IX" },
+    };
+    const deAnexo2: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo 2.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 2, numeroCrudo: "Capítulo IX" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexo1, deAnexo2]);
+    const numeros = r.map(a => a.numero);
+    expect(numeros).toContain("Capítulo IX (Anexo 1)");
+    expect(numeros).toContain("Capítulo IX (Anexo 2)");
   });
 });
