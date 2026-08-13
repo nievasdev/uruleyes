@@ -246,6 +246,18 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     article still pending, so a production backfill doesn't have to re-normalize (and
     lose the embeddings of) the full ~42k-law corpus for a ~6k-law fix. See
     `docs/runbook-textos-originales.md` for the production rollout procedure.
+    **Anexo-reglamento** (see `BUG-anexos-no-scrapeados.md` §6 quater, at the repo root
+    one level up): laws whose approving article has real text (not `(*)`) but the actual
+    articulado lives in a separate reglamento document neither `--solo-vacios` (no `(*)`
+    to match) nor the incremental filter (already normalized before the anexo was
+    downloaded) reach. `--solo-anexos` mirrors `--solo-vacios` for this case: it scopes
+    `--normalizar` to laws whose HTML has the decretos-reglamento anexo anchor AND whose
+    document is already `completado` in `raw_impo_textos_originales`, replacing the
+    manual `UPDATE leyes SET fecha_normalizacion='1970-01-01'` workaround used in the
+    local run. Its SQL must mirror the path-normalization regex used by
+    `buscarPendientes()` (`textos-originales.ts`) and `normalizarPathAnexo()`
+    (`normalizar-core.ts`) — a divergence between the three silently leaves a law
+    unfilled.
 
 11. **Plain-language summaries + topic tags with Gemini** (`resumenes.ts`, `--resumenes`):
     the raw law text has no human-readable summary for result cards, so we precompute one

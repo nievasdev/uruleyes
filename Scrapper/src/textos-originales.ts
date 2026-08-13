@@ -76,6 +76,22 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       SELECT t.fuente_id, t.html
       FROM raw_impo_textos_leyes t
       WHERE t.html ~ 'href="[^"]+"[^>]*>[[:space:]]*Texto del C'
+      UNION ALL
+      -- Reglamentos aprobados por decreto (fix BUG-anexos-no-scrapeados.md
+      -- §6 bis, Bloqueo A): el articulado real vive en un anexo aparte
+      -- referenciado por la nota "Texto" del artículo aprobatorio, PERO ese
+      -- artículo tiene texto real (no "(*)") — el "(*)" en su cuerpo, si
+      -- aparece, es solo la marca visual de nota ("Apruébase el Reglamento
+      -- (*), el que se adjunta"), no el discriminador de derogación total.
+      -- Sin esta rama esas ~1.082 normas quedaban invisibles para
+      -- normas_afectadas y el anexo nunca se bajaba. Alcance ACOTADO a
+      -- decretos-reglamento con la etiqueta "Texto" exacta (cerrada con
+      -- </a>, sin "de la Norma Internacional" ni "/imagen" — ver el filtro
+      -- de la etiqueta en la rama "paths" de abajo, mismo criterio):
+      -- tratados y escaneos quedan fuera de este PR.
+      SELECT t.fuente_id, t.html
+      FROM raw_impo_textos_leyes t
+      WHERE t.html ~ 'href="/bases/decretos-reglamento/[^"#]+"[^>]*>[[:space:]]*Texto</a>'
     ),
     paths AS (
       -- "*-originales": documento original, con ancla /N de artículo.
@@ -95,7 +111,16 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       -- colapsa a una 's' suelta, con lo que el regex que llegaba a Postgres
       -- era '>s*Texto' — funcionaba sólo porque IMPO emite '>Texto' pegado.
       -- (La línea de arriba sí la duplica correctamente para el mismo fin.)
-      SELECT DISTINCT (regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*Texto', 'g'))[1] AS path
+      -- regexp_replace recorta el /N final de ancla de artículo (bloqueo C
+      -- del plan, BUG-anexos-no-scrapeados.md §6 bis): la mayoría de estos
+      -- links SÍ traen esa ancla (medido: 1.010 de 1.416 con la etiqueta
+      -- "Texto"), y con ella IMPO devuelve solo ESE artículo en vez del
+      -- documento entero. Es la misma normalización que normalizarPathAnexo
+      -- en normalizar-core.ts — si los dos lados divergen, la norma queda
+      -- sin rellenar en silencio. El DISTINCT de afuera dedupea DESPUÉS del
+      -- recorte, así que dos anclas del mismo documento (.../200-2022/1 y
+      -- .../200-2022/2) colapsan a un solo path a descargar.
+      SELECT DISTINCT regexp_replace((regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*Texto', 'g'))[1], '/[0-9]+$', '') AS path
       FROM normas_afectadas
     )
     SELECT p.path

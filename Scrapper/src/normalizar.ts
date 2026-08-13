@@ -19,7 +19,10 @@
  * reinsertan dentro de una transacción por ley. Por defecto solo
  * procesa leyes nuevas o cuyo HTML es más nuevo que la última
  * normalización; --full fuerza reprocesar todo; --solo-vacios acota a
- * las normas con algún artículo "(*)" pendiente.
+ * las normas con algún artículo "(*)" pendiente; --solo-anexos acota a
+ * las normas con anexo-reglamento ya descargado (ver BUG-anexos-no-
+ * scrapeados.md §6 quater) — reemplaza al UPDATE manual de
+ * fecha_normalizacion que se usó en la corrida local.
  *
  * Artículos "(*)" (derogados/sustituidos en el texto actualizado): si
  * el parser encontró un link a documento original (`linkOriginal`) y
@@ -50,6 +53,7 @@ interface NormalizarOpts {
   limite?: number;
   full?: boolean;
   soloVacios?: boolean;
+  soloAnexos?: boolean;
 }
 
 /**
@@ -258,7 +262,7 @@ async function puentearCodigosPendientes(dryRun: boolean): Promise<number> {
 }
 
 export async function normalizar(opts: NormalizarOpts): Promise<void> {
-  const { dryRun, limite, full, soloVacios } = opts;
+  const { dryRun, limite, full, soloVacios, soloAnexos } = opts;
 
   const puenteados = await puentearDecretosPendientes(dryRun);
   if (puenteados > 0) {
@@ -278,7 +282,8 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   console.log("━".repeat(64));
   console.log(
     `  Modo: ${dryRun ? "DRY RUN (no escribe en la base)" : "EXECUTE"}` +
-    `${full ? " (FULL: reprocesa todo)" : ""}${soloVacios ? " (SOLO-VACIOS: solo normas con artículos '(*)')" : ""}`
+    `${full ? " (FULL: reprocesa todo)" : ""}${soloVacios ? " (SOLO-VACIOS: solo normas con artículos '(*)')" : ""}` +
+    `${soloAnexos ? " (SOLO-ANEXOS: solo normas con anexo-reglamento ya descargado)" : ""}`
   );
 
   // Pendientes: leyes nuevas o cuyo raw cambió después de la última normalización.
@@ -288,6 +293,21 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
   // el raw y el filtro incremental las dejaría afuera). Acota el reproceso a las
   // afectadas para no re-normalizar todo el corpus en prod (el DELETE+INSERT de
   // artículos anula sus embeddings).
+  //
+  // --solo-anexos es el mismo mecanismo para el fix de BUG-anexos-no-scrapeados.md
+  // §6 quater: esas ~1.101 normas tienen texto real (no "(*)") en el artículo
+  // aprobatorio, así que --solo-vacios no las alcanza, y ya fueron normalizadas
+  // antes de que su anexo se descargara, así que tampoco las alcanza el filtro
+  // incremental por fechas (mismo motivo que --solo-vacios: van SIN esa condición).
+  // Reemplaza al `UPDATE leyes SET fecha_normalizacion='1970-01-01'` manual usado en
+  // la corrida local. Selecciona las normas cuyo HTML tiene el ancla de anexo-
+  // reglamento Y cuyo documento ya está 'completado' en raw_impo_textos_originales.
+  // El regex del `substring` y el recorte del `/N` final con `regexp_replace` tienen
+  // que ser IDÉNTICOS a los de buscarPendientes() (src/textos-originales.ts, rama
+  // "reglamento" de normas_afectadas + su extracción de paths) y a
+  // normalizarPathAnexo() (src/normalizar-core.ts) — si alguno de los tres diverge,
+  // la norma queda sin rellenar EN SILENCIO (mismo gotcha ya documentado en esos dos
+  // archivos).
   const res = await pool.query<FilaPendiente>(
     `
     SELECT p.fuente_id, p.payload, t.html
@@ -299,6 +319,14 @@ export async function normalizar(opts: NormalizarOpts): Promise<void> {
     WHERE EXISTS (
       SELECT 1 FROM leyes_articulos a
       WHERE a.fuente_id = p.fuente_id AND a.texto ~ '^\\s*\\(\\*\\)\\s*$'
+    )
+    ` : soloAnexos ? `
+    WHERE EXISTS (
+      SELECT 1 FROM raw_impo_textos_originales o
+      WHERE o.estado = 'completado'
+        AND o.path = regexp_replace(
+              substring(t.html from 'href="(/bases/decretos-reglamento/[^"#]+)"[^>]*>[[:space:]]*Texto</a>'),
+              '/[0-9]+$', '')
     )
     ` : `
     WHERE ${full ? "TRUE" : `
