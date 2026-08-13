@@ -98,12 +98,12 @@ describe("construirFiltrosLeyes", () => {
 
   it("numeroArticulo se expresa como EXISTS sobre leyes_articulos (unidad NORMA), no como filtro de artículo", () => {
     const params: unknown[] = [];
-    const where = construirFiltrosLeyes(interp({ numeroArticulo: 26 }), undefined, params);
+    const where = construirFiltrosLeyes(interp({ numeroArticulo: "26" }), undefined, params);
     expect(where).toEqual([
       `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND (a.numero = $1 OR a.numero LIKE $1 || ' (Anexo%'))`,
     ]);
-    // numeroArticulo es number en QueryInterpretada, pero leyes_articulos.numero
-    // es TEXT — el filtro debe pushear el string, no el number.
+    // numeroArticulo es string en QueryInterpretada (dígitos o romano
+    // validado) — el filtro pushea ese string tal cual.
     expect(params).toEqual(["26"]);
   });
 

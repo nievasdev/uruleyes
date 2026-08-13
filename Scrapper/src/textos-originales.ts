@@ -87,11 +87,34 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       -- normas_afectadas y el anexo nunca se bajaba. Alcance ACOTADO a
       -- decretos-reglamento con la etiqueta "Texto" exacta (cerrada con
       -- </a>, sin "de la Norma Internacional" ni "/imagen" — ver el filtro
-      -- de la etiqueta en la rama "paths" de abajo, mismo criterio):
-      -- tratados y escaneos quedan fuera de este PR.
+      -- de la etiqueta en la rama "paths" de abajo, mismo criterio). Los
+      -- tratados tienen su propia rama, más abajo; los escaneos siguen fuera
+      -- de alcance.
       SELECT t.fuente_id, t.html
       FROM raw_impo_textos_leyes t
       WHERE t.html ~ 'href="/bases/decretos-reglamento/[^"#]+"[^>]*>[[:space:]]*Texto</a>'
+      UNION ALL
+      -- Tratados y acuerdos internacionales (fase 2 de BUG-anexos-no-scrapeados.md
+      -- §6 bis): el articulado real vive en un anexo aparte referenciado por la
+      -- nota "Texto de la Norma Internacional", en tres bases (leyes-
+      -- internacional, decretos-internacional, decretos-ley-internacional). La
+      -- CTE "paths" de abajo YA los venía capturando — su regex de la etiqueta
+      -- "Texto" no cierra la etiqueta, y "Texto de la Norma Internacional"
+      -- empieza con "Texto" — así que el ÚNICO bloqueo era que estas normas
+      -- nunca entraban a normas_afectadas (la medición previa que las declaraba
+      -- "no sirven" era del parser PRE-fix del Bloqueo A/D y ya no aplica). Se
+      -- re-midió hoy corriendo parsearAnexoEnCualquierFormato (SIN TOCAR) sobre
+      -- 24 tratados reales bajados de IMPO: 14 parsean con numeración limpia
+      -- (1, 2, 3…), 6 caen al artículo único "Anexo" (texto preservado y
+      -- buscable — el fallback del Bloqueo D, PR #37) y 4 quedan con el prefijo
+      -- "T0C1-…" (funcional pero feo de citar, ver la nota de esa regla en
+      -- normalizar-core.ts) — 0 pierden texto. Por eso alcanza con habilitar la
+      -- descarga acá: no hizo falta tocar ningún parser. Etiqueta cerrada con
+      -- </a> por el mismo motivo que la rama de reglamentos: sin cerrar coaría
+      -- variantes como "Texto/imagen" (los escaneos, fuera de alcance).
+      SELECT t.fuente_id, t.html
+      FROM raw_impo_textos_leyes t
+      WHERE t.html ~ 'href="/bases/(leyes|decretos|decretos-ley)-internacional/[^"#]+"[^>]*>[[:space:]]*Texto de la Norma Internacional</a>'
     ),
     paths AS (
       -- "*-originales": documento original, con ancla /N de artículo.
@@ -100,10 +123,20 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       UNION
       -- Anexos con el articulado completo aparte (sin ancla de artículo — ver
       -- parsearAnexoReglamento). Se detectan por la ETIQUETA del ancla ("Texto",
-      -- "Texto del Código"), no por la base: IMPO usa una familia entera
-      -- (decretos-reglamento, codigo-*, decretos-ley, leyes-internacional, …).
-      -- Filtrar por path obligaría a enumerarlas y además colaría los links de
-      -- "Derogada/o por", que apuntan a /bases/leyes/…
+      -- "Texto del Código", "Texto de la Norma Internacional"), no por la base:
+      -- IMPO usa una familia entera (decretos-reglamento, codigo-*, decretos-ley,
+      -- leyes-internacional, …). Filtrar por path obligaría a enumerarlas y
+      -- además colaría los links de "Derogada/o por", que apuntan a /bases/leyes/…
+      -- La etiqueta se captura COMPLETA, cerrada con "</a>" (grupo 2, "Texto[^<]*")
+      -- — a diferencia de una versión anterior que la dejaba sin cerrar (">Texto"
+      -- a secas) para que entraran "Texto", "Texto del Código" y "Texto de la
+      -- Norma Internacional" a la vez: el efecto colateral de esa forma abierta
+      -- era que también entraba "Texto/imagen" (los escaneos, declarados fuera de
+      -- alcance — un prefijo de "Texto/imagen" es igual de válido que uno de
+      -- "Texto del Código" para un regex sin cerrar). Cerrando la etiqueta se
+      -- puede filtrar por su contenido completo: el WHERE de abajo descarta
+      -- cualquier etiqueta que contenga "imagen", sin perder ninguna de las
+      -- formas reales en alcance.
       -- El [^"#] recorta el #ancla: si no, el mismo documento se baja dos veces
       -- bajo claves distintas (ej. decretos-reglamento/929-1988 y …#28).
       -- Se usa [[:space:]] (clase POSIX) en vez de la forma con barra: dentro
@@ -120,8 +153,10 @@ export async function buscarPendientes(limite?: number): Promise<DocumentoPendie
       -- sin rellenar en silencio. El DISTINCT de afuera dedupea DESPUÉS del
       -- recorte, así que dos anclas del mismo documento (.../200-2022/1 y
       -- .../200-2022/2) colapsan a un solo path a descargar.
-      SELECT DISTINCT regexp_replace((regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*Texto', 'g'))[1], '/[0-9]+$', '') AS path
-      FROM normas_afectadas
+      SELECT DISTINCT regexp_replace(m[1], '/[0-9]+$', '') AS path
+      FROM normas_afectadas,
+           regexp_matches(html, 'href="(/bases/[^"#]+)"[^>]*>[[:space:]]*(Texto[^<]*)</a>', 'g') AS m
+      WHERE m[2] NOT LIKE '%imagen%'
     )
     SELECT p.path
     FROM paths p

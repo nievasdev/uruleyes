@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, type ArticuloParseado } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, romanoANumero, esNumeroSuelto, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -345,6 +345,117 @@ describe("parsearAnexoReglamento", () => {
     // TITULO VI no tiene capítulos: sin "C" en el numero.
     const sinCapitulo = r.articulos.find(a => a.numero === "T6-1");
     expect(sinCapitulo).toBeDefined();
+  });
+});
+
+describe("parsearAnexoReglamento — abreviatura ordinal antigua de IMPO ('1.o')", () => {
+  // IMPO usa a veces "Artículo 1.o" (por "1.º" = primero, abreviatura
+  // ordinal antigua). El regex se comía la "o" suelta como primer carácter
+  // del cuerpo del artículo ("o El Río de la Plata..."). Medido: 93
+  // artículos afectados en la base local, 15 ya en producción.
+  it("'Artículo 1.o' da numero '1' sin residuo 'o ' al inicio del cuerpo", () => {
+    const html = `<pre>
+Artículo 1.o El Río de la Plata se extiende desde la línea de Punta del Este.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.startsWith("o ")).toBe(false);
+    expect(r.articulos[0].texto).toContain("El Río de la Plata se extiende");
+  });
+
+  it("'Artículo 1.º' (carácter ordinal masculino real) no deja residuo 'º' en el cuerpo", () => {
+    const html = `<pre>
+Artículo 1.º El Río de la Plata se extiende desde la línea de Punta del Este.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    // Se compara el ARRANQUE exacto del cuerpo, no `startsWith("o ")`: esa
+    // aserción daba verde con el residuo "º " (otro carácter) todavía adentro.
+    expect(r.articulos[0].texto.trim().startsWith("El Río de la Plata")).toBe(true);
+  });
+
+  it("'Artículo 1.ª' (ordinal femenino) tampoco deja residuo", () => {
+    const html = `<pre>
+Artículo 1.ª Otorgamiento de licencias sindicales para los dirigentes.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.trim().startsWith("Otorgamiento de licencias")).toBe(true);
+  });
+
+  it("no-regresión: 'Artículo 118 a 120' (rango) conserva la 'a' — el ordinal femenino ASCII NO se tolera", () => {
+    // Caso real del decreto 130/998: la "a" ASCII es texto legítimo (rango de
+    // artículos), no una abreviatura ordinal. Ver el comentario de RE_MARCADOR.
+    const html = `<pre>
+Artículo 118 a 120 Reservado a determinar por la autoridad competente.
+Artículo 121. Otra disposición.
+Artículo 122. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("118");
+    expect(r.articulos[0].texto.trim().startsWith("a 120 Reservado")).toBe(true);
+  });
+
+  it("no-regresión: 'Artículo 1 o 2' (con espacios) no pierde la 'o'", () => {
+    const html = `<pre>
+Artículo 1 o 2, a elección del interesado, deberán presentarse ante la autoridad.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto).toContain("o 2, a elección del interesado");
+  });
+
+  it("no-regresión: 'Artículo 1.obligaciones' conserva la palabra 'obligaciones' entera", () => {
+    const html = `<pre>
+Artículo 1.obligaciones de las partes contratantes se rigen por este reglamento.
+Artículo 2. Otra disposición.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto).toContain("obligaciones de las partes contratantes");
+  });
+
+  it("con marcadoresTolerantes, 'ARTICULO 1.o' (mayúsculas, tratado) tampoco deja residuo — mismo arreglo duplicado en RE_MARCADOR_TOLERANTE", () => {
+    // RE_MARCADOR_TOLERANTE tiene el mismo ajuste de la abreviatura ordinal
+    // que RE_MARCADOR, pero como un string con doble escapado — los tests de
+    // arriba llaman a parsearAnexoReglamento(html) SIN opciones, así que solo
+    // ejercitan RE_MARCADOR y nunca cubren esta copia.
+    const html = `<pre>
+ARTICULO 1.o El Río de la Plata se extiende desde el paralelo de Punta Gorda.
+ARTICULO 2. Otra disposición.
+ARTICULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[0].texto.trim().startsWith("El Río de la Plata")).toBe(true);
+  });
+
+  it("'Artículo 1º.'/'Artículo 2°.' (ordinal tipográfico pegado al número, con el punto después) no deja el símbolo ni el punto en el cuerpo", () => {
+    // El regex acepta (\d+)[º°ª]?\.? — el ordinal pegado directamente al
+    // número (sin punto entre medio) y LUEGO el punto final del marcador.
+    // "º" (U+00BA, ordinal masculino) y "°" (U+00B0, grado) son dos
+    // caracteres distintos y IMPO usa los dos indistintamente. Si se saca el
+    // [º°ª]? completo, el punto que sigue al ordinal ("1º.") ya no forma
+    // parte del marcador y queda pegado como residuo al inicio del cuerpo.
+    const html = `<pre>
+Artículo 1º. Primera disposición sin espacio antes del punto.
+Artículo 2°. Segunda disposición sin espacio antes del punto.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos[0].numero).toBe("1");
+    expect(r.articulos[1].numero).toBe("2");
+    expect(r.articulos[0].texto.trim().startsWith("Primera disposición")).toBe(true);
+    expect(r.articulos[1].texto.trim().startsWith("Segunda disposición")).toBe(true);
   });
 });
 
@@ -1179,6 +1290,62 @@ describe("parsearAnexoEnCualquierFormato", () => {
     expect(r[0].texto).toContain("MARCADOR_FIN_FIXTURE_603");
     expect(r[0].texto).toContain("Vehículo");
   });
+
+  // Nivel 3, nuevo: un anexo (típicamente un tratado) con "ARTÍCULO N" en
+  // mayúsculas hoy caía al artículo único (nivel 4); el nivel 2 no lo
+  // reconoce (regex estricto), así que la cascada prueba el nivel 3
+  // tolerante y SÍ lo parsea en artículos numerados.
+  it("anexo con 'ARTÍCULO N' en mayúsculas (típico de tratados) se parsea en artículos numerados, no cae a 'Anexo' único", () => {
+    const html = `<pre>
+ARTÍCULO 1. Los Estados Parte se comprometen a cooperar.
+ARTÍCULO 2. El presente convenio entrará en vigor a los 30 días.
+ARTÍCULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r[0].texto).toContain("cooperar");
+  });
+
+  it("anexo con ordinales en palabras ('ARTÍCULO PRIMERO'...) se parsea como 1, 2, 3, no cae a 'Anexo' único", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Los Estados Parte se comprometen a cooperar.
+ARTÍCULO SEGUNDO. El presente convenio entrará en vigor a los 30 días.
+ARTÍCULO TERCERO. Disposición final.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r.map(a => a.numero)).toEqual(["1", "2", "3"]);
+  });
+
+  // tieneArticuloNumerado (el chequeo que decide el corte de la cascada)
+  // tiene que seguir usando esNumeroSuelto, no un `=== "Anexo"` a secas: con
+  // los nombres de sección nuevos, el nivel estricto de un documento como
+  // este produce ÚNICAMENTE huecos "Capítulo I" (ningún "Artículo N" real,
+  // porque "ARTÍCULO" en mayúsculas solo lo reconoce el nivel tolerante) —
+  // si se los contara como "reales" la cascada cortaría ahí y nunca
+  // probaría el nivel tolerante, perdiendo los artículos de verdad.
+  it("nivel estricto que solo produce huecos con nombre de sección (Capítulo/Título) no corta la cascada — sigue al nivel tolerante", () => {
+    // El texto de los "ARTÍCULO" en mayúsculas tiene que superar
+    // UMBRAL_TEXTO_SUELTO (200 chars): si fuera corto, el nivel estricto ni
+    // siquiera emitiría el hueco "Capítulo I" (se descartaría por chico) y
+    // el test pasaría igual sin ejercitar la predicado esNumeroSuelto.
+    const html = `<pre>
+TÍTULO I
+CAPÍTULO I
+ARTÍCULO PRIMERO. Los Estados Parte se comprometen a cooperar de buena fe en
+todas las materias reguladas por el presente convenio, garantizando su
+cumplimiento efectivo en el territorio de ambos Estados.
+ARTÍCULO SEGUNDO. El presente convenio entrará en vigor a los 30 días de su
+ratificación por ambas partes, salvo denuncia expresa comunicada con
+antelación suficiente por la vía diplomática correspondiente.
+</pre>`;
+    const r = parsearAnexoEnCualquierFormato(html);
+    // El TÍTULO I/CAPÍTULO I reales hacen que el nivel tolerante numere
+    // compuesto ("T1C1-1"/"T1C1-2", misma jerarquía que el nivel estricto) —
+    // lo que importa acá no es el formato del número sino que la cascada SÍ
+    // llegó al nivel tolerante y recuperó los 2 artículos reales, en vez de
+    // cortarse en el nivel estricto con sus huecos "Capítulo I".
+    expect(r.map(a => a.numero)).toEqual(["T1C1-1", "T1C1-2"]);
+  });
 });
 
 describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)", () => {
@@ -1192,8 +1359,13 @@ describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)"
 
   it("numera 1..13 con número pelado, no T0-1..T0-13", () => {
     const r = parsearAnexoReglamento(html);
-    expect(r.articulos).toHaveLength(13);
-    expect(r.articulos.map(a => a.numero)).toEqual(
+    // El documento trae un preámbulo real (>= UMBRAL_TEXTO_SUELTO) antes del
+    // primer marcador, así que sale primero como artículo "Preámbulo" — ver
+    // describe("parsearAnexoReglamento — huecos sueltos..."). Los 13
+    // artículos numerados que importan a este test siguen pelados 1..13.
+    const numerados = r.articulos.filter(a => a.numero !== "Preámbulo");
+    expect(numerados).toHaveLength(13);
+    expect(numerados.map(a => a.numero)).toEqual(
       Array.from({ length: 13 }, (_, i) => String(i + 1))
     );
   });
@@ -1201,5 +1373,626 @@ describe("parsearAnexoReglamento — sin jerarquía TITULO/CAPITULO (bloqueo E)"
   it("el ordinal sigue siendo secuencial global sin huecos", () => {
     const r = parsearAnexoReglamento(html);
     r.articulos.forEach((a, i) => expect(a.ordinal).toBe(i + 1));
+  });
+});
+
+describe("parsearAnexoReglamento — marcadoresTolerantes (nivel 3 de la cascada)", () => {
+  // Medido sobre los 1.733 tratados reales en uruleyes_anexos: de los 608
+  // que caían al artículo único, 169 usan "ARTÍCULO" en mayúsculas y 26
+  // ordinales en palabras — este nivel los recupera SIN tocar el regex
+  // estricto del nivel 2 (147 documentos no-tratado en producción dependen
+  // de que ese regex no cambie).
+  it("con el parámetro apagado (default), 'ARTÍCULO' en mayúsculas NO se reconoce", () => {
+    const html = `<pre>
+ARTÍCULO 1. Disposición inicial.
+ARTÍCULO 2. Otra disposición.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos).toHaveLength(0);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO N' en mayúsculas se parsea en artículos numerados", () => {
+    const html = `<pre>
+ARTÍCULO 1. Disposición inicial.
+ARTÍCULO 2. Otra disposición.
+ARTÍCULO 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r.articulos[0].texto).toContain("Disposición inicial");
+    expect(r.articulos[2].texto).toContain("Disposición final");
+  });
+
+  it("con marcadoresTolerantes, ordinales en palabras ('ARTÍCULO PRIMERO'...) se numeran 1, 2, 3", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Disposición inicial.
+ARTÍCULO SEGUNDO. Otra disposición.
+ARTÍCULO TERCERO. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO CUADRAGÉSIMO' da el artículo 40", () => {
+    const html = `<pre>
+ARTÍCULO CUADRAGÉSIMO. Disposición cualquiera.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["40"]);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO NONAGÉSIMO NOVENO' da el artículo 99", () => {
+    const html = `<pre>
+ARTÍCULO NONAGÉSIMO NOVENO. Disposición cualquiera.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["99"]);
+  });
+
+  it("un ordinal REALMENTE fuera de la tabla (ej. 'ARTÍCULO CENTÉSIMO', 100) no inventa numeración: el artículo anterior conserva solo SU texto, y el tramo siguiente sale como artículo suelto 'Anexo' en vez de tragado", () => {
+    // Relleno >= UMBRAL_TEXTO_SUELTO (200 chars) para que el tramo posterior
+    // al marcador no reconocido supere el umbral y se emita como "Anexo" en
+    // vez de descartarse.
+    const relleno =
+      "Disposición cualquiera que sigue al ordinal no reconocido, con texto de " +
+      "relleno suficiente para superar el umbral de artículo suelto y así poder " +
+      "verificar que no quedó pegada al artículo anterior ni se perdió en silencio.";
+    const html = `<pre>
+ARTÍCULO TRIGÉSIMO NOVENO Treinta y nueve.
+ARTÍCULO CENTÉSIMO ${relleno}
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["39", "Anexo"]);
+    expect(r.articulos[0].texto).toBe("Treinta y nueve.");
+    expect(r.articulos[0].texto).not.toContain("Disposición cualquiera");
+    expect(r.articulos[1].texto).toContain("Disposición cualquiera");
+  });
+
+  it("caso real del review: 39, 40 y 41 en palabras ya NO colapsan en un solo artículo — CUADRAGÉSIMO y CUADRAGÉSIMO PRIMERO ahora están en la tabla", () => {
+    const html = `<pre>
+ARTÍCULO TRIGÉSIMO NOVENO Treinta y nueve.
+ARTÍCULO CUADRAGÉSIMO Cuarenta.
+ARTÍCULO CUADRAGÉSIMO PRIMERO Cuarenta y uno.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["39", "40", "41"]);
+    expect(r.articulos[0].texto).toBe("Treinta y nueve.");
+    expect(r.articulos[1].texto).toBe("Cuarenta.");
+    expect(r.articulos[2].texto).toBe("Cuarenta y uno.");
+  });
+
+  it("no-regresión: un anexo que YA parsea en el nivel 2 (Artículo capitalizado) da el mismo resultado por parsearAnexoEnCualquierFormato aunque contenga 'ARTÍCULO' en mayúsculas en otra parte del texto (nunca llega al nivel 3)", () => {
+    // Caso real de los 147 documentos no-tratado en producción: el regex
+    // estricto del nivel 2 ya reconoce "Artículo 1"/"Artículo 2" y arma 2
+    // artículos; el texto también menciona "ARTÍCULO" en mayúsculas (una
+    // cita a otra norma dentro del cuerpo) — eso NO debe alterar el
+    // resultado porque el nivel 2 devuelve >0 y la cascada nunca prueba el
+    // nivel 3 tolerante.
+    const html = `<pre>
+Artículo 1. Esta reglamentación deroga el ARTÍCULO 5 de la norma anterior.
+Artículo 2. Disposición final.
+</pre>`;
+    const antesDelCambio = parsearAnexoReglamento(html).articulos;
+    const r = parsearAnexoEnCualquierFormato(html);
+    expect(r).toEqual(antesDelCambio);
+    expect(r.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r[0].texto).toContain("ARTÍCULO 5");
+  });
+
+  // Caso real: el Acuerdo Marco del MERCOSUR (ley 20.196) usa ordinales
+  // compuestos ("ARTÍCULO DÉCIMO PRIMERO", "ARTÍCULO DÉCIMO SEGUNDO"). Antes
+  // del soporte de compuestos, el regex solo matcheaba "DÉCIMO" (10) y
+  // dejaba "PRIMERO"/"SEGUNDO" colgando al principio del cuerpo del
+  // artículo vecino, que además terminaba desambiguado como "10 bis"/
+  // "10 ter" en vez de 11/12 — un abogado no cita "artículo 10 bis".
+  it("con marcadoresTolerantes, 'ARTÍCULO DÉCIMO PRIMERO'/'DÉCIMO SEGUNDO' dan los artículos 11 y 12, sin arrastrar 'PRIMERO'/'SEGUNDO' al cuerpo", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+ARTÍCULO DÉCIMO SEGUNDO. Denuncia. Las Partes podrán denunciar.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11", "12"]);
+    // La mitad del bug: el cuerpo del artículo 11 NO puede arrancar con la
+    // palabra "PRIMERO" (que antes quedaba colgada del ordinal compuesto sin
+    // reconocer), ni el del 12 con "SEGUNDO".
+    expect(r.articulos[0].texto.startsWith("PRIMERO")).toBe(false);
+    expect(r.articulos[1].texto.startsWith("SEGUNDO")).toBe(false);
+    expect(r.articulos[0].texto).toContain("Revisión");
+    expect(r.articulos[1].texto).toContain("Denuncia");
+  });
+
+  it("con marcadoresTolerantes, una secuencia realista de tratado (DÉCIMO, DÉCIMO PRIMERO, DÉCIMO SEGUNDO) da 10, 11, 12 sin ningún 'bis'", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO. Entrada en vigor. El presente Acuerdo entrará en vigor.
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+ARTÍCULO DÉCIMO SEGUNDO. Denuncia. Las Partes podrán denunciar.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["10", "11", "12"]);
+    expect(r.articulos.some(a => a.numero.includes("bis"))).toBe(false);
+  });
+
+  it("con marcadoresTolerantes, 'ARTÍCULO VIGÉSIMO PRIMERO' da el artículo 21", () => {
+    const html = `<pre>
+ARTÍCULO VIGÉSIMO PRIMERO. Disposición cualquiera.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["21"]);
+  });
+
+  it("con marcadoresTolerantes, la variante sin tilde ('DECIMO PRIMERO') y la pegada ('DECIMOPRIMERO') dan ambas el artículo 11", () => {
+    const htmlSinTilde = `<pre>
+ARTICULO DECIMO PRIMERO. Disposición cualquiera.
+</pre>`;
+    const htmlPegado = `<pre>
+ARTICULO DECIMOPRIMERO. Disposición cualquiera.
+</pre>`;
+    expect(parsearAnexoReglamento(htmlSinTilde, { marcadoresTolerantes: true }).articulos.map(a => a.numero)).toEqual(["11"]);
+    expect(parsearAnexoReglamento(htmlPegado, { marcadoresTolerantes: true }).articulos.map(a => a.numero)).toEqual(["11"]);
+  });
+
+  it("no-regresión: 'UNDÉCIMO' sigue dando 11 y los ordinales simples (PRIMERO..DÉCIMO) siguen igual", () => {
+    const html = `<pre>
+ARTÍCULO PRIMERO. Uno.
+ARTÍCULO DÉCIMO. Diez.
+ARTÍCULO UNDÉCIMO. Once, forma alternativa.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "10", "11"]);
+  });
+
+  it("no-regresión del nivel 2: un anexo con 'Artículo 1'/'Artículo 2' en minúscula da exactamente lo mismo que antes del soporte de compuestos", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r.articulos[0].texto).toContain("Disposición inicial");
+    expect(r.articulos[1].texto).toContain("Disposición final");
+  });
+
+  it("con marcadoresTolerantes, un ordinal compuesto separado por TAB o por dos espacios se normaliza igual que uno separado por un solo espacio", () => {
+    // El regex acepta [ \t]+ entre decena y unidad, y el código normaliza con
+    // m[4].replace(/[ \t]+/g, " ") antes de buscar en ORDINALES_EN_PALABRAS
+    // (la tabla usa un solo espacio como clave). Sin ese replace, "DÉCIMO\tPRIMERO"
+    // o "DÉCIMO  SEGUNDO" no matchean ninguna entrada de la tabla.
+    const html = `<pre>
+ARTÍCULO DÉCIMO\tPRIMERO Contenido del artículo once.
+ARTÍCULO DÉCIMO  SEGUNDO Contenido del artículo doce.
+ARTÍCULO DÉCIMO TERCERO Contenido del artículo trece.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11", "12", "13"]);
+    expect(r.articulos[0].texto.trim().startsWith("PRIMERO")).toBe(false);
+    expect(r.articulos[1].texto.trim().startsWith("SEGUNDO")).toBe(false);
+    expect(r.articulos[2].texto.trim().startsWith("TERCERO")).toBe(false);
+    expect(r.articulos[0].texto).toContain("Contenido del artículo once");
+    expect(r.articulos[1].texto).toContain("Contenido del artículo doce");
+    expect(r.articulos[2].texto).toContain("Contenido del artículo trece");
+  });
+});
+
+describe("parsearAnexoReglamento — numeración romana ('Artículo V', tratados y leyes viejas)", () => {
+  // Medido sobre los 6.650 documentos de raw_impo_textos_originales
+  // (uruleyes_anexos): 306 documentos tienen 3+ ocurrencias de "Artículo
+  // <romano>" (4.494 artículos hoy no reconocidos), mitad en MAYÚSCULAS y
+  // mitad capitalizado — de ahí MIN_ARTICULOS_ROMANOS = 3 y que la
+  // alternativa se agregue en los dos regex (estricto y tolerante).
+  it("'Artículo I'/'Artículo II'/'Artículo III' (capitalizado, regex estricto) da los artículos 'I', 'II', 'III'", () => {
+    const html = `<pre>
+Artículo I. Objeto del presente Acuerdo.
+Artículo II. Definiciones.
+Artículo III. Ámbito de aplicación.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III"]);
+    expect(r.articulos[0].texto).toContain("Objeto del presente Acuerdo");
+    expect(r.articulos[2].texto).toContain("Ámbito de aplicación");
+  });
+
+  it("con marcadoresTolerantes, 'ARTICULO I'/'ARTICULO II'/'ARTICULO III' en MAYÚSCULAS da los mismos artículos 'I', 'II', 'III'", () => {
+    const html = `<pre>
+ARTICULO I. Objeto del presente Acuerdo.
+ARTICULO II. Definiciones.
+ARTICULO III. Ámbito de aplicación.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III"]);
+  });
+
+  it("umbral anti-citas: UNA sola mención 'Artículo V' a principio de línea dentro del cuerpo de otro artículo NO parte el documento — queda pegada al artículo que la contiene", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Esta disposición deroga lo dispuesto por el
+Artículo V
+del convenio anterior, que queda sin efecto.
+Artículo 3. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2", "3"]);
+    expect(r.articulos[1].texto).toContain("Artículo V");
+    expect(r.articulos[1].texto).toContain("del convenio anterior");
+  });
+
+  it("'Artículo I.1' (numeración decimal) NO se toma como artículo romano 'I' — el lookahead lo descarta", () => {
+    // Tres ocurrencias (no una o dos) a propósito: por encima de
+    // MIN_ARTICULOS_ROMANOS, así que si el lookahead NO descartara la
+    // numeración decimal, "I" pasaría el umbral y SÍ partiría el documento
+    // (en vez de que el resultado coincida por casualidad con el umbral
+    // anti-citas, que es lo que ejercita el test anterior).
+    const html = `<pre>
+Artículo I.1 Disposición con numeración decimal.
+Artículo I.2 Otra disposición decimal.
+Artículo I.3 Otra disposición decimal más.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).not.toContain("I");
+    // Sin ningún marcador reconocido (ni dígito puro ni romano válido), el
+    // documento entero queda sin partir en este nivel — la cascada de
+    // parsearAnexoEnCualquierFormato es quien decide qué hacer con eso, no
+    // es objeto de este test.
+    expect(r.articulos).toHaveLength(0);
+  });
+
+  it("un documento que mezcla 'Artículo 1' (dígito) y 'Artículo I' (romano) da ambos, con números '1' y 'I', sin colisionar", () => {
+    const html = `<pre>
+Artículo 1. Disposición con numeración arábiga.
+Artículo I. Disposición con numeración romana.
+Artículo II. Otra disposición romana.
+Artículo III. Otra disposición romana más.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "I", "II", "III"]);
+  });
+
+  it("no-regresión: 'ARTÍCULO DÉCIMO PRIMERO' sigue dando 11 — la alternativa de ordinales en palabras no fue desplazada por la de romanos", () => {
+    const html = `<pre>
+ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
+</pre>`;
+    const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+    expect(r.articulos.map(a => a.numero)).toEqual(["11"]);
+  });
+});
+
+describe("romanoANumero", () => {
+  it("casos simples", () => {
+    expect(romanoANumero("I")).toBe(1);
+    expect(romanoANumero("V")).toBe(5);
+    expect(romanoANumero("X")).toBe(10);
+    expect(romanoANumero("L")).toBe(50);
+    expect(romanoANumero("C")).toBe(100);
+    expect(romanoANumero("D")).toBe(500);
+    expect(romanoANumero("M")).toBe(1000);
+  });
+
+  it("casos sustractivos", () => {
+    expect(romanoANumero("IV")).toBe(4);
+    expect(romanoANumero("IX")).toBe(9);
+    expect(romanoANumero("XL")).toBe(40);
+    expect(romanoANumero("XC")).toBe(90);
+    expect(romanoANumero("CD")).toBe(400);
+    expect(romanoANumero("CM")).toBe(900);
+  });
+
+  it("casos compuestos", () => {
+    expect(romanoANumero("XIII")).toBe(13);
+    expect(romanoANumero("XLII")).toBe(42);
+    expect(romanoANumero("MCMXCIV")).toBe(1994);
+  });
+});
+
+describe("parsearAnexoReglamento — filtro de citas romanas aisladas (vs. reinicio de bloque legítimo)", () => {
+  // Medido sobre los 4.494 marcadores romanos de los 306 documentos con 3+
+  // ocurrencias: 52 citas aisladas en 31 documentos contra 104 reinicios de
+  // bloque legítimos — el filtro tiene que distinguir ambos casos, no
+  // simplemente rechazar cualquier romano que "retroceda".
+  it("cita aislada: 'Artículo II' repetido después de llegar a X, con XI retomando después, se descarta — su texto queda en el cuerpo del artículo X", () => {
+    // Caso real: /bases/leyes-internacional/16174-1991.
+    const html = `<pre>
+Artículo I. Primero.
+Artículo II. Segundo.
+Artículo III. Tercero.
+Artículo IV. Cuarto.
+Artículo V. Quinto.
+Artículo VI. Sexto.
+Artículo VII. Séptimo.
+Artículo VIII. Octavo.
+Artículo IX. Noveno.
+Artículo X. Décimo, que cita en su propio texto lo dispuesto por el
+Artículo II
+de este mismo acuerdo, sin que eso reabra un artículo nuevo.
+Artículo XI. Décimo primero.
+Artículo XII. Décimo segundo.
+Artículo XIII. Décimo tercero.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    const numeros = r.articulos.map(a => a.numero);
+    expect(numeros).not.toContain("II bis");
+    expect(numeros).toEqual(["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII"]);
+    const articuloX = r.articulos.find(a => a.numero === "X")!;
+    expect(articuloX.texto).toContain("Artículo II");
+    expect(articuloX.texto).toContain("de este mismo acuerdo");
+  });
+
+  it("reinicio de bloque: un segundo 'Artículo I, II, III' después del primero NO se descarta — salen los seis, los tres segundos desambiguados", () => {
+    // Caso real: /bases/decretos-ley-internacional/14885-1979 (MARPOL), con
+    // un segundo bloque I..V después de otro I..V — acá con I..III para que
+    // el test sea corto, misma forma.
+    const html = `<pre>
+Artículo I. Primer bloque, primero.
+Artículo II. Primer bloque, segundo.
+Artículo III. Primer bloque, tercero.
+Artículo I. Segundo bloque, primero.
+Artículo II. Segundo bloque, segundo.
+Artículo III. Segundo bloque, tercero.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos).toHaveLength(6);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III", "I bis", "II bis", "III bis"]);
+    expect(r.articulos[3].texto).toContain("Segundo bloque, primero");
+  });
+
+  it("no-regresión: romanos estrictamente crecientes no cambian en nada", () => {
+    const html = `<pre>
+Artículo I. Primero.
+Artículo II. Segundo.
+Artículo III. Tercero.
+Artículo IV. Cuarto.
+Artículo V. Quinto.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["I", "II", "III", "IV", "V"]);
+  });
+});
+
+describe("parsearAnexoReglamento — huecos sueltos (preámbulo, cola, tramos entre secciones)", () => {
+  // Texto de relleno >= UMBRAL_TEXTO_SUELTO (200 chars) para simular un
+  // preámbulo/cola real (ej. la fórmula de estilo de un tratado), en vez de
+  // una rúbrica de sección corta.
+  const PREAMBULO_LARGO =
+    "Las Altas Partes Contratantes, conscientes de la necesidad de establecer un " +
+    "marco de cooperación mutua en las materias reguladas por el presente acuerdo, " +
+    "y deseando garantizar su cumplimiento efectivo en el territorio de ambos " +
+    "Estados, convienen lo siguiente:";
+
+  it("preámbulo largo (>200 chars) antes del primer Artículo 1 aparece como artículo 'Preámbulo' primero, sin tocar los numerados", () => {
+    const html = `<pre>
+${PREAMBULO_LARGO}
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Preámbulo", "1", "2"]);
+    expect(r.articulos[0].texto).toContain("Las Altas Partes Contratantes");
+    expect(r.articulos[1].texto).toContain("Disposición inicial");
+    expect(r.articulos[2].texto).toContain("Disposición final");
+  });
+
+  it("preámbulo corto (rúbrica de sección, < 200 chars) NO se emite como artículo", () => {
+    const html = `<pre>
+SECCIÓN I - DEFINICIONES
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+  });
+
+  it("cola tras el último marcador de sección (CAPÍTULO I sin más artículos después, caso MARPOL) se emite como artículo 'Capítulo I' (nombre de la sección) con el texto completo", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo I"]);
+    expect(r.articulos[1].texto).toContain("Las Altas Partes Contratantes");
+    expect(r.articulos[1].texto).toContain("convienen lo siguiente");
+  });
+
+  it("hueco intermedio (Artículo 1 / CAPÍTULO II / texto suelto / Artículo 2) se emite en orden de documento, con ordinales correlativos y el nombre de la sección ('Capítulo II')", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO II
+${PREAMBULO_LARGO}
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    // El CAPÍTULO II (sin TÍTULO previo) hace que el artículo 2 quede
+    // numerado "T0C1-2" por la jerarquía normal (ver comentario de
+    // numeroBase en parsearAnexoReglamento) — no es parte de lo que este
+    // test cubre, solo importa el ORDEN y que el hueco se intercale bien.
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo II", "T0C1-2"]);
+    expect(r.articulos.map(a => a.ordinal)).toEqual([1, 2, 3]);
+    expect(r.articulos[1].texto).toContain("Las Altas Partes Contratantes");
+  });
+
+  it("sin preámbulo, sin huecos ni cola: resultado idéntico al de siempre", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+Artículo 2. Disposición final.
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "2"]);
+    expect(r.articulos).toHaveLength(2);
+  });
+
+  it("preámbulo Y cola a la vez: ambos se emiten, ordinales correlativos", () => {
+    const html = `<pre>
+${PREAMBULO_LARGO}
+Artículo 1. Disposición inicial.
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Preámbulo", "1", "Capítulo I"]);
+    expect(r.articulos.map(a => a.ordinal)).toEqual([1, 2, 3]);
+  });
+
+  it("hueco tras CAPÍTULO IX (>200 chars) se emite como artículo 'Capítulo IX'", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPÍTULO IX
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo IX"]);
+  });
+
+  it("hueco tras TÍTULO III se emite como artículo 'Título III'", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+TÍTULO III
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Título III"]);
+  });
+
+  it("el documento trae 'CAPITULO I' sin tilde y en mayúsculas: igual se emite 'Capítulo I' (se normaliza la palabra, el numeral queda intacto)", () => {
+    const html = `<pre>
+Artículo 1. Disposición inicial.
+CAPITULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["1", "Capítulo I"]);
+  });
+
+  it("colisión: dos CAPÍTULO I bajo TÍTULO I y TÍTULO II — el segundo se califica con el TÍTULO vigente ('Título II, Capítulo I')", () => {
+    const html = `<pre>
+TÍTULO I
+CAPÍTULO I
+${PREAMBULO_LARGO}
+TÍTULO II
+CAPÍTULO I
+${PREAMBULO_LARGO}
+</pre>`;
+    const r = parsearAnexoReglamento(html);
+    expect(r.articulos.map(a => a.numero)).toEqual(["Capítulo I", "Título II, Capítulo I"]);
+  });
+});
+
+describe("numerarArticulosDeAnexo — huecos sueltos ('Preámbulo'/'Anexo' no llevan sufijo '(Anexo)')", () => {
+  it("un artículo con anexo.numeroCrudo 'Preámbulo' conviviendo con artículos propios queda con numero 'Preámbulo', NO 'Preámbulo (Anexo)'", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexoPreambulo: ArticuloParseado = {
+      ordinal: 0, numero: "Preámbulo", texto: "Texto del preámbulo del anexo.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Preámbulo" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexoPreambulo]);
+    expect(r.map(a => a.numero)).toEqual(["1", "Preámbulo"]);
+  });
+
+  it("un artículo con anexo.numeroCrudo 'Capítulo IX' conviviendo con artículos propios queda con numero 'Capítulo IX', NO 'Capítulo IX (Anexo)'", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexoCapitulo: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Capítulo IX" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexoCapitulo]);
+    expect(r.map(a => a.numero)).toEqual(["1", "Capítulo IX"]);
+  });
+
+  it("varios anexos con el mismo hueco 'Capítulo IX': sufijo ENVUELTO ('Capítulo IX (Anexo 2)'), no pegado ('Capítulo IX 2') — se leería mal", () => {
+    const propio: ArticuloParseado = {
+      ordinal: 0, numero: "1", texto: "Texto propio 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+    };
+    const deAnexo1: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo 1.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 1, numeroCrudo: "Capítulo IX" },
+    };
+    const deAnexo2: ArticuloParseado = {
+      ordinal: 0, numero: "Capítulo IX", texto: "Texto del capítulo IX del anexo 2.", notas: null,
+      linkOriginal: null, tipoLinkOriginal: null, derogadoPor: null,
+      anexo: { idx: 2, numeroCrudo: "Capítulo IX" },
+    };
+    const r = numerarArticulosDeAnexo([propio, deAnexo1, deAnexo2]);
+    const numeros = r.map(a => a.numero);
+    expect(numeros).toContain("Capítulo IX (Anexo 1)");
+    expect(numeros).toContain("Capítulo IX (Anexo 2)");
+  });
+});
+
+/**
+ * Cobertura por mutación (arreglo 3, detectada corriendo mutantes a mano):
+ * hasta acá ningún test fallaba si se sacaba una decena puntual de
+ * ORDINALES_SIMPLES o de DECENAS_ORDINALES por separado — los tests
+ * existentes de marcadoresTolerantes solo ejercitan un puñado de decenas
+ * (CUADRAGÉSIMO, VIGÉSIMO, DÉCIMO, NONAGÉSIMO en el caso "NOVENO"...) pero
+ * ninguno recorre las 9 sistemáticamente. Después del arreglo 2
+ * (deduplicación: ORDINALES_SIMPLES deriva su parte de decenas de
+ * DECENAS_ORDINALES, ver normalizar-core.ts), una decena que falte en
+ * cualquiera de las dos tablas ahora es UNA sola falla — antes hubiera sido
+ * dos oportunidades de arreglarlo en silencio.
+ */
+const DECENAS_PARA_TEST: Array<[sinTilde: string, conTilde: string, valor: number]> = [
+  ["DECIMO", "DÉCIMO", 10],
+  ["VIGESIMO", "VIGÉSIMO", 20],
+  ["TRIGESIMO", "TRIGÉSIMO", 30],
+  ["CUADRAGESIMO", "CUADRAGÉSIMO", 40],
+  ["QUINCUAGESIMO", "QUINCUAGÉSIMO", 50],
+  ["SEXAGESIMO", "SEXAGÉSIMO", 60],
+  ["SEPTUAGESIMO", "SEPTUAGÉSIMO", 70],
+  ["OCTOGESIMO", "OCTOGÉSIMO", 80],
+  ["NONAGESIMO", "NONAGÉSIMO", 90],
+];
+
+describe.each(DECENAS_PARA_TEST)(
+  "marcadoresTolerantes — decena %s/%s (%i), cobertura sistemática de las 9 decenas",
+  (sinTilde, conTilde, valor) => {
+    it(`"ARTÍCULO ${sinTilde}" sola da ${valor} (sin tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${sinTilde}. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor)]);
+    });
+
+    it(`"ARTÍCULO ${conTilde}" sola da ${valor} (con tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${conTilde}. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor)]);
+    });
+
+    it(`"ARTÍCULO ${sinTilde} PRIMERO" da ${valor + 1} (decena+1, sin tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${sinTilde} PRIMERO. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor + 1)]);
+    });
+
+    it(`"ARTÍCULO ${conTilde} PRIMERO" da ${valor + 1} (decena+1, con tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${conTilde} PRIMERO. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor + 1)]);
+    });
+  }
+);
+
+describe("esNumeroSuelto", () => {
+  it("'Título III' es un hueco suelto (empieza con 'Título')", () => {
+    expect(esNumeroSuelto("Título III")).toBe(true);
+  });
+
+  it("'Preámbulo'/'Anexo'/'Capítulo <n>' también son huecos sueltos", () => {
+    expect(esNumeroSuelto("Preámbulo")).toBe(true);
+    expect(esNumeroSuelto("Anexo")).toBe(true);
+    expect(esNumeroSuelto("Anexo 2")).toBe(true);
+    expect(esNumeroSuelto("Capítulo IX")).toBe(true);
+  });
+
+  it("un número de artículo real ('5', 'III', '2 bis') NO es un hueco suelto", () => {
+    expect(esNumeroSuelto("5")).toBe(false);
+    expect(esNumeroSuelto("III")).toBe(false);
+    expect(esNumeroSuelto("2 bis")).toBe(false);
   });
 });
