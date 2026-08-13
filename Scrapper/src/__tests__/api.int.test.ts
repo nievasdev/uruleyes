@@ -566,7 +566,7 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/buscar/articulos?q=articulo 26 → filtra por número, ambos (ley y Constitución)", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 26"));
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.numero_articulo).toBe("26");
     expect(r.body.filtros.solo_constitucion).toBe(false);
     const fuentes = r.body.data.map((a: { fuente_id: string }) => a.fuente_id);
     expect(fuentes).toContain("impo-constitucion-1967");
@@ -579,7 +579,7 @@ suite("API de integración (/api/*)", () => {
       "/api/buscar/articulos?q=" + encodeURIComponent("articulo 26 de la constitucion"),
     );
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.numero_articulo).toBe("26");
     expect(r.body.filtros.solo_constitucion).toBe(true);
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("impo-constitucion-1967");
@@ -592,7 +592,7 @@ suite("API de integración (/api/*)", () => {
     );
     expect(r.status).toBe(200);
     expect(r.body.filtros.numero_ley).toBe(20000);
-    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.filtros.numero_articulo).toBe("1");
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("parlamento-ley-20000");
   });
@@ -641,7 +641,7 @@ suite("API de integración (/api/*)", () => {
       "/api/buscar/articulos?q=" + encodeURIComponent("articulo 1 del decreto 86/2025"),
     );
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.filtros.numero_articulo).toBe("1");
     expect(r.body.filtros.numero_decreto).toBe(86);
     expect(r.body.filtros.anio_decreto).toBe(2025);
     expect(r.body.data).toHaveLength(1);

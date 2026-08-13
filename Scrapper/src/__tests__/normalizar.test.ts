@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, romanoANumero, type ArticuloParseado } from "../normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, romanoANumero, esNumeroSuelto, type ArticuloParseado } from "../normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -1922,5 +1922,77 @@ describe("numerarArticulosDeAnexo — huecos sueltos ('Preámbulo'/'Anexo' no ll
     const numeros = r.map(a => a.numero);
     expect(numeros).toContain("Capítulo IX (Anexo 1)");
     expect(numeros).toContain("Capítulo IX (Anexo 2)");
+  });
+});
+
+/**
+ * Cobertura por mutación (arreglo 3, detectada corriendo mutantes a mano):
+ * hasta acá ningún test fallaba si se sacaba una decena puntual de
+ * ORDINALES_SIMPLES o de DECENAS_ORDINALES por separado — los tests
+ * existentes de marcadoresTolerantes solo ejercitan un puñado de decenas
+ * (CUADRAGÉSIMO, VIGÉSIMO, DÉCIMO, NONAGÉSIMO en el caso "NOVENO"...) pero
+ * ninguno recorre las 9 sistemáticamente. Después del arreglo 2
+ * (deduplicación: ORDINALES_SIMPLES deriva su parte de decenas de
+ * DECENAS_ORDINALES, ver normalizar-core.ts), una decena que falte en
+ * cualquiera de las dos tablas ahora es UNA sola falla — antes hubiera sido
+ * dos oportunidades de arreglarlo en silencio.
+ */
+const DECENAS_PARA_TEST: Array<[sinTilde: string, conTilde: string, valor: number]> = [
+  ["DECIMO", "DÉCIMO", 10],
+  ["VIGESIMO", "VIGÉSIMO", 20],
+  ["TRIGESIMO", "TRIGÉSIMO", 30],
+  ["CUADRAGESIMO", "CUADRAGÉSIMO", 40],
+  ["QUINCUAGESIMO", "QUINCUAGÉSIMO", 50],
+  ["SEXAGESIMO", "SEXAGÉSIMO", 60],
+  ["SEPTUAGESIMO", "SEPTUAGÉSIMO", 70],
+  ["OCTOGESIMO", "OCTOGÉSIMO", 80],
+  ["NONAGESIMO", "NONAGÉSIMO", 90],
+];
+
+describe.each(DECENAS_PARA_TEST)(
+  "marcadoresTolerantes — decena %s/%s (%i), cobertura sistemática de las 9 decenas",
+  (sinTilde, conTilde, valor) => {
+    it(`"ARTÍCULO ${sinTilde}" sola da ${valor} (sin tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${sinTilde}. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor)]);
+    });
+
+    it(`"ARTÍCULO ${conTilde}" sola da ${valor} (con tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${conTilde}. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor)]);
+    });
+
+    it(`"ARTÍCULO ${sinTilde} PRIMERO" da ${valor + 1} (decena+1, sin tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${sinTilde} PRIMERO. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor + 1)]);
+    });
+
+    it(`"ARTÍCULO ${conTilde} PRIMERO" da ${valor + 1} (decena+1, con tilde)`, () => {
+      const html = `<pre>\nARTÍCULO ${conTilde} PRIMERO. Disposición cualquiera.\n</pre>`;
+      const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
+      expect(r.articulos.map(a => a.numero)).toEqual([String(valor + 1)]);
+    });
+  }
+);
+
+describe("esNumeroSuelto", () => {
+  it("'Título III' es un hueco suelto (empieza con 'Título')", () => {
+    expect(esNumeroSuelto("Título III")).toBe(true);
+  });
+
+  it("'Preámbulo'/'Anexo'/'Capítulo <n>' también son huecos sueltos", () => {
+    expect(esNumeroSuelto("Preámbulo")).toBe(true);
+    expect(esNumeroSuelto("Anexo")).toBe(true);
+    expect(esNumeroSuelto("Anexo 2")).toBe(true);
+    expect(esNumeroSuelto("Capítulo IX")).toBe(true);
+  });
+
+  it("un número de artículo real ('5', 'III', '2 bis') NO es un hueco suelto", () => {
+    expect(esNumeroSuelto("5")).toBe(false);
+    expect(esNumeroSuelto("III")).toBe(false);
+    expect(esNumeroSuelto("2 bis")).toBe(false);
   });
 });

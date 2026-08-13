@@ -51,8 +51,9 @@ import { totalCoincidencias } from "./ranking";
  * "artículo 1" no matchee "11" ni "11 (Anexo)". Empuja `numero` una sola vez
  * a `params` y referencia el mismo `$N` dos veces (Postgres lo permite) —
  * seguro contra comodines de LIKE porque el único llamador pasa
- * `String(interp.numeroArticulo)`, que interpretarQuery únicamente puebla
- * con dígitos (nunca texto libre).
+ * `interp.numeroArticulo`, que interpretarQuery únicamente puebla con
+ * dígitos o romanos validados (nunca texto libre, ver `extraerNumeroArticulo`
+ * en busqueda.ts).
  */
 export function filtroNumeroArticulo(numero: string, params: unknown[]): string {
   params.push(numero);
@@ -103,7 +104,7 @@ export function construirFiltrosArticulos(
     // "2 bis"...), nunca fuzzy — más las variantes "N (Anexo)"/"N (Anexo K)"
     // (ver filtroNumeroArticulo arriba). Combina con numero_ley si ambos
     // están presentes ("ley 19889 articulo 5").
-    where.push(filtroNumeroArticulo(String(interp.numeroArticulo), params));
+    where.push(filtroNumeroArticulo(interp.numeroArticulo, params));
   }
   if (interp.numeroDecreto !== null) {
     params.push(interp.numeroDecreto);

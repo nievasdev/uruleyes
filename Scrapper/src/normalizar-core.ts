@@ -11,6 +11,12 @@
 
 import * as cheerio from "cheerio";
 import type { AnyNode } from "domhandler";
+import { romanoANumero } from "./romanos";
+
+// Re-exportado para no romper a quien ya lo importaba desde acá (ej. los
+// tests de este módulo) — la implementación real vive en romanos.ts, módulo
+// hoja compartido con busqueda.ts (ver el comentario ahí).
+export { romanoANumero };
 
 export interface ArticuloParseado {
   ordinal: number;
@@ -512,63 +518,10 @@ export interface OpcionesAnexoReglamento {
   marcadoresTolerantes?: boolean;
 }
 
-/**
- * Ordinales en palabras -> número, para el marcador tolerante de artículo
- * (ver `OpcionesAnexoReglamento.marcadoresTolerantes`). Medido sobre los
- * 1.733 tratados reales ya descargados en `uruleyes_anexos`: cubre los 26
- * casos que usan ordinal en vez de dígito, más las decenas 40-90 (sin caso
- * real medido todavía, agregadas por completitud — ver DECENAS_ORDINALES).
- * Un ordinal fuera de esta tabla (ej. "CENTÉSIMO") deliberadamente NO tiene
- * entrada — no se inventa numeración, ver `parsearAnexoReglamento` y el
- * tipo "articulo-desconocido" del bucle de marcadores más abajo.
- */
-const ORDINALES_SIMPLES: Record<string, number> = {
-  PRIMERO: 1,
-  SEGUNDO: 2,
-  TERCERO: 3,
-  CUARTO: 4,
-  QUINTO: 5,
-  SEXTO: 6,
-  SEPTIMO: 7,
-  SÉPTIMO: 7,
-  OCTAVO: 8,
-  NOVENO: 9,
-  DECIMO: 10,
-  DÉCIMO: 10,
-  UNDECIMO: 11,
-  UNDÉCIMO: 11,
-  DUODECIMO: 12,
-  DUODÉCIMO: 12,
-  DECIMOTERCERO: 13,
-  DECIMOCUARTO: 14,
-  DECIMOQUINTO: 15,
-  DECIMOSEXTO: 16,
-  DECIMOSEPTIMO: 17,
-  DECIMOSÉPTIMO: 17,
-  DECIMOCTAVO: 18,
-  DECIMOOCTAVO: 18,
-  DECIMONOVENO: 19,
-  VIGESIMO: 20,
-  VIGÉSIMO: 20,
-  TRIGESIMO: 30,
-  TRIGÉSIMO: 30,
-  CUADRAGESIMO: 40,
-  CUADRAGÉSIMO: 40,
-  QUINCUAGESIMO: 50,
-  QUINCUAGÉSIMO: 50,
-  SEXAGESIMO: 60,
-  SEXAGÉSIMO: 60,
-  SEPTUAGESIMO: 70,
-  SEPTUAGÉSIMO: 70,
-  OCTOGESIMO: 80,
-  OCTOGÉSIMO: 80,
-  NONAGESIMO: 90,
-  NONAGÉSIMO: 90,
-};
-
 // Unidades (1-9) que se combinan con una decena ("DÉCIMO PRIMERO" = 10+1,
-// "VIGÉSIMO SEGUNDO" = 20+2, etc). Con y sin tilde donde aplica (SEPTIMO):
-// misma dualidad que ya tenía ORDINALES_SIMPLES para el 7.
+// "VIGÉSIMO SEGUNDO" = 20+2, etc). Con y sin tilde donde aplica (SEPTIMO).
+// También aportan las unidades simples (1-9) a ORDINALES_SIMPLES más abajo —
+// declaradas acá y no ahí para no repetirlas en dos lugares.
 const UNIDADES_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["PRIMERO", 1],
   ["SEGUNDO", 2],
@@ -585,6 +538,11 @@ const UNIDADES_ORDINALES: Array<[nombre: string, valor: number]> = [
 // Decenas compuestas: 10 a 90 (con y sin tilde). Un ordinal fuera de esta
 // lista (ej. "CENTÉSIMO", 100+) se sigue ignorando como marcador reconocido
 // (ver el tipo "articulo-desconocido" del bucle de marcadores más abajo).
+// ÚNICA fuente de verdad para las decenas: también aportan la parte "sola"
+// (ej. "OCTOGESIMO" -> 80) a ORDINALES_SIMPLES más abajo, así que agregar una
+// decena acá alcanza para que se reconozca tanto sola ("ARTÍCULO OCTOGÉSIMO")
+// como en sus compuestos 81-89 ("OCTOGÉSIMO PRIMERO") — antes había que
+// tocar dos tablas y olvidarse de una fallaba en silencio.
 const DECENAS_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["DECIMO", 10],
   ["DÉCIMO", 10],
@@ -605,6 +563,44 @@ const DECENAS_ORDINALES: Array<[nombre: string, valor: number]> = [
   ["NONAGESIMO", 90],
   ["NONAGÉSIMO", 90],
 ];
+
+/**
+ * Ordinales en palabras -> número, para el marcador tolerante de artículo
+ * (ver `OpcionesAnexoReglamento.marcadoresTolerantes`). Medido sobre los
+ * 1.733 tratados reales ya descargados en `uruleyes_anexos`: cubre los 26
+ * casos que usan ordinal en vez de dígito, más las decenas 40-90 (sin caso
+ * real medido todavía, agregadas por completitud — ver DECENAS_ORDINALES).
+ * Un ordinal fuera de esta tabla (ej. "CENTÉSIMO") deliberadamente NO tiene
+ * entrada — no se inventa numeración, ver `parsearAnexoReglamento` y el
+ * tipo "articulo-desconocido" del bucle de marcadores más abajo.
+ *
+ * Compuesta de tres piezas para no repetir las decenas en dos lugares (ver
+ * DECENAS_ORDINALES arriba): las unidades 1-9 (de UNIDADES_ORDINALES), las
+ * decenas 10-90 SOLAS (de DECENAS_ORDINALES) y los irregulares 11-19 que no
+ * siguen el patrón decena+unidad ("UNDECIMO", "DUODECIMO",
+ * "DECIMOTERCERO"...), explícitos porque no hay forma de derivarlos.
+ */
+const IRREGULARES_ORDINALES: Record<string, number> = {
+  UNDECIMO: 11,
+  UNDÉCIMO: 11,
+  DUODECIMO: 12,
+  DUODÉCIMO: 12,
+  DECIMOTERCERO: 13,
+  DECIMOCUARTO: 14,
+  DECIMOQUINTO: 15,
+  DECIMOSEXTO: 16,
+  DECIMOSEPTIMO: 17,
+  DECIMOSÉPTIMO: 17,
+  DECIMOCTAVO: 18,
+  DECIMOOCTAVO: 18,
+  DECIMONOVENO: 19,
+};
+
+const ORDINALES_SIMPLES: Record<string, number> = {
+  ...Object.fromEntries(UNIDADES_ORDINALES),
+  ...Object.fromEntries(DECENAS_ORDINALES),
+  ...IRREGULARES_ORDINALES,
+};
 
 /**
  * Ordinales compuestos (11-19, 21-29, 31-39) generados como decena+unidad,
@@ -666,25 +662,10 @@ const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
 // tolerarla se comería la "a" del cuerpo. Medido: 5 casos, todos legítimos.
 // No "simplificar" quitando el lookahead ni el signo de interrogación.
 //
-const VALORES_ROMANOS: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
-
-/**
- * Convierte un numeral romano ("I", "XLII", "MCMXCIV") a su valor entero,
- * regla sustractiva incluida (IV=4, IX=9, XL=40, XC=90, CD=400, CM=900):
- * si un símbolo vale menos que el que le sigue, se resta en vez de sumar.
- * Función pura, solo para DECIDIR ORDEN (ver `filtrarCitasRomanasAisladas`
- * más abajo) — el `numero` que se persiste sigue siendo el romano TAL CUAL
- * vino en el documento, nunca este valor convertido.
- */
-export function romanoANumero(romano: string): number {
-  let total = 0;
-  for (let i = 0; i < romano.length; i++) {
-    const actual = VALORES_ROMANOS[romano[i]];
-    const siguiente = i + 1 < romano.length ? VALORES_ROMANOS[romano[i + 1]] : 0;
-    total += actual < siguiente ? -actual : actual;
-  }
-  return total;
-}
+// romanoANumero: función pura, solo para DECIDIR ORDEN (ver
+// `filtrarCitasRomanasAisladas` más abajo) — el `numero` que se persiste
+// sigue siendo el romano TAL CUAL vino en el documento, nunca el valor
+// convertido. Importada de romanos.ts (ver arriba).
 
 // Alternativa de artículo con NUMERACIÓN ROMANA ("Artículo V", "Artículo
 // XLII"): la usan los tratados internacionales y muchas leyes viejas —

@@ -82,7 +82,7 @@ export function construirFiltrosLeyes(
     // acá dentro de un EXISTS porque la unidad es NORMA: "la ley que tenga
     // ese artículo").
     where.push(
-      `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND ${filtroNumeroArticulo(String(interp.numeroArticulo), params)})`
+      `EXISTS (SELECT 1 FROM leyes_articulos a WHERE a.fuente_id = l.fuente_id AND ${filtroNumeroArticulo(interp.numeroArticulo, params)})`
     );
   }
   if (interp.numeroDecreto !== null) {
