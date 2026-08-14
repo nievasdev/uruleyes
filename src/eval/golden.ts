@@ -98,4 +98,42 @@ export const GOLDEN: GoldenEntry[] = [
     esperado: "parlamento-ley-16060",
     nota: "la 16060 *es* la Ley de Sociedades Comerciales; el top-5 eran puras modificatorias (Track C)",
   },
+
+  // ── Tanda 2026-08-13: tratados y anexos ────────────────────────────────
+  // El set no tenía NINGUNA entrada sobre tratados internacionales ni sobre
+  // normas cuyo articulado vive en un anexo aparte, así que medía "sin
+  // regresión" con un instrumento que no apuntaba a esa zona — justo la que
+  // cambió al bajar los tratados, recuperar el texto suelto y reconocer la
+  // numeración romana. Las seis entran hoy en el top-5; están para que si
+  // algo las rompe, se note.
+  {
+    q: "acuerdo mercosur reconocimiento de titulos",
+    esperado: "parlamento-ley-20196",
+    nota: "el articulado vive en el Acuerdo anexo, no en la ley aprobatoria (que tiene un artículo único)",
+  },
+  {
+    q: "convencion de las naciones unidas contra la corrupcion",
+    esperado: "parlamento-ley-18056",
+    nota: "compite con la Convención Interamericana (17861), que es otra norma legítima — por eso sale 2da, no 1ra",
+  },
+  {
+    q: "tratado del rio de la plata",
+    esperado: "parlamento-ley-14145",
+    nota: "tratado cuyo articulado está numerado en ROMANOS (Artículo I..XCII)",
+  },
+  {
+    q: "contaminacion por buques hidrocarburos",
+    esperado: "parlamento-ley-14885",
+    nota: "MARPOL: el caso testigo del texto que el parser descartaba (sus Anexos técnicos eran 295 KB perdidos)",
+  },
+  {
+    q: "reglamento vitivinicola mercosur",
+    esperado: "impo-decreto-325-1997",
+    nota: "reglamento técnico con numeración decimal propia (2.1., 3.1.): sus capítulos se recuperan como artículos 'Capítulo N'",
+  },
+  {
+    q: "reconocimiento de titulos docentes extranjeros",
+    esperado: "impo-decreto-200-2022",
+    nota: "el caso que originó todo el trabajo de anexos (consulta real de una suscriptora)",
+  },
 ];

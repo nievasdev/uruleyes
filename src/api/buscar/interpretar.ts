@@ -21,6 +21,8 @@
  * ──────────────────────────────────────────────────────────
  */
 
+import { numeroARomano, romanoANumero } from "../../comun/romanos";
+
 /**
  * Diccionario de sinónimos coloquial→jurídico, aplicado a nivel
  * query (cada entrada se expande como OR junto al término original).
@@ -110,8 +112,15 @@ export interface QueryInterpretada {
   usarWebsearch: boolean;
   /** Filtro exacto por número de ley ("ley 19.889" o q numérico puro). */
   numeroLey: number | null;
-  /** Filtro exacto por número de artículo ("artículo 26", "art. 26"). Identificador exacto, nunca fuzzy. */
-  numeroArticulo: number | null;
+  /**
+   * Filtro exacto por número de artículo ("artículo 26", "art. 26", "artículo
+   * III"). Identificador exacto, nunca fuzzy. String (no number) porque los
+   * artículos numerados en romanos ("III", "XI" — anexos/tratados, ver
+   * `parsearAnexoEnCualquierFormato`) se citan tal cual, sin convertir; los
+   * dígitos también viajan como string (sin ceros a la izquierda) para que
+   * ambos casos compartan un solo tipo. Ver `extraerNumeroArticulo`.
+   */
+  numeroArticulo: string | null;
   /**
    * Filtro exacto por número de decreto ("decreto 242/2019", "decreto nº 242").
    * Identificador exacto, nunca fuzzy (misma regla que numeroLey/numeroArticulo).
@@ -230,16 +239,37 @@ function extraerNumeroLey(q: string): { resto: string; numero: number | null } {
 }
 
 /**
- * Extrae "artículo 26" / "articulo 26" / "art. 26" / "art 26" (identificador
- * exacto, nunca fuzzy — misma regla que extraerNumeroLey). No confunde con
- * palabras que empiezan con "art" ("artesanal…"): tras el prefijo exige un
- * dígito inmediato (salvo espacios), así que "artesano 5" no matchea.
+ * Extrae "artículo 26" / "articulo 26" / "art. 26" / "art 26" / "artículo
+ * III" / "art. XI" (identificador exacto, nunca fuzzy — misma regla que
+ * extraerNumeroLey). No confunde con palabras que empiezan con "art"
+ * ("artesanal…"): tras el prefijo exige un dígito o un romano inmediato
+ * (salvo espacios), así que "artesano 5" no matchea.
+ *
+ * El candidato puede ser dígitos (devueltos como string, sin ceros a la
+ * izquierda) o letras romanas (I,V,X,L,C,D,M) — necesario para citar
+ * artículos de anexos/tratados numerados en romanos (ver
+ * `parsearAnexoEnCualquierFormato` en normalizar-core.ts, 3.801 artículos
+ * reales con números como "III (Anexo)"). GUARDA: muchas palabras del
+ * español están hechas solo de letras romanas ("mil", "vil", "id") y no son
+ * un número — se descartan convirtiendo el candidato a número y volviendo a
+ * escribirlo en romano CANÓNICO (`numeroARomano`); si no coincide con lo
+ * tipeado (mayúsculas), no es un romano válido y el match NO se consume (el
+ * texto sigue su curso normal, ej. "artículo mil" no deja ningún filtro).
  */
-function extraerNumeroArticulo(q: string): { resto: string; numero: number | null } {
-  const re = /\bart(?:[íi]culos?|\.)?\s*(?:n\s*[°º.]?\s*)?(\d{1,4})\b/i;
+function extraerNumeroArticulo(q: string): { resto: string; numero: string | null } {
+  const re = /\bart(?:[íi]culos?|\.)?\s*(?:n\s*[°º.]?\s*)?(\d{1,4}|[ivxlcdm]{1,15})\b/i;
   const m = re.exec(q);
   if (!m) return { resto: q, numero: null };
-  return { resto: q.replace(re, " "), numero: parseInt(m[1], 10) };
+  const crudo = m[1];
+  if (/^\d+$/.test(crudo)) {
+    return { resto: q.replace(re, " "), numero: String(parseInt(crudo, 10)) };
+  }
+  const candidato = crudo.toUpperCase();
+  const valor = romanoANumero(candidato);
+  if (valor > 0 && numeroARomano(valor) === candidato) {
+    return { resto: q.replace(re, " "), numero: candidato };
+  }
+  return { resto: q, numero: null };
 }
 
 /**

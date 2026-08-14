@@ -39,6 +39,29 @@ import { vectorALiteral } from "../../comun/embeddings/core";
 import { totalCoincidencias, PENALIZACION_DEROGADA } from "./ranking";
 
 /**
+ * Fragmento SQL para matchear `leyes_articulos.numero` contra un número de
+ * artículo pedido por el usuario ("artículo 11"), aceptando también las
+ * variantes de anexo que produce `numerarArticulosDeAnexo` (normalizar-core.ts):
+ * cuando un artículo viene de un ANEXO y convive con artículos propios de la
+ * norma, su `numero` no queda "11" sino "11 (Anexo)" (un solo anexo) o
+ * "11 (Anexo 2)" (varios anexos). Sin este OR, una cita tan directa como
+ * "artículo 11 del decreto 200/022" da CERO resultados apenas ese artículo 11
+ * es del Reglamento anexo — justo el contenido que le interesa a quien busca.
+ * El comodín va DESPUÉS de `' (Anexo'` (nunca pegado al número) para que
+ * "artículo 1" no matchee "11" ni "11 (Anexo)". Empuja `numero` una sola vez
+ * a `params` y referencia el mismo `$N` dos veces (Postgres lo permite) —
+ * seguro contra comodines de LIKE porque el único llamador pasa
+ * `interp.numeroArticulo`, que interpretarQuery únicamente puebla con
+ * dígitos o romanos validados (nunca texto libre, ver `extraerNumeroArticulo`
+ * en busqueda.ts).
+ */
+export function filtroNumeroArticulo(numero: string, params: unknown[]): string {
+  params.push(numero);
+  const n = params.length;
+  return `(a.numero = $${n} OR a.numero LIKE $${n} || ' (Anexo%')`;
+}
+
+/**
  * Filtros estructurados (numero_ley/artículo/decreto/constitución/fechas/
  * tipo) para el JOIN `leyes_articulos a ↔ leyes l`. Precedencia: si la
  * query trae un identificador (numero_ley, numero_decreto, soloConstitucion
@@ -78,10 +101,10 @@ export function construirFiltrosArticulos(
   }
   if (interp.numeroArticulo !== null) {
     // Identificador exacto sobre leyes_articulos.numero (TEXT: "1", "26",
-    // "2 bis"...), nunca fuzzy. Combina con numero_ley si ambos están
-    // presentes ("ley 19889 articulo 5").
-    params.push(String(interp.numeroArticulo));
-    where.push(`a.numero = $${params.length}`);
+    // "2 bis"...), nunca fuzzy — más las variantes "N (Anexo)"/"N (Anexo K)"
+    // (ver filtroNumeroArticulo arriba). Combina con numero_ley si ambos
+    // están presentes ("ley 19889 articulo 5").
+    where.push(filtroNumeroArticulo(interp.numeroArticulo, params));
   }
   if (interp.numeroDecreto !== null) {
     params.push(interp.numeroDecreto);

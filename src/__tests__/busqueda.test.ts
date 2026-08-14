@@ -59,7 +59,7 @@ describe("interpretarQuery — alias de leyes conocidas", () => {
   it("'luc articulo 150' resuelve numeroLey 19889 + numeroArticulo 150, sin FTS", async () => {
     const r = await interpretarQuery("luc articulo 150");
     expect(r.numeroLey).toBe(19889);
-    expect(r.numeroArticulo).toBe(150);
+    expect(r.numeroArticulo).toBe("150");
     expect(r.textoConceptual).toBe("");
     expect(r.tsquery).toBeNull();
   });
@@ -72,7 +72,7 @@ describe("interpretarQuery — alias de leyes conocidas", () => {
   it("acepta la frase 'ley de urgente consideración', con o sin tilde", async () => {
     const r = await interpretarQuery("ley de urgente consideración artículo 150");
     expect(r.numeroLey).toBe(19889);
-    expect(r.numeroArticulo).toBe(150);
+    expect(r.numeroArticulo).toBe("150");
     expect(r.textoConceptual).toBe("");
     expect((await interpretarQuery("ley de urgente consideracion")).numeroLey).toBe(19889);
   });
@@ -101,7 +101,7 @@ describe("interpretarQuery — alias de leyes conocidas", () => {
     const r = await interpretarQuery("luc articulo 150");
     expect(r.fuenteIdPromovido).toBeNull();
     expect(r.numeroLey).toBe(19889);
-    expect(r.numeroArticulo).toBe(150);
+    expect(r.numeroArticulo).toBe("150");
     expect(r.textoConceptual).toBe("");
     expect(r.soloAlias).toBe(false);
   });
@@ -238,7 +238,7 @@ describe("interpretarQuery — segunda pasada de soloAlias (bug real: alias de c
     const r = await interpretarQuery("codigo civil articulo 5");
     expect(r.fuenteIdPromovido).toBe("impo-codigo-codigo-civil");
     expect(r.soloAlias).toBe(true);
-    expect(r.numeroArticulo).toBe(5);
+    expect(r.numeroArticulo).toBe("5");
     expect(r.textoConceptual).not.toBe("");
     expect(r.textoConceptual).toContain("codigo civil");
   });
@@ -247,7 +247,7 @@ describe("interpretarQuery — segunda pasada de soloAlias (bug real: alias de c
 describe("interpretarQuery — número de artículo y Constitución (exacto, nunca fuzzy)", () => {
   it("extrae 'articulo 26' como numeroArticulo, sin numeroLey ni constitución", async () => {
     const r = await interpretarQuery("articulo 26");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
     expect(r.numeroLey).toBeNull();
     expect(r.soloConstitucion).toBe(false);
     expect(r.textoConceptual).toBe("");
@@ -255,22 +255,22 @@ describe("interpretarQuery — número de artículo y Constitución (exacto, nun
 
   it("acepta 'artículo 26' (con tilde)", async () => {
     const r = await interpretarQuery("artículo 26");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
   });
 
   it("acepta 'art. 26'", async () => {
     const r = await interpretarQuery("art. 26");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
   });
 
   it("acepta 'art 26' (sin punto)", async () => {
     const r = await interpretarQuery("art 26");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
   });
 
   it("acepta mayúsculas ('ARTICULO 26', 'Art. 26')", async () => {
-    expect((await interpretarQuery("ARTICULO 26")).numeroArticulo).toBe(26);
-    expect((await interpretarQuery("Art. 26")).numeroArticulo).toBe(26);
+    expect((await interpretarQuery("ARTICULO 26")).numeroArticulo).toBe("26");
+    expect((await interpretarQuery("Art. 26")).numeroArticulo).toBe("26");
   });
 
   it("no confunde una palabra que empieza con 'art' con el prefijo ('artesanal 5')", async () => {
@@ -278,9 +278,42 @@ describe("interpretarQuery — número de artículo y Constitución (exacto, nun
     expect(r.numeroArticulo).toBeNull();
   });
 
+  it("'articulo III de la ley 16174' extrae numeroArticulo romano + numeroLey", async () => {
+    const r = await interpretarQuery("articulo III de la ley 16174");
+    expect(r.numeroArticulo).toBe("III");
+    expect(r.numeroLey).toBe(16174);
+  });
+
+  it("acepta romanos en minúsculas ('articulo iii')", async () => {
+    const r = await interpretarQuery("articulo iii");
+    expect(r.numeroArticulo).toBe("III");
+  });
+
+  it("'art. XI' extrae numeroArticulo romano", async () => {
+    const r = await interpretarQuery("art. XI");
+    expect(r.numeroArticulo).toBe("XI");
+  });
+
+  it("'articulo 5' sigue extrayendo dígitos (no rompe con la guarda de romanos)", async () => {
+    const r = await interpretarQuery("articulo 5");
+    expect(r.numeroArticulo).toBe("5");
+  });
+
+  it("'articulo mil' NO es un romano válido (guarda canónica): numeroArticulo null y el texto no se consume", async () => {
+    const r = await interpretarQuery("articulo mil");
+    expect(r.numeroArticulo).toBeNull();
+    expect(r.textoConceptual).toContain("mil");
+  });
+
+  it("'articulo vil' NO es un romano válido (guarda canónica)", async () => {
+    const r = await interpretarQuery("articulo vil");
+    expect(r.numeroArticulo).toBeNull();
+    expect(r.textoConceptual).toContain("vil");
+  });
+
   it("'articulo 26 de la constitucion' filtra numeroArticulo + soloConstitucion y deja texto vacío", async () => {
     const r = await interpretarQuery("articulo 26 de la constitucion");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
     expect(r.soloConstitucion).toBe(true);
     expect(r.numeroLey).toBeNull();
     // "de la" queda en el texto crudo (son stopwords, se filtran al
@@ -290,14 +323,14 @@ describe("interpretarQuery — número de artículo y Constitución (exacto, nun
 
   it("acepta 'constitución' con tilde", async () => {
     const r = await interpretarQuery("artículo 26 de la constitución");
-    expect(r.numeroArticulo).toBe(26);
+    expect(r.numeroArticulo).toBe("26");
     expect(r.soloConstitucion).toBe(true);
   });
 
   it("'ley 19889 articulo 5' combina numeroLey + numeroArticulo", async () => {
     const r = await interpretarQuery("ley 19889 articulo 5");
     expect(r.numeroLey).toBe(19889);
-    expect(r.numeroArticulo).toBe(5);
+    expect(r.numeroArticulo).toBe("5");
     expect(r.soloConstitucion).toBe(false);
   });
 
@@ -388,7 +421,7 @@ describe("interpretarQuery — número de decreto (exacto, nunca fuzzy)", () => 
 
   it("'artículo 3 del decreto 242/2019' combina numeroArticulo + numeroDecreto + anioDecreto", async () => {
     const r = await interpretarQuery("artículo 3 del decreto 242/2019");
-    expect(r.numeroArticulo).toBe(3);
+    expect(r.numeroArticulo).toBe("3");
     expect(r.numeroDecreto).toBe(242);
     expect(r.anioDecreto).toBe(2019);
   });

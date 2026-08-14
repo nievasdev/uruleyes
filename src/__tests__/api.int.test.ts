@@ -598,7 +598,7 @@ suite("API de integración (/api/*)", () => {
   it("GET /api/buscar/articulos?q=articulo 26 → filtra por número, ambos (ley y Constitución)", async () => {
     const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 26"));
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.numero_articulo).toBe("26");
     expect(r.body.filtros.solo_constitucion).toBe(false);
     const fuentes = r.body.data.map((a: { fuente_id: string }) => a.fuente_id);
     expect(fuentes).toContain("impo-constitucion-1967");
@@ -611,7 +611,7 @@ suite("API de integración (/api/*)", () => {
       "/api/buscar/articulos?q=" + encodeURIComponent("articulo 26 de la constitucion"),
     );
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(26);
+    expect(r.body.filtros.numero_articulo).toBe("26");
     expect(r.body.filtros.solo_constitucion).toBe(true);
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("impo-constitucion-1967");
@@ -624,7 +624,7 @@ suite("API de integración (/api/*)", () => {
     );
     expect(r.status).toBe(200);
     expect(r.body.filtros.numero_ley).toBe(20000);
-    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.filtros.numero_articulo).toBe("1");
     expect(r.body.data).toHaveLength(1);
     expect(r.body.data[0].fuente_id).toBe("parlamento-ley-20000");
   });
@@ -673,7 +673,7 @@ suite("API de integración (/api/*)", () => {
       "/api/buscar/articulos?q=" + encodeURIComponent("articulo 1 del decreto 86/2025"),
     );
     expect(r.status).toBe(200);
-    expect(r.body.filtros.numero_articulo).toBe(1);
+    expect(r.body.filtros.numero_articulo).toBe("1");
     expect(r.body.filtros.numero_decreto).toBe(86);
     expect(r.body.filtros.anio_decreto).toBe(2025);
     expect(r.body.data).toHaveLength(1);
@@ -2459,6 +2459,453 @@ suite("API de integración (/api/*)", () => {
       expect(articulos.status).toBe(200);
       expect(articulos.body.total).toBeGreaterThan(0);
       expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+    });
+  });
+
+  describe("fragmento sobre el artículo que matchea", () => {
+    // Corpus AISLADO con término propio ("zzqqbuscable") para no interferir
+    // con el resto de los datos sembrados.
+    const TERMINO = "zzqqbuscable";
+
+    beforeAll(async () => {
+      // Norma A: el caso del bug. El término aparece recién después del
+      // prefijo de 8000 chars de texto_completo (relleno con "Artículo 1
+      // Disposiciones generales. " repetido), así que el headline sobre el
+      // prefijo de la ley nunca lo ve — pero SÍ está en un artículo propio,
+      // corto, cargado en leyes_articulos.
+      const relleno = "Artículo 1 Disposiciones generales. ".repeat(400);
+      const textoLargo = `${relleno}Artículo 2 contiene el término ${TERMINO} en este párrafo.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50001', 50001, 'Ley de prueba fragmento artículo', '2020-01-01', $1, 'completo', 'vigente')`,
+        [textoLargo],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 2, '2', $2)`,
+        ["parlamento-ley-50001", `Contiene el término ${TERMINO} en este párrafo.`],
+      );
+
+      // Norma B: el término aparece SOLO en el título, sin ningún artículo
+      // que matchee (fallback).
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50002', 50002, $1, '2020-01-01', 'Texto sin el término buscado.', 'completo', 'vigente')`,
+        [`Ley con ${TERMINO} solo en el título`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50002", "Artículo sin el término buscado."],
+      );
+
+      // Norma C: artículo patológico, más grande que ARTICULO_MAX_CHARS, con
+      // el término al final (relleno + término al final del artículo).
+      const rellenoArticulo = "Texto de relleno patológico. ".repeat(400);
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50003', 50003, 'Ley de prueba artículo patológico', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Artículo único. ${rellenoArticulo}${TERMINO}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, 'Unico', $2)`,
+        ["parlamento-ley-50003", `${rellenoArticulo}${TERMINO}`],
+      );
+
+      // Norma D: MISMA norma, VARIOS artículos que matchean, para ejercitar
+      // el ORDER BY ts_rank(...) DESC del LATERAL (no solo a.ordinal). El
+      // artículo con mayor ts_rank (término repetido muchas veces en un
+      // texto corto) está a propósito en un ordinal ALTO (5), y los de menor
+      // ts_rank (término una sola vez, mucho relleno) en ordinales BAJOS
+      // (1 y 2) — si el ORDER BY se rompiera y quedara solo `a.ordinal`, el
+      // LATERAL elegiría el artículo 1 y el test de abajo fallaría.
+      const TERMINO_MULTIPLE = "zzqqmultiple";
+      const rellenoBajoRank = "Relleno de prueba para bajar el ts_rank del artículo. ".repeat(50);
+      const textoArt1 = `${rellenoBajoRank}Contiene el término ${TERMINO_MULTIPLE} una sola vez.`;
+      const textoArt2 = `${rellenoBajoRank}También contiene el término ${TERMINO_MULTIPLE} una sola vez.`;
+      const textoArt5 =
+        `Texto corto con ${TERMINO_MULTIPLE} repetido: ${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}, ` +
+        `${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}, ` +
+        `${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}, ${TERMINO_MULTIPLE}.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50004', 50004, 'Ley de prueba múltiples artículos', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`${textoArt1} ${textoArt2} ${textoArt5}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50004", textoArt1],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 2, '2', $2)`,
+        ["parlamento-ley-50004", textoArt2],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 5, '5', $2)`,
+        ["parlamento-ley-50004", textoArt5],
+      );
+
+      // Norma E: ejercita la ruta websearch_to_tsquery (frase entre
+      // comillas). Relleno de más de 8000 chars ANTES de la frase en
+      // texto_completo (mismo patrón que la norma A, para que el prefijo de
+      // la ley no la vea) y un artículo corto con la frase exacta.
+      const FRASE = "zzqqfrase exacta buscable";
+      const rellenoFrase = "Disposición general de relleno para la prueba de frase exacta. ".repeat(200);
+      const textoCompletoE = `${rellenoFrase}Este texto contiene la frase exacta ${FRASE} en este párrafo.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50005', 50005, 'Ley de prueba frase exacta websearch', '2020-01-01', $1, 'completo', 'vigente')`,
+        [textoCompletoE],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '3', $2)`,
+        ["parlamento-ley-50005", `Contiene la frase exacta ${FRASE} en este artículo.`],
+      );
+
+      // Norma F: regresión del hallazgo del code review sobre el commit
+      // 5d5264d. Artículo 1 CORTO contiene el término una sola vez, bien
+      // dentro de ARTICULO_MAX_CHARS. Artículo 2 GIGANTE contiene el
+      // término repetido ~10 veces, pero todas las ocurrencias están MÁS
+      // ALLÁ de ARTICULO_MAX_CHARS (relleno de >8000 chars antes de la
+      // primera). Sin el filtro de prefijo del LATERAL, el artículo 2 gana
+      // el ORDER BY ts_rank por pura frecuencia de términos y
+      // `left(art.texto, ARTICULO_MAX_CHARS)` lo corta antes del match →
+      // fragmento sin resaltar. texto_completo concatena artículo 1
+      // primero, así el término también cae dentro de los primeros 8000
+      // chars del prefijo de la ley (no ejercitaría el bug si el fallback
+      // a nivel ley tapara el problema).
+      const TERMINO_REGRESION = "zzqqregresion";
+      const textoArt1Regresion = `Contiene el término ${TERMINO_REGRESION} una vez en este artículo corto.`;
+      const rellenoGigante = "Relleno del artículo gigante para superar el tope de ocho mil caracteres. ".repeat(
+        200,
+      );
+      const textoArt2Regresion =
+        `${rellenoGigante}El término aparece repetido varias veces: ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ${TERMINO_REGRESION}, ` +
+        `${TERMINO_REGRESION}, ${TERMINO_REGRESION}.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50006', 50006, 'Ley de prueba regresión artículo gigante', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Artículo 1. ${textoArt1Regresion} Artículo 2. ${textoArt2Regresion}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50006", textoArt1Regresion],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 2, '2', $2)`,
+        ["parlamento-ley-50006", textoArt2Regresion],
+      );
+
+      // Norma G: penalización de artículos derogados en la selección del
+      // LATERAL. Dos artículos cortos (bien dentro de ARTICULO_MAX_CHARS):
+      // el derogado contiene el término más veces (mayor ts_rank crudo),
+      // el vigente lo contiene menos veces — con la penalización
+      // PENALIZACION_DEROGADA aplicada dentro del LATERAL, el vigente debe
+      // ganar igual.
+      const TERMINO_DEROGADO = "zzqqderogado";
+      const textoArtDerogado =
+        `El término ${TERMINO_DEROGADO} aparece aquí y también aquí: ${TERMINO_DEROGADO}.`;
+      const textoArtVigente = `El término ${TERMINO_DEROGADO} aparece aquí una sola vez.`;
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50007', 50007, 'Ley de prueba penalización derogado', '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Artículo 1. ${textoArtDerogado} Artículo 2. ${textoArtVigente}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto, derogado_por) VALUES
+           ('parlamento-ley-50007', 1, '1', $1, 'Ley Nº 20.010 de 01/01/2022 artículo 3'),
+           ('parlamento-ley-50007', 2, '2', $2, NULL)`,
+        [textoArtDerogado, textoArtVigente],
+      );
+
+      // Norma H: título completo IGUAL a "Código Civil" (el caso motivador
+      // del fix: buscar "codigo civil" debía mostrar el arranque, no el
+      // art. 187 de medidas provisionales de divorcio). Artículo 1 es el
+      // arranque (contenido definitorio); artículo 187, más profundo, habla
+      // de pensión alimenticia — un tema puntual, no lo que define al
+      // código.
+      const TEXTO_ARRANQUE_CC = "Disposiciones generales sobre el estado civil de las personas y sus derechos civiles.";
+      // Menciona "Código Civil" DENTRO del artículo profundo a propósito:
+      // es lo que reproduce el bug motivador (el artículo matchea "codigo"
+      // Y "civil" por texto, así que sin el fix el LATERAL lo elegiría como
+      // fuente del fragmento en vez del prefijo de la ley). Esta mención
+      // vive SOLO en `leyes_articulos.texto` (lo que ve el LATERAL), no en
+      // `texto_completo` — si estuviera ahí también, el fallback por
+      // ts_headline la encontraría y resaltaría esa zona en vez del prefijo,
+      // aunque el LATERAL esté correctamente desactivado. Efecto colateral:
+      // con esta exclusión, el test de abajo NO puede detectar una
+      // regresión en el CONTENIDO del fragmento (p.ej. que vuelva a mostrar
+      // el art. 187) — lo único que fija de verdad es `articulo === null`;
+      // el `startsWith("Disposiciones generales")` pasa aquí solo porque el
+      // fixture no le deja otra opción, no porque el código garantice que el
+      // fragmento arranca ahí (ver el comentario de detallesLeyes en
+      // server.ts).
+      const TEXTO_ART_PROFUNDO_CC =
+        "El régimen de pensión alimenticia establecido por este Código Civil se rige por lo dispuesto en el presente artículo.";
+      // texto_completo tiene que incluir TAMBIÉN vocabulario de "pensión
+      // alimenticia" (no solo el arranque): la rama FTS de
+      // /api/buscar/leyes rankea por leyes.tsv (título + texto_completo +
+      // resumen), así que si "pensión alimenticia" no estuviera ahí la
+      // norma ni siquiera aparecería como candidata para esa query. Pero
+      // esta oración NO repite "código civil" (a propósito, ver arriba).
+      const TEXTO_COMPLEMENTARIO_CC = "También regula la pensión alimenticia entre parientes.";
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50008', 50008, 'Código Civil', '1868-01-01', $1, 'completo', 'vigente')`,
+        [`${TEXTO_ARRANQUE_CC} ${TEXTO_COMPLEMENTARIO_CC}`],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 1, '1', $2)`,
+        ["parlamento-ley-50008", TEXTO_ARRANQUE_CC],
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES ($1, 187, '187', $2)`,
+        ["parlamento-ley-50008", TEXTO_ART_PROFUNDO_CC],
+      );
+
+      // Norma I: `titulo` NULL (columna nullable en la migración; hay leyes
+      // reales sin título cargado). Candidata FTS de TERMINO por
+      // texto_completo, así que entra al bloque de promoción por título:
+      // `tituloPromovible(f.titulo, qNorm)` llama a `normalizarBasico`, que
+      // hace `s.toLowerCase()` sin guarda contra null → TypeError → 500 si
+      // no se pasa `f.titulo ?? ""`. Este fixture reproduce ese caso real.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso, vigencia)
+         VALUES ('parlamento-ley-50009', 50009, NULL, '2020-01-01', $1, 'completo', 'vigente')`,
+        [`Ley sin título con el término ${TERMINO} en su texto.`],
+      );
+    });
+
+    it("regresión del bug: el fragmento sale del artículo que matchea, no del prefijo de la ley", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50001);
+      expect(hit).toBeDefined();
+      expect(hit.fragmento).toContain("<b>");
+      expect(hit.articulo).toBe("2");
+    });
+
+    it("norma con titulo NULL (columna nullable): la búsqueda responde 200, no 500", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50009);
+      expect(hit).toBeDefined();
+    });
+
+    it("fallback: término solo en el título → fragmento no vacío, articulo null", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50002);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBeNull();
+      expect(hit.fragmento).toBeTruthy();
+    });
+
+    it("modo filtros (sin texto conceptual): articulo es null", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("ley 50001"));
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("filtros");
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50001);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBeNull();
+    });
+
+    it("artículo patológico (> ARTICULO_MAX_CHARS): degrada al prefijo de la ley, no a un fragmento sin resaltar", async () => {
+      const r = await request(app).get(`/api/buscar/leyes?q=${TERMINO}`);
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50003);
+      expect(hit).toBeDefined();
+      // El único artículo que matchea tiene el término más allá de
+      // ARTICULO_MAX_CHARS (fixture: "Artículo único. " + relleno de
+      // ~12000 chars + TERMINO al final) → el LATERAL no lo elige, y el
+      // COALESCE degrada al prefijo de texto_completo de la ley (mismo
+      // texto: "Artículo único. " + relleno), que tampoco contiene el
+      // término dentro de los primeros HEADLINE_MAX_CHARS.
+      expect(hit.articulo).toBeNull();
+      expect(hit.fragmento).toBeTruthy();
+      expect(hit.fragmento).not.toContain("<b>");
+      expect(hit.fragmento.startsWith("Artículo único.")).toBe(true);
+    });
+
+    it("regresión: artículo gigante con match fuera del cap no le gana al artículo corto con match visible", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=zzqqregresion");
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50006);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBe("1");
+      expect(hit.fragmento).toContain("<b>");
+    });
+
+    it("penaliza artículos derogados en la selección del fragmento: gana el vigente aunque tenga menos ocurrencias", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=zzqqderogado");
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50007);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBe("2");
+      expect(hit.fragmento).toContain("<b>");
+    });
+
+    it("selecciona el artículo de mayor ts_rank, no el de menor ordinal", async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=zzqqmultiple");
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50004);
+      expect(hit).toBeDefined();
+      expect(hit.fragmento).toContain("<b>");
+      expect(hit.articulo).toBe("5");
+    });
+
+    it("ruta websearch (frase entre comillas): fragmento sale del artículo que matchea la frase", async () => {
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent('"zzqqfrase exacta buscable"'),
+      );
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50005);
+      expect(hit).toBeDefined();
+      expect(hit.fragmento).toContain("<b>");
+      expect(hit.articulo).toBe("3");
+    });
+
+    // Norma H: cuando el usuario NOMBRA la norma por su título completo
+    // ("codigo civil"), el fragmento debe salir del PREFIJO de la ley (los
+    // primeros HEADLINE_MAX_CHARS de texto_completo), no de un artículo
+    // profundo que matchee por texto — aunque ese artículo exista y matchee
+    // mejor por ts_rank. Dentro de ese prefijo el fragmento puede caer en
+    // cualquier parte donde aparezcan los términos, no necesariamente al
+    // arrancar (en este fixture cae al arrancar porque así está armado el
+    // texto de prueba; con el Código Civil real cae en los arts. 21/23/24).
+    // El mismo par de tests fija la regla: si la query es un TEMA en vez del
+    // título completo ("pension alimenticia"), la norma sigue devolviendo el
+    // artículo profundo — si esto no fuera así, la regla degeneraría en
+    // "los códigos siempre muestran el prefijo", que es justo lo que se
+    // quiere evitar.
+    it('q="codigo civil" (título completo exacto) → articulo null, fragmento sale del prefijo de la ley', async () => {
+      const r = await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent("codigo civil"));
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50008);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).toBeNull();
+      expect(hit.fragmento.startsWith("Disposiciones generales")).toBe(true);
+      expect(hit.fragmento).not.toContain("pensión alimenticia");
+    });
+
+    it('q="pension alimenticia" (tema, no el título) → misma norma, sigue devolviendo el artículo profundo', async () => {
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent("pension alimenticia"),
+      );
+      expect(r.status).toBe(200);
+      const hit = r.body.data.find((l: { numero_ley: number }) => l.numero_ley === 50008);
+      expect(hit).toBeDefined();
+      expect(hit.articulo).not.toBeNull();
+      expect(hit.fragmento).toContain("<b>");
+    });
+  });
+
+  /**
+   * Filtro por número de artículo vs. la convención de anexo
+   * (numerarArticulosDeAnexo, normalizar-core.ts): un artículo que viene de
+   * un ANEXO lleva `numero = "N (Anexo)"` (un solo anexo) o
+   * "N (Anexo K)" (varios anexos), no "N" pelado. Sin el OR agregado a
+   * filtroNumeroArticulo (articulos-matching.ts), "artículo 11" no
+   * encontraba el Reglamento anexo del decreto — la cita más directa
+   * quedaba con cero resultados.
+   */
+  describe("filtro por número de artículo incluye las variantes de anexo", () => {
+    beforeAll(async () => {
+      // Norma A: solo un artículo propio "1" y otro propio "11" — cubre la
+      // no-regresión del "11" pelado y que "artículo 1" no matchee de más.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50020', 50020, 'Ley de prueba anexo A', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50020', 1, '1', 'Artículo propio uno.'),
+         ('parlamento-ley-50020', 2, '11', 'Artículo propio once.')`,
+      );
+
+      // Norma B (decreto): un solo anexo, el artículo 11 vive SOLO como
+      // "11 (Anexo)" — no hay "11" propio en esta norma.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, anio_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('impo-decreto-50021-2022', 50021, 'Decreto de prueba anexo B', 'decreto', 2022, '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('impo-decreto-50021-2022', 1, '11 (Anexo)', 'Artículo once del reglamento anexo.')`,
+      );
+
+      // Norma C: varios anexos, el artículo 11 del segundo anexo lleva
+      // "11 (Anexo 2)".
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50022', 50022, 'Ley de prueba anexo C', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50022', 1, '11 (Anexo 2)', 'Artículo once del segundo anexo.')`,
+      );
+
+      // Norma D: convive un artículo propio "11" CON uno de anexo
+      // "11 (Anexo)" en la MISMA norma — los dos deben aparecer.
+      await pool.query(
+        `INSERT INTO leyes (fuente_id, numero_ley, titulo, tipo_norma, fecha_promulgacion, texto_completo, acceso)
+         VALUES ('parlamento-ley-50023', 50023, 'Ley de prueba anexo D', 'ley', '2022-01-01', 'Texto de prueba.', 'completo')`,
+      );
+      await pool.query(
+        `INSERT INTO leyes_articulos (fuente_id, ordinal, numero, texto) VALUES
+         ('parlamento-ley-50023', 1, '11', 'Artículo propio once de la norma D.'),
+         ('parlamento-ley-50023', 2, '11 (Anexo)', 'Artículo once del anexo de la norma D.')`,
+      );
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" encuentra el "11" pelado (no regresión)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50020:11");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" también encuentra "11 (Anexo)" (un solo anexo)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("impo-decreto-50021-2022:11 (Anexo)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" también encuentra "11 (Anexo 2)" (varios anexos)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50022:11 (Anexo 2)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 1" NO matchea "11" ni "11 (Anexo)" (el comodín va después de \' (Anexo\', no pegado al número)', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 1"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50020:1");
+      expect(fuentes).not.toContain("parlamento-ley-50020:11");
+      expect(fuentes).not.toContain("impo-decreto-50021-2022:11 (Anexo)");
+      expect(fuentes).not.toContain("parlamento-ley-50022:11 (Anexo 2)");
+    });
+
+    it('/api/buscar/articulos?q="articulo 11" trae AMBOS artículos de una norma que tiene "11" propio y "11 (Anexo)"', async () => {
+      const r = await request(app).get("/api/buscar/articulos?q=" + encodeURIComponent("articulo 11"));
+      expect(r.status).toBe(200);
+      const fuentes = r.body.data.map((a: { fuente_id: string; numero: string }) => `${a.fuente_id}:${a.numero}`);
+      expect(fuentes).toContain("parlamento-ley-50023:11");
+      expect(fuentes).toContain("parlamento-ley-50023:11 (Anexo)");
+    });
+
+    it('/api/buscar/leyes?q="decreto 50021/2022 articulo 11" (unidad NORMA, EXISTS) encuentra la norma cuyo artículo 11 es solo "11 (Anexo)"', async () => {
+      const r = await request(app).get(
+        "/api/buscar/leyes?q=" + encodeURIComponent("decreto 50021/2022 articulo 11"),
+      );
+      expect(r.status).toBe(200);
+      const numeros = r.body.data.map((l: { numero_ley: number }) => l.numero_ley);
+      // Sin el fix, el EXISTS de construirFiltrosLeyes exigía a.numero='11'
+      // exacto — esta norma solo tiene "11 (Anexo)", así que daría 0 filas.
+      expect(numeros).toContain(50021);
     });
   });
 });
