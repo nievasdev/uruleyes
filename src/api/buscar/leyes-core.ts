@@ -15,7 +15,13 @@ import { tituloPromovible, esModificatoria } from "./titulo-matching";
 
 export interface DatosCandidatoLey {
   id: number;
-  titulo: string;
+  /**
+   * Nullable de verdad: `leyes.titulo` admite NULL y el corpus real tiene
+   * normas sin título. El tipo decía `string` y eso escondía un 500 (un
+   * `titulo.toLowerCase()` sobre null) hasta que lo destapó el test de
+   * integración del fragmento.
+   */
+  titulo: string | null;
   vigencia: string | null;
 }
 
@@ -41,7 +47,7 @@ export function armarPenalizadosLeyes(
   for (const f of datos) {
     let factor = 1;
     if (f.vigencia === "derogada") factor *= opciones.penalizacionDerogada;
-    if (esModificatoria(f.titulo)) factor *= opciones.penalizacionModificatoria;
+    if (esModificatoria(f.titulo ?? "")) factor *= opciones.penalizacionModificatoria;
     if (factor !== 1) penalizados.set(f.id, factor);
   }
   return penalizados;
@@ -78,20 +84,38 @@ export function normalizarQueryParaTitulo(q: string): string {
  */
 export function aplicarPromocionTitulo(
   fusionados: number[],
-  tituloPorId: Map<number, string>,
+  tituloPorId: Map<number, string | null>,
   queryNormalizada: string
 ): number[] {
   if (!queryNormalizada) return fusionados;
-  const esPromovibleId = new Map<number, boolean>(
-    fusionados.map(id => {
-      const titulo = tituloPorId.get(id);
-      return [id, titulo === undefined ? false : tituloPromovible(titulo, queryNormalizada)];
-    })
-  );
-  const esPromovible = (id: number): boolean => esPromovibleId.get(id) ?? false;
-  const frente = fusionados.filter(id => esPromovible(id));
-  const resto = fusionados.filter(id => !esPromovible(id));
+  const promovibles = new Set(filtrarPromoviblesTitulo(fusionados, tituloPorId, queryNormalizada));
+  const frente = fusionados.filter(id => promovibles.has(id));
+  const resto = fusionados.filter(id => !promovibles.has(id));
   return [...frente, ...resto];
+}
+
+/**
+ * Los ids cuyo título COMPLETO coincide con la query normalizada — el
+ * predicado crudo detrás de la REGLA 1, sin reordenar nada. Se usa en dos
+ * lugares con propósitos distintos: `aplicarPromocionTitulo` (ranking: los
+ * sube al frente) y el fragmento de `sqlDetallesLeyes` (display: a esas
+ * normas les muestra el prefijo de la ley en vez del artículo que matchea).
+ * Es UNA sola función a propósito — si los dos usos se separaran, el
+ * fragmento podría contradecir al ranking sobre "esta norma es la que el
+ * usuario nombró".
+ */
+export function filtrarPromoviblesTitulo(
+  ids: number[],
+  tituloPorId: Map<number, string | null>,
+  queryNormalizada: string
+): number[] {
+  if (!queryNormalizada) return [];
+  return ids.filter(id => {
+    const titulo = tituloPorId.get(id);
+    // `== null` cubre las dos ausencias: el id que no está en el Map y la
+    // norma cuyo titulo es NULL en la DB.
+    return titulo == null ? false : tituloPromovible(titulo, queryNormalizada);
+  });
 }
 
 /**
@@ -173,6 +197,28 @@ export function rankearLeyes(
 export const HEADLINE_MAX_CHARS = 8000;
 
 /**
+ * Tope del texto de artículo que entra al ts_headline. El fragmento sale
+ * del artículo que matchea (no del prefijo de la ley), pero hay artículos
+ * patológicos —anexos enteros tragados como un solo artículo; el peor
+ * medido es el art. 5 de la ley 15684, con 718.633 chars— que por sí solos
+ * cuestan ~85ms de headline. Con el tope, la mediana de una página de 20
+ * baja de 30ms a 15ms y el resaltado sube de 6/20 a 17/20 (medido sobre
+ * el corpus real, ver el PR #36).
+ */
+export const ARTICULO_MAX_CHARS = 8000;
+
+/**
+ * Techo de candidatos a artículo que se evalúan contra el filtro de
+ * prefijo (`ARTICULO_MAX_CHARS`) antes de degradar al texto de la ley.
+ * Tokenizar hasta 8000 chars por candidato con `to_tsvector` es caro, y
+ * una ley grande puede tener cientos de artículos que matchean — sin
+ * este tope se pagaría ese costo sobre todos ellos. Si ninguno de los
+ * `CANDIDATOS_ARTICULO` primeros pasa el filtro, el COALESCE degrada al
+ * prefijo de la ley, que es el comportamiento previo al fix.
+ */
+export const CANDIDATOS_ARTICULO = 10;
+
+/**
  * SQL de detalle + headline de un conjunto de ids de `leyes`, en el orden
  * dado (hoy el closure `detallesLeyes` de server.ts). Devuelve { sql,
  * params }, no ejecuta — la cáscara hace el pool.query.
@@ -182,21 +228,76 @@ export function sqlDetallesLeyes(args: {
   textoTsquery: string | null;
   fn: string | null;
   headlineMaxChars: number;
+  idsPromoviblesTitulo: number[];
+  penalizacionDerogada: number;
 }): { sql: string; params: unknown[] } {
-  const { ids, textoTsquery, fn, headlineMaxChars } = args;
+  const { ids, textoTsquery, fn, headlineMaxChars, idsPromoviblesTitulo, penalizacionDerogada } = args;
   const params: unknown[] = [ids];
-  let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento`;
+  let columnas = `NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento, NULL::text AS articulo`;
+  let lateral = "";
   if (textoTsquery && fn) {
     params.push(textoTsquery);
     const expr = `${fn}('spanish_unaccent', $2)`;
+    const opciones = `'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … '`;
+
+    // Cuando el usuario NOMBRÓ la norma (título completo, no un tema), el
+    // fragmento debe salir del PREFIJO de la ley, no de un artículo
+    // cualquiera que matchee por texto — buscando "codigo civil" no tiene
+    // sentido mostrar el art. 187 (medidas provisionales de divorcio) como
+    // si fuera lo que define al código. El discriminante es el mismo que el
+    // de la REGLA 1 del ranking (`filtrarPromoviblesTitulo`, que compara
+    // por igualdad EXACTA del título completo normalizado — nunca
+    // `.includes()`; ver titulo-matching.ts para los casos medidos que
+    // tumbaron esa variante). El resto de las normas —la mayoría, que
+    // coinciden por tema/concepto— sigue mostrando el artículo que matchea.
+    params.push(idsPromoviblesTitulo);
+    const nParamIds = params.length;
+
+    // El fragmento sale del artículo que matchea; hay tres casos en que el
+    // COALESCE degrada al prefijo de la ley (comportamiento histórico):
+    // (1) ningún artículo matchea (el término está solo en el
+    // título/resumen, o la norma no tiene artículos cargados), (2) los
+    // artículos que matchean tienen el match más allá de
+    // ARTICULO_MAX_CHARS, así que el fragmento no lo mostraría igual —
+    // mejor degradar que devolver un fragmento sin resaltar —, o (3) la
+    // norma es una de las nombradas por título (arriba): ahí `l.id <>
+    // ALL(...)` va en el WHERE MÁS INTERNO del LATERAL (no en el ON), así
+    // que el planner corta el subplan entero con un `One-Time Filter` —
+    // nunca llega a tocar `leyes_articulos` ni a tokenizar nada — y `art`
+    // sale NULL. Verificado con EXPLAIN (ANALYZE) sobre el Código Civil en
+    // producción: con la condición en el ON, Postgres igual ejecuta el
+    // ranking de artículos completo (1309 buffers) y recién después lo
+    // descarta con `Rows Removed by Join Filter`; con la condición acá
+    // adentro y `ON true`, el subplan queda en `never executed` (11
+    // buffers). No toca `rank` ni el orden: es solo display.
     columnas = `ts_rank(l.tsv, ${expr}) AS rank,
-                ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${headlineMaxChars}), ${expr},
-                            'MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter= … ') AS fragmento`;
+                COALESCE(
+                  ts_headline('spanish_unaccent', left(art.texto, ${ARTICULO_MAX_CHARS}), ${expr}, ${opciones}),
+                  ts_headline('spanish_unaccent', left(coalesce(l.texto_completo, l.titulo, ''), ${headlineMaxChars}), ${expr}, ${opciones})
+                ) AS fragmento,
+                art.numero AS articulo`;
+    lateral = `LEFT JOIN LATERAL (
+                 SELECT c.numero, c.texto
+                 FROM (
+                   SELECT a.numero, a.texto, a.ordinal,
+                          ts_rank(a.tsv, ${expr})
+                          * CASE WHEN a.derogado_por IS NOT NULL THEN ${penalizacionDerogada} ELSE 1 END AS rank_art
+                   FROM leyes_articulos a
+                   WHERE a.fuente_id = l.fuente_id AND a.tsv @@ ${expr}
+                     AND l.id <> ALL($${nParamIds}::int[])
+                   ORDER BY rank_art DESC, a.ordinal
+                   LIMIT ${CANDIDATOS_ARTICULO}
+                 ) c
+                 WHERE to_tsvector('spanish_unaccent', left(c.texto, ${ARTICULO_MAX_CHARS})) @@ ${expr}
+                 ORDER BY c.rank_art DESC, c.ordinal
+                 LIMIT 1
+               ) art ON true`;
   }
   const sql = `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
             l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
             l.derogada_por, ${columnas}
      FROM leyes l
+     ${lateral}
      WHERE l.id = ANY($1::int[])
      ORDER BY array_position($1::int[], l.id)`;
   return { sql, params };

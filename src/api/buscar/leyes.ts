@@ -41,6 +41,7 @@ import {
 import {
   rankearLeyes,
   normalizarQueryParaTitulo,
+  filtrarPromoviblesTitulo,
   sqlDetallesLeyes,
   HEADLINE_MAX_CHARS,
   type DatosCandidatoLey,
@@ -141,14 +142,24 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
     : new Map<string, number>();
 
-  /** Detalle + headline de un conjunto de ids de `leyes`, en el orden dado. */
-  async function detallesLeyes(ids: number[], textoTsquery: string | null) {
+  /**
+   * Detalle + headline de un conjunto de ids de `leyes`, en el orden dado.
+   * `idsPromovibles` son las normas que el usuario nombró por título
+   * completo: a esas el fragmento les sale del prefijo de la ley y no del
+   * artículo que matchea (ver sqlDetallesLeyes). El llamador los pasa ya
+   * calculados a partir de `datosCandidatos`, que ya trae el título de
+   * todos los candidatos para la REGLA 1 del ranking — así el fragmento no
+   * cuesta un roundtrip nuevo a la DB por búsqueda.
+   */
+  async function detallesLeyes(ids: number[], textoTsquery: string | null, idsPromovibles: number[]) {
     if (ids.length === 0) return [];
     const { sql, params } = sqlDetallesLeyes({
       ids,
       textoTsquery,
       fn: plan.fn,
       headlineMaxChars: HEADLINE_MAX_CHARS,
+      idsPromoviblesTitulo: idsPromovibles,
+      penalizacionDerogada: PENALIZACION_DEROGADA,
     });
     const r = await pool.query(sql, params);
     return r.rows;
@@ -293,7 +304,12 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     );
 
     const pagina = ordenados.slice(offset, offset + pageSize);
-    const filas = (await detallesLeyes(pagina, textoUsado)).map(f => ({
+    const promovibles = filtrarPromoviblesTitulo(
+      pagina,
+      new Map(datosCandidatos.map(f => [f.id, f.titulo])),
+      queryNormalizada
+    );
+    const filas = (await detallesLeyes(pagina, textoUsado, promovibles)).map(f => ({
       ...(f as { id: number }),
       origen: origen.get((f as { id: number }).id) ?? "fts",
     }));
@@ -521,7 +537,8 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
       pool.query(
         `SELECT l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
                 l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
-                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento
+                l.derogada_por, NULL::float AS rank, left(coalesce(l.texto_completo, l.titulo, ''), 300) AS fragmento,
+                NULL::text AS articulo
          FROM leyes l WHERE ${whereSql} ORDER BY l.numero_ley DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, pageSize, offset]

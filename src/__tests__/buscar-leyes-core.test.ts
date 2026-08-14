@@ -8,6 +8,8 @@ import {
   armarPenalizadosLeyes,
   aplicarPromocionTitulo,
   aplicarPromocionAlias,
+  filtrarPromoviblesTitulo,
+  sqlDetallesLeyes,
   rankearLeyes,
   normalizarQueryParaTitulo,
   type DatosCandidatoLey,
@@ -76,6 +78,90 @@ describe("aplicarPromocionTitulo", () => {
     const soloModificatoria = new Map<number, string>([[5, "MODIFICACION DE LA LEY 19.210"]]);
     const r = aplicarPromocionTitulo([5], soloModificatoria, "modificacion de la ley 19210");
     expect(r).toEqual([5]); // sin cambios: no hay nada que promover por encima
+  });
+});
+
+describe("filtrarPromoviblesTitulo", () => {
+  const tituloPorId = new Map<number, string | null>([
+    [1, "INCLUSION FINANCIERA"],
+    [2, "OTRA NORMA CUALQUIERA"],
+  ]);
+
+  it("devuelve el id cuyo título completo coincide con la query normalizada", () => {
+    const r = filtrarPromoviblesTitulo([1, 2], tituloPorId, "inclusion financiera");
+    expect(r).toEqual([1]);
+  });
+
+  it("un título que NO coincide no entra", () => {
+    const r = filtrarPromoviblesTitulo([2], tituloPorId, "inclusion financiera");
+    expect(r).toEqual([]);
+  });
+
+  it("un título NULL no rompe y no entra", () => {
+    // `leyes.titulo` admite NULL en la DB real; antes de este chequeo
+    // `titulo.toLowerCase()` sobre null tiraba un 500 (ver JSDoc de
+    // DatosCandidatoLey.titulo).
+    const conNulo = new Map<number, string | null>([[1, null]]);
+    const r = filtrarPromoviblesTitulo([1], conNulo, "lo que sea");
+    expect(r).toEqual([]);
+  });
+
+  it("un id que NO está en el Map no entra (y no rompe)", () => {
+    const r = filtrarPromoviblesTitulo([99], tituloPorId, "inclusion financiera");
+    expect(r).toEqual([]);
+  });
+
+  it("con queryNormalizada vacía devuelve []", () => {
+    const r = filtrarPromoviblesTitulo([1, 2], tituloPorId, "");
+    expect(r).toEqual([]);
+  });
+});
+
+describe("sqlDetallesLeyes", () => {
+  const BASE = {
+    ids: [1, 2, 3],
+    headlineMaxChars: 8000,
+    idsPromoviblesTitulo: [] as number[],
+    penalizacionDerogada: 0.5,
+  };
+
+  it("SIN texto: no hay LATERAL, el articulo sale NULL::text y params trae solo los ids", () => {
+    const { sql, params } = sqlDetallesLeyes({ ...BASE, textoTsquery: null, fn: null });
+    expect(sql).not.toContain("LATERAL");
+    expect(sql).toContain("NULL::text AS articulo");
+    expect(params).toEqual([[1, 2, 3]]);
+  });
+
+  it("CON texto: hay LEFT JOIN LATERAL, articulo sale de art.numero y params trae ids/tsquery/promovibles", () => {
+    const { sql, params } = sqlDetallesLeyes({
+      ...BASE,
+      textoTsquery: "despido",
+      fn: "websearch_to_tsquery",
+      idsPromoviblesTitulo: [7, 8],
+    });
+    expect(sql).toContain("LEFT JOIN LATERAL");
+    expect(sql).toContain("art.numero AS articulo");
+    expect(params).toEqual([[1, 2, 3], "despido", [7, 8]]);
+  });
+
+  it("CON texto: el número de parámetro de la exclusión por título se calcula, no se hardcodea", () => {
+    const { sql } = sqlDetallesLeyes({
+      ...BASE,
+      textoTsquery: "despido",
+      fn: "websearch_to_tsquery",
+      idsPromoviblesTitulo: [7, 8],
+    });
+    expect(sql).toContain("l.id <> ALL($3::int[])");
+  });
+
+  it("CON texto: la penalización por derogación se interpola en el CASE del LATERAL", () => {
+    const { sql } = sqlDetallesLeyes({
+      ...BASE,
+      textoTsquery: "despido",
+      fn: "websearch_to_tsquery",
+      penalizacionDerogada: 0.42, // valor distintivo, no coincide con ningún otro default
+    });
+    expect(sql).toContain("CASE WHEN a.derogado_por IS NOT NULL THEN 0.42 ELSE 1 END");
   });
 });
 
