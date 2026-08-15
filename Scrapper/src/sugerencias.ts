@@ -17,6 +17,7 @@
  * ──────────────────────────────────────────────────────────
  */
 import { pool } from "./db";
+import { tieneIdentificador } from "./busqueda";
 import {
   agruparPares,
   extraerFallidas,
@@ -109,13 +110,21 @@ async function cargarSesiones(dias: number) {
   );
 
   const anclas = new Set(eventos.map(e => claveAncla(e.ip_hash, e.q_normalizada)));
-  const log: FilaLog[] = filas.map(f => ({
-    ipHash: f.ip_hash,
-    q: f.q,
-    qNormalizada: f.q_normalizada,
-    ts: f.ts.getTime(),
-    total: f.total,
-  }));
+  // Filtro ANTES de sesionizar: una fila con identificador (ley/artículo/decreto)
+  // guardaría su propuesta bajo la clave de la consulta SIN identificador (la
+  // extracción de q_normalizada saca el número), que es una consulta más amplia
+  // y ajena a la que la originó — "Código Civil (Art 1324)" caería bajo la
+  // clave de "codigo civil" y le dispararía a cualquiera que buscara eso. Un
+  // solo filtro acá cubre tanto pares reales como fallidas (--sugerencias-llm).
+  const log: FilaLog[] = filas
+    .filter(f => !tieneIdentificador(f.q))
+    .map(f => ({
+      ipHash: f.ip_hash,
+      q: f.q,
+      qNormalizada: f.q_normalizada,
+      ts: f.ts.getTime(),
+      total: f.total,
+    }));
 
   return {
     sesiones: sesionizar(log),

@@ -557,6 +557,24 @@ function comillasTsquery(termino: string): string {
  * "" si no quedan tokens conceptuales (query solo de filtros/identificador),
  * caso en el que ni el log ni el feedback aplican sobre texto.
  */
+/**
+ * ¿La consulta trae un identificador (ley, artículo o decreto)?
+ *
+ * Mismo criterio que usa buscarSugerencia en query-time, extraído para que la
+ * minería y el LLM lo apliquen en la ENTRADA. Sin esto, una consulta con
+ * identificador genera una fila cuya clave pertenece a otra consulta más
+ * amplia: "Código Civil (Art 1324)" se guarda bajo "civil codigo" y termina
+ * disparando en "codigo civil". Ver PLAN-sugerencias-continuacion.md.
+ */
+export function tieneIdentificador(q: string): boolean {
+  const conNumero = extraerNumeroLey(aplicarAliasLeyes(q).resto);
+  const conArticulo = extraerNumeroArticulo(conNumero.resto);
+  const conDecreto = extraerNumeroDecreto(conArticulo.resto);
+  return (
+    conNumero.numero !== null || conArticulo.numero !== null || conDecreto.numero !== null
+  );
+}
+
 export function normalizarParaFeedback(q: string): string {
   const conNumero = extraerNumeroLey(aplicarAliasLeyes(q).resto);
   const conArticulo = extraerNumeroArticulo(conNumero.resto);
