@@ -22,6 +22,8 @@ import { pool } from "./db";
 import { crearRateLimitPorIp } from "./middleware";
 import { recargarSinonimos } from "./sinonimos-db";
 import { recargarAliasLeyes } from "./alias-leyes-db";
+import { recargarSugerencias } from "./sugerencias-db";
+import { normalizarParaFeedback } from "./busqueda";
 
 export const routerAdmin = express.Router();
 
@@ -641,5 +643,164 @@ routerAdmin.post("/feedback/:id/rechazar", async (req, res) => {
     res.status(404).json({ error: "No existe esa propuesta" });
     return;
   }
+  res.json({ ok: true, estado: r.rows[0].estado });
+});
+
+const ESTADOS_SUGERENCIAS_VALIDOS = ["pendiente", "aprobada", "rechazada"] as const;
+
+/**
+ * GET /api/admin/sugerencias?estado=&page=&pageSize= — moderación de
+ * sugerencias de reformulación de query (sugerencias_query, minadas por
+ * --sugerencias/--sugerencias-llm, ver sugerencias.ts): lista paginada, más
+ * gente primero (personas DESC, primera_vez ASC). Sin `estado` lista todas.
+ */
+routerAdmin.get("/sugerencias", async (req, res) => {
+  const { page, pageSize } = parsePaginacionAdmin(req.query);
+  const offset = (page - 1) * pageSize;
+  const params: unknown[] = [];
+  let whereSql = "";
+
+  if (req.query.estado !== undefined) {
+    const estado = String(req.query.estado);
+    if (!ESTADOS_SUGERENCIAS_VALIDOS.includes(estado as (typeof ESTADOS_SUGERENCIAS_VALIDOS)[number])) {
+      res.status(400).json({ error: `Parámetro estado inválido (usar: ${ESTADOS_SUGERENCIAS_VALIDOS.join("|")})` });
+      return;
+    }
+    params.push(estado);
+    whereSql = `WHERE estado = $${params.length}`;
+  }
+
+  const [filasRes, totalRes] = await Promise.all([
+    pool.query(
+      `SELECT id, q_normalizada, q_ejemplo, sugerencia, origen, estado, personas, evidencia, primera_vez, actualizado
+       FROM sugerencias_query
+       ${whereSql}
+       ORDER BY personas DESC, primera_vez ASC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, pageSize, offset]
+    ),
+    pool.query(`SELECT count(*)::int AS total FROM sugerencias_query ${whereSql}`, params),
+  ]);
+
+  const total = totalRes.rows[0].total as number;
+
+  res.json({
+    data: filasRes.rows,
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  });
+});
+
+/**
+ * PUT /api/admin/sugerencias/:qNormalizada — crea o reemplaza a mano una
+ * sugerencia (upsert) con body { sugerencia: string, estado? }, siempre
+ * `origen = 'manual'`. `estado` es opcional: sin él, una fila nueva nace
+ * 'pendiente' y una existente conserva el estado que tenía. Tras escribir,
+ * recarga el mapa en memoria del buscador (mismo proceso).
+ */
+routerAdmin.put("/sugerencias/:qNormalizada", async (req, res) => {
+  const qCruda = req.params.qNormalizada.trim();
+  if (!qCruda) {
+    res.status(400).json({ error: "q_normalizada inválida (no puede ser vacía)" });
+    return;
+  }
+  // La clave se NORMALIZA acá aunque el parámetro se llame qNormalizada: el
+  // lookup de query-time busca por normalizarParaFeedback(q), así que una
+  // fila guardada con el texto crudo ("echar a un empleado") nunca se
+  // dispararía — quedaría cargada y muerta, sin ningún error visible.
+  // Normalizar es idempotente, así que mandar la clave ya normalizada
+  // (como hace el panel) sigue funcionando igual.
+  const qNormalizada = normalizarParaFeedback(qCruda);
+  if (!qNormalizada) {
+    // Vacía = la query era solo un identificador ("ley 19.889"): esas nunca
+    // reciben sugerencia (principio 3), así que la fila sería inalcanzable.
+    res.status(400).json({
+      error: "Esa consulta no tiene texto conceptual (es solo un identificador): no admite sugerencia",
+    });
+    return;
+  }
+  const body = req.body as { sugerencia?: unknown; estado?: unknown };
+  const sugerencia = typeof body?.sugerencia === "string" ? body.sugerencia.trim() : "";
+  if (!sugerencia) {
+    res.status(400).json({ error: "Body inválido: se espera { sugerencia: string } no vacío" });
+    return;
+  }
+  let estado: string | null = null;
+  if (body?.estado !== undefined) {
+    estado = String(body.estado);
+    if (!ESTADOS_SUGERENCIAS_VALIDOS.includes(estado as (typeof ESTADOS_SUGERENCIAS_VALIDOS)[number])) {
+      res.status(400).json({ error: `Parámetro estado inválido (usar: ${ESTADOS_SUGERENCIAS_VALIDOS.join("|")})` });
+      return;
+    }
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO sugerencias_query (q_normalizada, q_ejemplo, sugerencia, origen, estado)
+     VALUES ($1, $4, $2, 'manual', COALESCE($3, 'pendiente'))
+     ON CONFLICT (q_normalizada) DO UPDATE
+        SET sugerencia = EXCLUDED.sugerencia,
+            origen      = 'manual',
+            estado      = COALESCE($3, sugerencias_query.estado),
+            actualizado = now()
+     RETURNING id, q_normalizada, q_ejemplo, sugerencia, origen, estado, personas, evidencia, primera_vez, actualizado`,
+    [qNormalizada, sugerencia, estado, qCruda]
+  );
+  await recargarSugerencias();
+  res.json({ ok: true, sugerencia: rows[0] });
+});
+
+/** Valida que :id sea un entero positivo; responde 400 y devuelve null si no. */
+function parseIdSugerencia(req: express.Request, res: express.Response): number | null {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: "id inválido (entero positivo)" });
+    return null;
+  }
+  return id;
+}
+
+/**
+ * POST /api/admin/sugerencias/:id/aprobar — aprueba una sugerencia: a partir
+ * de ahora el buscador la ofrece ("probá con: ..."). Idempotente y
+ * reversible (puede aprobar una ya rechazada). 404 si no existe el id. Tras
+ * mutar, recarga el mapa en memoria del buscador.
+ */
+routerAdmin.post("/sugerencias/:id/aprobar", async (req, res) => {
+  const id = parseIdSugerencia(req, res);
+  if (id === null) return;
+  const r = await pool.query<{ estado: string }>(
+    `UPDATE sugerencias_query SET estado = 'aprobada', actualizado = now() WHERE id = $1 RETURNING estado`,
+    [id]
+  );
+  if (r.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa sugerencia" });
+    return;
+  }
+  await recargarSugerencias();
+  res.json({ ok: true, estado: r.rows[0].estado });
+});
+
+/**
+ * POST /api/admin/sugerencias/:id/rechazar — rechaza una sugerencia: deja
+ * (o mantiene) de ofrecerse. Es la lápida que evita que la minería vuelva a
+ * proponer lo mismo (ver el ON CONFLICT de proponerSugerencia en
+ * sugerencias.ts) — la baja normal de una sugerencia pasa por acá, NO por el
+ * DELETE de abajo. Idempotente y reversible (puede rechazar una ya
+ * aprobada). 404 si no existe el id. Tras mutar, recarga el mapa en memoria
+ * del buscador.
+ */
+routerAdmin.post("/sugerencias/:id/rechazar", async (req, res) => {
+  const id = parseIdSugerencia(req, res);
+  if (id === null) return;
+  const r = await pool.query<{ estado: string }>(
+    `UPDATE sugerencias_query SET estado = 'rechazada', actualizado = now() WHERE id = $1 RETURNING estado`,
+    [id]
+  );
+  if (r.rows.length === 0) {
+    res.status(404).json({ error: "No existe esa sugerencia" });
+    return;
+  }
+  await recargarSugerencias();
   res.json({ ok: true, estado: r.rows[0].estado });
 });

@@ -108,12 +108,35 @@ Implementado en `src/server.ts` sobre `leyes` / `leyes_articulos`
   sobre" vs "menciona" (el ruido de presupuestos que marcó el revisor). `temas`
   además habilita filtros por rama. La IA va solo en la ingesta, precomputada;
   query-time sigue sin LLM.
+- **Sugerencias de reformulación (ingesta, principios 2 y 3)**: `--sugerencias`
+  mina del log los pares (query mal expresada → query bien expresada) que
+  escribieron usuarios reales — reconstruye sesiones por `ip_hash` y toma las
+  cadenas donde la primera búsqueda no ancló y una posterior sí (clic o dwell
+  >= 15s). Eso no necesita ningún modelo. `--sugerencias-llm` recién entra para
+  las fallidas que nadie reformuló, con esos pares como few-shot y dos filtros
+  antes de proponer: sin dígitos (una ley alucinada ofrecida como "probá con"
+  es justo el riesgo del principio 3) y validación empírica corriendo la
+  búsqueda. **Todo nace `pendiente`**: solo lo aprobado a mano llega a
+  query-time, y ahí es un lookup a un mapa en memoria, no una inferencia.
+  El rechazo deja lápida para que la minería no vuelva a proponer lo mismo.
+  Nunca se sugiere sobre una query con identificador.
+  **Medido (2026-08-15, 25 días de tráfico real)**: 13 pares, 0 con dos
+  personas distintas. La hipótesis de que el volumen alcanza para minar pares
+  repetibles NO se cumple, así que la fuente real de sugerencias es la
+  curaduría a mano en el panel — el job queda como generador de candidatas.
+  La medición además obligó a sumar un filtro de solape conceptual: la
+  heurística de sesión sola confunde "reformuló" con "después buscó otra cosa"
+  y daba 47 pares con ~6-8 útiles; con el filtro son 13 con 12 útiles. Ejemplo
+  del principio 5 al revés: se construyó la maquinaria antes de medir si había
+  señal, y la señal era mucho más débil y más sucia de lo supuesto.
 - **Fallback AND→OR**: si la búsqueda AND no machea nada (preguntas largas en
   lenguaje natural), se reintenta con los términos en OR y `ts_rank` ordena.
 - **Transparencia en la respuesta**: `modo` (`and`/`or`/`filtros`), `filtros`
-  (numero_ley, fecha_desde, fecha_hasta), `sinonimos` y `correcciones`
-  aplicados — insumo para que el frontend muestre los filtros activos, un
-  "buscando también: …" y el "¿quisiste decir…?" estilo Google.
+  (numero_ley, fecha_desde, fecha_hasta), `sinonimos`, `correcciones` y
+  `sugerencia` aplicados — insumo para que el frontend muestre los filtros
+  activos, un "buscando también: …", el "¿quisiste decir…?" estilo Google y el
+  "probá con: …". La sugerencia se ofrece como link junto a los resultados:
+  nunca reemplaza en silencio lo que el usuario buscó.
   Verificado: "inquilino que no paga el alquiler" → arts. de la 19.889 sobre
   arrendatarios; "normas sobre el campo después de 2015" → leyes rurales 2016+.
 - **Penalización por derogación (no exclusión)**: las normas con

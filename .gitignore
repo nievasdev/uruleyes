@@ -16,6 +16,10 @@ dist-ssr/
 .idea/
 .DS_Store
 
-# Local, no es parte del repo del proyecto
-.claude/
+# Local, no es parte del repo del proyecto (worktrees, settings de la máquina).
+# Se ignora el CONTENIDO y no el directorio: git no puede re-incluir nada que
+# esté dentro de un directorio excluido, y las skills SÍ se comparten — son
+# procedimientos del proyecto, como los runbooks de docs/.
+.claude/*
+!.claude/skills/
 Thelegaltool/
