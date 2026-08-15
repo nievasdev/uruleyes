@@ -20,11 +20,13 @@ import { ejecutarMigraciones } from "./migrations";
 import { recargarSinonimosSeguro } from "./sinonimos-db";
 import { recargarAliasLeyesSeguro } from "./alias-leyes-db";
 import { recargarSugerenciasSeguro } from "./sugerencias-db";
+import { buscarDestacado } from "./destacados-db";
 import {
   interpretarQuery,
   QueryInterpretada,
   CorrectorTypos,
   normalizarParaFeedback,
+  tieneIdentificador,
   type TipoNorma,
   type FnTsquery,
 } from "./busqueda";
@@ -646,6 +648,53 @@ async function buscarFactoresAprobados(
     console.warn(`⚠ Boost de feedback omitido: ${(e as Error).message}`);
   }
   return factores;
+}
+
+/**
+ * Norma destacada de la consulta, con la MISMA forma que un hit de `data`
+ * (más `nota`/`via`), para que el frontend la renderice con el componente de
+ * tarjeta que ya tiene. Null si no hay destacado, si la norma se borró, o si
+ * no corresponde a la pestaña abierta.
+ *
+ * `fragmento` viaja null a propósito: el fragmento resaltado sale del match
+ * de la query, y el destacado existe justamente para los casos en que la
+ * query NO matchea bien esa norma — un ts_headline forzado devolvería el
+ * arranque del texto sin nada resaltado, que se lee como un bug. La tarjeta
+ * muestra el resumen, igual que cualquier hit sin resaltado.
+ *
+ * El filtro por `tipo` es lo que evita la incoherencia de destacar una ley
+ * en la pestaña Decretos: si el usuario acotó a un tipo, un destacado de
+ * otro tipo simplemente no se muestra.
+ */
+async function traerDestacado(
+  qNormalizada: string,
+  usarSemantica: boolean,
+  obtenerVec: () => Promise<number[]>,
+  tipo?: TipoNorma
+): Promise<Record<string, unknown> | null> {
+  const elegido = await buscarDestacado(qNormalizada, usarSemantica, obtenerVec);
+  if (!elegido) return null;
+  try {
+    const params: unknown[] = [elegido.fuenteId];
+    let filtroTipo = "";
+    if (tipo) {
+      params.push(tipo);
+      filtroTipo = ` AND l.tipo_norma = $${params.length}`;
+    }
+    const r = await pool.query(
+      `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
+              l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
+              l.derogada_por, NULL::float AS rank, NULL::text AS fragmento, NULL::text AS articulo
+       FROM leyes l
+       WHERE l.fuente_id = $1${filtroTipo}`,
+      params
+    );
+    if (r.rows.length === 0) return null;
+    return { ...r.rows[0], nota: elegido.nota, via: elegido.via };
+  } catch (e) {
+    console.warn(`⚠ Destacado omitido al traer la norma: ${(e as Error).message}`);
+    return null;
+  }
 }
 
 /**
@@ -1388,6 +1437,32 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
   const [conteos, conteoConstitucion] = await Promise.all([contarPorTipo(), contarArticulosConstitucion()]);
   conteos.constitucion = conteoConstitucion;
 
+  // Norma destacada (curada a mano desde el panel): la única palanca que fija
+  // la posición 1 en vez de mover un score. Se busca con la q ORIGINAL y la
+  // interpretación inicial, mismo criterio que el boost de feedback.
+  //
+  // Dos guardas, y la segunda no es opcional: `tieneIdentificador` replica el
+  // corte que ya hace buscarSugerencia. Sin ella, "ley 19889 recibo de sueldo"
+  // normaliza a la MISMA clave que "recibo de sueldo" (el pre-parser saca el
+  // número) y quien pidió una norma por su número recibiría destacada otra
+  // distinta — el peor error posible de esta palanca. Lo destapó el test.
+  const destacado = planOriginal.texto && !tieneIdentificador(q)
+    ? await traerDestacado(
+        normalizarParaFeedback(q),
+        usarSemanticaLeyes,
+        obtenerVecConsultaLeyes,
+        tipo
+      )
+    : null;
+
+  // Se saca de la lista para no mostrarlo dos veces: el frontend lo pinta
+  // aparte, arriba. `total`/`conteos` NO se ajustan a propósito — siguen
+  // contando lo que hay en el corpus, que es lo que el badge de la pestaña
+  // promete; descontar 1 haría que la pestaña anuncie menos de lo que trae.
+  const filas = destacado
+    ? (resultado.filas as { fuente_id?: string }[]).filter(f => f.fuente_id !== destacado.fuente_id)
+    : resultado.filas;
+
   // Nunca reportamos frase_exacta=true si los resultados vinieron de la vía
   // "sin comillas" — mismo criterio que /api/buscar/articulos.
   const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
@@ -1396,7 +1471,8 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo)),
     conteos,
     semantica: usarSemanticaLeyes,
-    data: resultado.filas,
+    destacado,
+    data: filas,
     page,
     pageSize,
     total: resultado.total,

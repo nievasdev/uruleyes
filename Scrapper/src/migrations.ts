@@ -558,6 +558,40 @@ const SQL_TABLAS = `
   -- y por mutación admin, no por búsqueda), y el del panel es por estado.
   CREATE INDEX IF NOT EXISTS idx_sugerencias_query_estado ON sugerencias_query(estado);
 
+  -- Norma DESTACADA para una consulta: la respuesta curada a mano que va al
+  -- primer puesto y que el frontend muestra aparte de la lista. Es la única
+  -- palanca de moderación que fija una posición en vez de empujar un score
+  -- (feedback_relevancia boostea, alias_leyes promueve un apodo exacto).
+  --
+  -- Existe porque hay consultas donde NINGUNA reformulación salva el ranking:
+  -- la norma central no repite el término en el título (peso A) y queda
+  -- sepultada por cientos de normas sectoriales que sí lo repiten. El caso
+  -- que la originó: "recibo de sueldo" → decreto 278/2017 (Planilla de
+  -- Trabajo Unificada, art. 19), enterrado bajo los Consejos de Salarios.
+  --
+  -- El disparo NO es solo por clave exacta: q_embedding permite que una
+  -- paráfrasis ("no me entregan recibos") caiga en el mismo destacado por
+  -- similitud coseno (>= UMBRAL_SIM_DESTACADO, ver destacados-db.ts). Sin
+  -- eso el mecanismo heredaría el defecto de sugerencias_query, que solo
+  -- cubre el conjunto EXACTO de tokens conceptuales.
+  --
+  -- activo (no un estado de 3 valores como sugerencias_query): acá no hay
+  -- flujo de propuestas: toda fila la carga un humano desde el panel, así
+  -- que solo hace falta poder apagarla sin perder la curación.
+  CREATE TABLE IF NOT EXISTS destacados (
+      id              BIGSERIAL PRIMARY KEY,
+      q_normalizada   TEXT NOT NULL UNIQUE,
+      q_ejemplo       TEXT NOT NULL,
+      fuente_id       TEXT NOT NULL REFERENCES leyes(fuente_id) ON DELETE CASCADE,
+      nota            TEXT,
+      activo          BOOLEAN NOT NULL DEFAULT true,
+      creado          TIMESTAMPTZ NOT NULL DEFAULT now(),
+      actualizado     TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- Query-time filtra siempre por activo; el panel lista por creado.
+  CREATE INDEX IF NOT EXISTS idx_destacados_activo ON destacados(activo);
+
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
   -- infle el contador de feedback_relevancia votando repetido la misma query
   -- sobre la misma norma (independiente del articulo_id puntual).
@@ -603,6 +637,16 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
       ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
+
+  -- Embedding de la consulta canónica de cada destacado, para que una
+  -- PARÁFRASIS dispare el mismo destacado (similitud coseno >=
+  -- UMBRAL_SIM_DESTACADO, ver destacados-db.ts). Sin pgvector el destacado
+  -- sigue funcionando, pero solo por match exacto de q_normalizada — misma
+  -- degradación que el boost de feedback.
+  ALTER TABLE destacados ADD COLUMN IF NOT EXISTS q_embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_destacados_embedding
+      ON destacados USING hnsw (q_embedding vector_cosine_ops);
 
   -- Embeddings de jurisprudencia (embeddings-sentencias.ts): uno por chunk
   -- (busqueda semantica fina dentro de sentencias largas) y uno a nivel
