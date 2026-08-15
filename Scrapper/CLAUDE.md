@@ -35,6 +35,12 @@ npx tsx src/index.ts --sentencias                  # scrape jurisprudencia from 
 npx tsx src/index.ts --sentencias --solo-mes=2020-06 --limite=5   # single month / cap fichas (debug)
 npx tsx src/index.ts --normalizar-sentencias       # parse raw BJN fichas -> sentencias + sentencias_citas (incremental; --full reprocesses)
 npx tsx src/index.ts --embeddings-sentencias       # chunked sentencia embeddings (local model, resumable)
+npx tsx src/index.ts --sugerencias                 # mine query-reformulation suggestions from the search log (real pairs)
+npx tsx src/index.ts --sugerencias --dias=90 --min-personas=3   # narrower window / higher threshold
+npx tsx src/index.ts --sugerencias --dry-run       # mine only, log candidates, write nothing
+npx tsx src/index.ts --sugerencias --revisar       # read-only: pending suggestions + evidence, and the approved count (moderation happens in the panel)
+npx tsx src/index.ts --sugerencias-llm             # for failed queries with no real pair, ask a local Ollama model for rewrites
+npx tsx src/index.ts --sugerencias-llm --limite=20 --dry-run   # cap how many failed queries to try (debug)
 
 npx tsx src/server.ts                              # Express API on PORT (default 4000)
 
@@ -296,6 +302,59 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     `leyes.embedding` is populated but not yet wired into `/api/buscar/leyes` — that
     endpoint is still pure FTS; hybridizing it like `/api/buscar/articulos` is the natural
     next step.)
+
+12. **Query-reformulation suggestions** (`sugerencias-core.ts` + `sugerencias.ts` +
+    `sugerencias-llm.ts` + `sugerencias-db.ts`, `--sugerencias` / `--sugerencias-llm`):
+    when a search is badly phrased, the API returns a `sugerencia` field ("probá con: …")
+    that the frontend offers as a link. Mined OFFLINE from the search log, never generated
+    at query-time (principle 2) — query-time is a lookup in an in-memory map, zero DB hits.
+    - **Real pairs first** (`--sugerencias`, no AI): `sesionizar()` groups `busquedas_log`
+      rows into sessions per `ip_hash` (30-min inactivity gap), **collapsing the tab
+      fan-out** (the frontend hits /leyes + /articulos + /sentencias with the same `q`, so
+      one search is three rows — but only CONSECUTIVE repeats collapse: A→B→A stays three
+      steps, since going back to A is the signal that B failed). `extraerPares()` then keeps
+      sessions where the FIRST query has no anchor and a LATER one does — anchor = a click
+      or a `dwell_ms >= 15s` in `eventos_navegacion`. That pair is a rewrite a real human
+      wrote. `agruparPares()` counts DISTINCT people and, when the same bad query led to
+      different destinations, keeps the most-voted one (and drops the case entirely on an
+      exact tie — no criterion to pick).
+    - **LLM second** (`--sugerencias-llm`), only for failed queries nobody rewrote:
+      qwen2.5:7b via local Ollama (`SUGERENCIAS_OLLAMA_MODEL`), few-shot prompted with the
+      real pairs above (a generic model doesn't know "echar a un empleado" leads to
+      "notoria mala conducta"). Two filters before anything is proposed: `validarCandidata()`
+      (pure) rejects **any suggestion containing a digit** — an hallucinated ley number
+      offered as a suggestion is exactly the legal risk principle 3 forbids, and a number
+      that exists but is wrong is worse and harder to catch — plus empties, >120 chars and
+      rewrites that normalize to the query itself; then `contarResultados()` runs the real
+      search and drops anything matching nothing.
+    - **Everything is born `pendiente`.** Only `estado = 'aprobada'` rows reach query-time
+      (`sugerencias-db.ts` filters on it). Moderation via `/api/admin/sugerencias` (panel)
+      (the CLI is read-only: `--sugerencias --revisar`); the criterion and the daily routine
+      live in the `revisar-sugerencias` skill (`.claude/skills/`). Moderation lives in the
+      admin endpoints and NOT in the CLI because approving has to reload the server's
+      in-memory map, which a separate process can't do. Rejecting sets
+      `estado = 'rechazada'` and KEEPS the row — a tombstone so the next mining run doesn't
+      re-propose the same thing; there is deliberately no endpoint that deletes rows.
+      `PUT /api/admin/sugerencias/:q` writes one by hand (`origen='manual'`, exposed as the
+      panel's new-suggestion form) — the main path today, since mining proposes almost
+      nothing at current traffic.
+    - **MEASURED YIELD (2026-08-15, prod replica, 25 days / 2.534 searches / 657 people):**
+      740 sessions → 13 pairs → **0 with >= 2 people**. With the default
+      `--min-personas=2` this job proposes NOTHING at current traffic, so the realistic
+      workflow today is `--min-personas=1 --dry-run` plus hand-curation in the panel, not
+      automated proposal. Of those 13, twelve are genuine reformulations and one is the
+      widening case the overlap guard can't see ("despido indirecto" → "despido").
+      Without the overlap guard it was 47 pairs with ~6-8 useful ones: the session
+      heuristic alone can't tell "rephrased the same need" from "went on to search
+      something else", and most raw pairs were topic jumps ("Nocturnidad" → "Licencia
+      anual").
+    - **Never on identifiers**: `interpretarQuery` skips the lookup entirely when a ley,
+      artículo or decreto number was extracted (principle 3) — it's not enough that
+      `normalizarParaFeedback` returns `""` for the pure case, since "artículo 26
+      constitución despido" has both an identifier and conceptual text. Keyed by
+      `q_normalizada`, so suggestions are word-order insensitive like the rest of the
+      feedback/log pipeline. The admin `PUT` normalizes the key it receives: storing a raw
+      phrase would leave a row that silently never fires.
 
 ### Data quirks (from the real JSON response)
 

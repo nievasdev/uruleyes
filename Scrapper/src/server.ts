@@ -19,6 +19,7 @@ import { pool } from "./db";
 import { ejecutarMigraciones } from "./migrations";
 import { recargarSinonimosSeguro } from "./sinonimos-db";
 import { recargarAliasLeyesSeguro } from "./alias-leyes-db";
+import { recargarSugerenciasSeguro } from "./sugerencias-db";
 import {
   interpretarQuery,
   QueryInterpretada,
@@ -797,6 +798,9 @@ async function metaBusqueda(
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
+    // Reformulación sugerida ("probá con: …"), o null. Va en el envelope
+    // compartido para que los tres endpoints de búsqueda la expongan igual.
+    sugerencia: interp.sugerencia,
   };
 }
 
@@ -2337,6 +2341,7 @@ if (require.main === module) {
   ejecutarMigraciones()
     .then(() => recargarSinonimosSeguro())
     .then(() => recargarAliasLeyesSeguro())
+    .then(() => recargarSugerenciasSeguro())
     .then(() => iniciarServidor())
     .catch(e => {
       console.error("Error fatal corriendo migraciones:", e);

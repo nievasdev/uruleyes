@@ -140,6 +140,19 @@ export interface QueryInterpretada {
   /** Typos corregidos vía pg_trgm: token original → palabra del corpus ("¿quisiste decir…?"). */
   correcciones: Record<string, string>;
   /**
+   * Reformulación sugerida para esta query ("probá con: …"), o null. Sale del
+   * mapa en memoria que carga sugerencias-db.ts desde `sugerencias_query`,
+   * solo con las filas APROBADAS — la query-time no consulta la base ni
+   * corre ningún modelo (principio 2 de docs/decisiones-busqueda.md: la IA
+   * va en la ingesta, acá solo se lee un mapa precomputado).
+   *
+   * A diferencia de `correcciones` (typo → palabra del corpus, mecánico),
+   * esto es una query ENTERA alternativa y por eso pasó por moderación
+   * humana antes de llegar acá. El frontend la ofrece como link; nunca
+   * reemplaza la búsqueda del usuario en silencio.
+   */
+  sugerencia: string | null;
+  /**
    * fuente_id de una norma promovida por un alias de la tabla alias_leyes sin
    * numero_ley (los códigos). null si la query no matcheó ningún alias de
    * ese tipo. server.ts lo usa para promover la norma al primer puesto del
@@ -418,6 +431,52 @@ export function setAliasLeyes(mapa: Record<string, number | string>): void {
 }
 
 /**
+ * Sugerencias de reformulación APROBADAS, indexadas por q_normalizada.
+ * Arranca vacío igual que los alias: lo llena sugerencias-db.ts leyendo la
+ * tabla `sugerencias_query` al arrancar el server y tras cada mutación de
+ * /api/admin/sugerencias. Sin esa carga, el buscador simplemente no sugiere
+ * nada — nunca es fatal.
+ */
+let SUGERENCIAS: Record<string, string> = {};
+/** Espejo de "SUGERENCIAS tiene algo", para cortar barato en el camino caliente. */
+let HAY_SUGERENCIAS = false;
+
+/** Reemplaza el mapa de sugerencias activo (q_normalizada → texto sugerido). */
+export function setSugerencias(mapa: Record<string, string>): void {
+  SUGERENCIAS = mapa;
+  HAY_SUGERENCIAS = Object.keys(mapa).length > 0;
+}
+
+/**
+ * Sugerencia de reformulación para esta query, o null.
+ *
+ * Dos guardas, las dos deliberadas:
+ *
+ * 1. **Nunca sobre un identificador.** Si la query trae número de ley, de
+ *    artículo o de decreto, no se sugiere NADA aunque haya una fila que
+ *    matchee: principio 3 de docs/decisiones-busqueda.md. Ofrecerle a un
+ *    abogado "probá con…" cuando pidió la 19.889 es exactamente el riesgo
+ *    legal que ese principio prohíbe, y no alcanza con que q_normalizada dé
+ *    "" en el caso puro — "artículo 26 constitución despido" tiene texto
+ *    conceptual Y un identificador, y ahí tampoco corresponde.
+ * 2. **Nunca sugerir lo mismo que se buscó.** Si la sugerencia normaliza
+ *    igual que la query, es ruido ("probá con" lo que ya escribiste).
+ */
+function buscarSugerencia(q: string, hayIdentificador: boolean): string | null {
+  // Los dos cortes baratos primero: esto corre en CADA búsqueda, y
+  // normalizarParaFeedback no es gratis (aplica alias + cuatro extractores +
+  // tokeniza). Con el mapa vacío —el estado normal mientras no haya ninguna
+  // sugerencia aprobada— la búsqueda no paga absolutamente nada.
+  if (hayIdentificador || !HAY_SUGERENCIAS) return null;
+
+  const qNormalizada = normalizarParaFeedback(q);
+  if (qNormalizada === "") return null;
+  const sugerencia = SUGERENCIAS[qNormalizada];
+  if (!sugerencia) return null;
+  return normalizarParaFeedback(sugerencia) === qNormalizada ? null : sugerencia;
+}
+
+/**
  * Stopwords de dominio: en este corpus TODO es una ley, así que
  * "ley(es)"/"norma(s)" como término de búsqueda es puro ruido
  * ("leyes del 2024" debe ser solo el filtro de fecha).
@@ -629,11 +688,20 @@ export async function interpretarQuery(q: string, corrector?: CorrectorTypos): P
     }
   }
 
+  // La sugerencia se resuelve sobre la q ORIGINAL del usuario (la clave con
+  // la que se minó el log y con la que se moderó), no sobre el texto que
+  // quedó después de alias/filtros/correcciones.
+  const sugerencia = buscarSugerencia(
+    q,
+    conNumero.numero !== null || conArticulo.numero !== null || conDecreto.numero !== null
+  );
+
   return {
     textoConceptual,
     tsquery,
     tsqueryOr,
     usarWebsearch: usarWebsearch && textoConceptual.length > 0,
+    sugerencia,
     numeroLey: conNumero.numero,
     numeroArticulo: conArticulo.numero,
     numeroDecreto: conDecreto.numero,

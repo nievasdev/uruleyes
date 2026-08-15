@@ -511,6 +511,53 @@ const SQL_TABLAS = `
       CONSTRAINT alias_leyes_un_solo_destino CHECK (num_nonnulls(numero_ley, fuente_id) = 1)
   );
 
+  -- Sugerencias de reformulación de query ("probá con: …"), editables desde el
+  -- panel interno (/api/admin/sugerencias). A diferencia de sinonimos y
+  -- alias_leyes NO tiene semilla hardcodeada: se puebla desde el log de
+  -- búsquedas con --sugerencias (minería de pares reales) y --sugerencias-llm.
+  --
+  -- La clave es q_normalizada (normalizarParaFeedback de busqueda.ts), la misma
+  -- que usan busquedas_log, eventos_navegacion y feedback_relevancia — así una
+  -- sugerencia es insensible al orden de las palabras y se puede cruzar con las
+  -- otras tres tablas. Nunca hay fila con q_normalizada = '' (una query que es
+  -- solo un identificador no se sugiere jamás — principio 3 de
+  -- docs/decisiones-busqueda.md).
+  --
+  -- estado: TODA candidata nace 'pendiente' y solo un humano (o Claude vía la
+  -- skill revisar-sugerencias) la pasa a 'aprobada'. Solo las aprobadas llegan
+  -- a query-time. 'rechazada' es una lápida deliberada: la minería no vuelve a
+  -- proponer lo mismo en la próxima corrida, así que la baja se hace cambiando
+  -- el estado y NUNCA borrando la fila.
+  --
+  -- evidencia (jsonb): por qué se propuso — señal que la disparó, personas
+  -- distintas, totales de la query mala y de la sugerida. Es lo que se le
+  -- muestra al moderador; sin esto no hay forma de decidir sin adivinar.
+  --
+  -- OJO con la columna personas: significa cosas DISTINTAS según el origen,
+  -- y de ahí sale la mitad de la confusión posible al moderar.
+  --   · origen='par_real': personas que hicieron ESA reformulación. Es
+  --     evidencia A FAVOR de la sugerencia.
+  --   · origen='llm': personas que hicieron la consulta fallida. Es evidencia
+  --     de que el PROBLEMA existe, y no dice absolutamente nada sobre si la
+  --     reescritura que propuso el modelo es buena.
+  --   · origen='manual': sin significado (queda en su default).
+  CREATE TABLE IF NOT EXISTS sugerencias_query (
+      id              BIGSERIAL PRIMARY KEY,
+      q_normalizada   TEXT NOT NULL UNIQUE,
+      q_ejemplo       TEXT NOT NULL,
+      sugerencia      TEXT NOT NULL,
+      origen          TEXT NOT NULL CHECK (origen IN ('par_real', 'llm', 'manual')),
+      estado          TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aprobada', 'rechazada')),
+      personas        INT NOT NULL DEFAULT 1,
+      evidencia       JSONB,
+      primera_vez     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      actualizado     TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- El único acceso de query-time es "dame las aprobadas" (una vez por arranque
+  -- y por mutación admin, no por búsqueda), y el del panel es por estado.
+  CREATE INDEX IF NOT EXISTS idx_sugerencias_query_estado ON sugerencias_query(estado);
+
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
   -- infle el contador de feedback_relevancia votando repetido la misma query
   -- sobre la misma norma (independiente del articulo_id puntual).
