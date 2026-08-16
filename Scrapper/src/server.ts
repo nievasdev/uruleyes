@@ -613,11 +613,26 @@ const BOOST_ALIAS_FUENTE = 3;
  * /api/buscar/articulos — cada handler decide cómo mapear fuente_id a su
  * propia unidad de resultado (norma completa vs. artículos candidatos).
  * Nunca rompe la búsqueda: cualquier error se atrapa y degrada a "sin boost".
+ *
+ * `obtenerVecClave` DEBE devolver el embedding de la CLAVE NORMALIZADA
+ * (`normalizarParaFeedback(q)`), no el del texto conceptual: `q_embedding` se
+ * guarda sobre la clave (ver POST /api/feedback), así que comparar contra el
+ * texto crudo mide dos representaciones distintas y la rama semántica no
+ * dispara nunca. Estuvo así desde que se agregó y no se notaba porque el
+ * fallback es silencioso: sin match exacto, simplemente no hay boost.
+ *
+ * Medido contra la réplica de producción, ancla "recibo de sueldo": entre
+ * claves normalizadas las paráfrasis útiles dan 0.9208-0.9547 y los controles
+ * 0.8350-0.8678; entre textos crudos las mismas paráfrasis caen a 0.8693-0.8920
+ * y quedan MEZCLADAS con los controles (0.8797) — el relleno funcional ("mi
+ * jefe no me quiere dar…") domina el vector. Por eso la clave normalizada es
+ * la representación correcta a los dos lados, y por eso vale la inferencia
+ * extra que cuesta (el vector de la búsqueda semántica no sirve acá).
  */
 async function buscarFactoresAprobados(
   qOriginal: string,
   usarSemantica: boolean,
-  obtenerVecConsulta: () => Promise<number[]>
+  obtenerVecClave: () => Promise<number[]>
 ): Promise<Map<string, number>> {
   const factores = new Map<string, number>();
   const qNormalizada = normalizarParaFeedback(qOriginal);
@@ -629,7 +644,7 @@ async function buscarFactoresAprobados(
     );
     let filas = exacto.rows;
     if (filas.length === 0 && usarSemantica) {
-      const vec = await obtenerVecConsulta();
+      const vec = await obtenerVecClave();
       const sem = await pool.query<{ fuente_id: string; votos: number }>(
         `SELECT fuente_id, votos FROM feedback_relevancia
          WHERE estado = 'aprobada' AND q_embedding IS NOT NULL
@@ -899,10 +914,6 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     if (!vecConsultaLeyes) vecConsultaLeyes = await embeberConsulta(interp.textoConceptual);
     return vecConsultaLeyes;
   }
-  const factoresPorFuente = plan.texto
-    ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
-    : new Map<string, number>();
-
   /**
    * Vector de la CLAVE NORMALIZADA de la consulta, memoizado aparte del de la
    * búsqueda (que embebe `interp.textoConceptual`). Lo usa el destacado, y la
@@ -924,14 +935,24 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
    * Con la comparación cruzada (clave ↔ texto crudo) NINGUNA de esas
    * paráfrasis llegaba al umbral: la feature parecía andar en los tests
    * —donde el mock devuelve un vector fijo— y no disparaba nunca en real.
+   *
+   * Lo usan el boost de feedback y el destacado, que guardan su embedding
+   * sobre la misma clave. VA ANTES de la primera llamada a
+   * buscarFactoresAprobados: `let vecClave` está en zona muerta temporal
+   * hasta que se ejecuta su línea, y el ReferenceError caería dentro del
+   * try/catch de esa función, degradando a "sin boost" en silencio.
    */
-  let vecClaveDestacado: number[] | null = null;
-  async function obtenerVecClaveDestacado(): Promise<number[]> {
+  let vecClave: number[] | null = null;
+  async function obtenerVecClave(): Promise<number[]> {
     // `q` ya pasó la guardia de parseQ, pero TS no propaga ese estrechamiento
     // dentro de la closure — el ?? "" es inerte (mismo caso que tamanoListaTipo).
-    if (!vecClaveDestacado) vecClaveDestacado = await embeberConsulta(normalizarParaFeedback(q ?? ""));
-    return vecClaveDestacado;
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    return vecClave;
   }
+
+  const factoresPorFuente = plan.texto
+    ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecClave)
+    : new Map<string, number>();
 
   // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
   // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
@@ -1480,7 +1501,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ? await traerDestacado(
         normalizarParaFeedback(q),
         usarSemanticaLeyes,
-        obtenerVecClaveDestacado,
+        obtenerVecClave,
         tipo
       )
     : null;
@@ -1680,6 +1701,21 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
     return vecConsulta;
   }
 
+  /**
+   * Vector de la CLAVE NORMALIZADA, memoizado aparte del de la búsqueda: lo
+   * usa el boost de feedback, cuyo q_embedding se guarda sobre la clave (ver
+   * buscarFactoresAprobados). Se calcula con la `q` ORIGINAL, la misma con la
+   * que se buscan las propuestas aprobadas.
+   */
+  let vecClave: number[] | null = null;
+  async function obtenerVecClave(): Promise<number[]> {
+    // `q` es la query original del request (la misma que buscarPromovidos le
+    // pasa a buscarFactoresAprobados); ya pasó la guardia de parseQ, pero TS
+    // no propaga ese estrechamiento dentro de la closure.
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    return vecClave;
+  }
+
   const usarSemantica = await haySemantica();
 
   /**
@@ -1717,7 +1753,7 @@ function crearHandlerBuscarArticulos(registrarLog: boolean) {
   async function buscarPromovidos(qOriginal: string, candidatosIds: number[]): Promise<Map<number, number>> {
     const promovidos = new Map<number, number>();
     if (candidatosIds.length === 0) return promovidos;
-    const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecConsulta);
+    const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecClave);
     // Alias de fuente_id (los códigos): mismo mecanismo de mapeo id→fuente_id
     // que el boost de feedback, pero acá el factor es fijo (BOOST_ALIAS_FUENTE)
     // en vez de venir de votos — así que una sola query cubre ambos casos.
@@ -2395,7 +2431,10 @@ const PORT = intEnv("PORT", 4000);
  * carga el modelo en los workers y deja cacheadas las búsquedas más comunes,
  * para que el primer usuario no pague la carga perezosa (~2 s) ni el miss.
  * Se pasan por interpretarQuery para cachear la MISMA clave (texto conceptual)
- * que usarán los requests reales.
+ * que usarán los requests reales, y ADEMÁS su clave normalizada: desde que el
+ * boost de feedback y el destacado comparan sobre `normalizarParaFeedback(q)`,
+ * una búsqueda paga DOS embeddings distintos, y sin precalentar los dos el
+ * primer usuario de cada query popular paga el miss del segundo.
  */
 const QUERIES_POPULARES = [
   "despido", "despido indirecto", "indemnización por despido", "licencia por maternidad",
@@ -2412,6 +2451,8 @@ async function precalentar() {
     for (const q of QUERIES_POPULARES) {
       const interp = await interpretarQuery(q, corregirTypos);
       if (interp.textoConceptual) conceptuales.push(interp.textoConceptual);
+      const clave = normalizarParaFeedback(q);
+      if (clave && clave !== interp.textoConceptual) conceptuales.push(clave);
     }
     await precalentarConsultas(conceptuales);
     if (estadoPool() !== "activo") {
