@@ -356,6 +356,43 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
       feedback/log pipeline. The admin `PUT` normalizes the key it receives: storing a raw
       phrase would leave a row that silently never fires.
 
+13. **Curated highlighted norm** (`destacados-db.ts`, table `destacados`, admin CRUD at
+    `/api/admin/destacados`): the norm a moderator picked BY HAND as the answer to a query.
+    `/api/buscar/leyes` returns it in a `destacado` field, with the same shape as a `data`
+    hit (plus `nota`/`via`), and the frontend paints it above the list, labeled "Norma más
+    relevante" (never "the answer" — principle 4: sources, not legal conclusions).
+    - **Why a third lever**: `alias_leyes` resolves an exact nickname, `feedback_relevancia`
+      PUSHES a score. Neither fixes the case where the central norm doesn't repeat the term
+      in its `titulo` (weight A) and hundreds of sectoral norms do: it stays buried no matter
+      how the user rephrases. Real case: "recibo de sueldo" → decreto 278/2017 (Planilla de
+      Trabajo Unificada, art. 19 obliges the employer to hand over the pay slip), absent from
+      every page of results, drowned by Consejos de Salarios decretos.
+    - **The trigger is SEMANTIC, and that's the whole point.** `sugerencias_query` fires only
+      on the exact normalized key, which makes it nearly useless in practice ("recibo de
+      sueldo" and "no me entregan recibos" are different keys). Here the cascade is exact →
+      cosine over `q_embedding` >= `UMBRAL_SIM_DESTACADO` (0.92, env
+      `BUSCAR_UMBRAL_SIM_DESTACADO`), the same pattern as the feedback boost.
+    - **GOTCHA — both sides must embed the SAME representation.** `q_embedding` is computed
+      over `q_normalizada`, so query-time embeds `normalizarParaFeedback(q)` too, NOT
+      `interp.textoConceptual` (which is what the search branch embeds). With the crossed
+      comparison the similarity collapses and the semantic branch never fires — and the
+      integration tests can't see it, because the embeddings mock returns a fixed vector for
+      every text. Measured against the prod replica, anchor "recibo de sueldo" (cosine
+      between normalized keys): useful paraphrases land at 0.9208-0.9547 and unrelated
+      controls at 0.8350-0.8678. The noise floor is high (two unrelated queries already sit
+      at 0.83), so lowering the threshold is not free — cover extra phrasings by curating the
+      key in the panel, not by loosening it for everyone. NOTE: `buscarFactoresAprobados`
+      (feedback) still does the crossed comparison — same bug, not fixed here because it
+      would change production ranking without measuring it first.
+    - Never on identifier queries (`tieneIdentificador`, principle 3): without that guard
+      "ley 19889 recibo de sueldo" normalizes to the same key as "recibo de sueldo" and
+      someone asking for a norm BY NUMBER would get a different one highlighted.
+    - The highlighted norm is removed from `data` (so the frontend doesn't paint it twice)
+      but `total`/`conteos` are NOT adjusted — they keep counting what's in the corpus, which
+      is what the tab badge promises. It's also filtered by the open tab (`?tipo=`), and with
+      the table empty the whole feature costs zero (`hayDestacados()` cached 60s, invalidated
+      by every admin mutation).
+
 ### Data quirks (from the real JSON response)
 
 - All fields come back as **strings**, even numeric-looking ones (`Numero_de_Ley`, `Asunto`,
