@@ -37,16 +37,32 @@ import { vectorALiteral } from "./embeddings-core";
 
 /**
  * Piso de similitud coseno para que una consulta caiga en un destacado por
- * paráfrasis. Mismo valor que UMBRAL_SIM_FEEDBACK (0.92) y por la misma
- * razón: la vía semántica solo entra cuando NO hubo match exacto, así que
- * necesita más certeza que la búsqueda semántica común (0.85).
+ * paráfrasis. Mismo valor que UMBRAL_SIM_FEEDBACK y por la misma razón: la
+ * vía semántica solo entra cuando NO hubo match exacto, así que necesita más
+ * certeza que la búsqueda semántica común (0.85).
  *
  * Acá el piso alto pesa todavía más que en el feedback: un feedback flojo
  * mueve un score y se disimula entre los resultados, mientras que un
  * destacado equivocado ocupa el lugar más visible de la página con el
  * aspecto de una respuesta curada. Ante la duda, no destacar.
+ *
+ * El valor NO es heredado a ojo: medido sobre la réplica de producción con
+ * el ancla "recibo de sueldo" (coseno entre claves normalizadas), las cuatro
+ * paráfrasis útiles caen entre 0.9208 y 0.9547, y los controles que no deben
+ * disparar (otra rama del derecho) entre 0.8350 y 0.8678. 0.92 corta justo
+ * ahí, con ~0.05 de margen contra el falso positivo más cercano.
+ *
+ * Lo que ese margen dice del modelo: el piso de ruido es alto (dos consultas
+ * SIN relación ya dan 0.83), así que bajar el umbral no es gratis — a 0.89
+ * entraría "comprobante de pago de salario" (0.8942), pero el margen contra
+ * "despido indirecto" (0.8678) queda en 0.03 y cualquier consulta larga
+ * empieza a pescar destacados ajenos. Esos casos se cubren mejor cargando la
+ * clave a mano desde el panel (cuesta un clic) que aflojando el umbral para
+ * todos. Perilla por env para poder medir sin recompilar, igual que las
+ * BUSCAR_UMBRAL_* de server.ts.
  */
-export const UMBRAL_SIM_DESTACADO = 0.92;
+const UMBRAL_ENV = Number(process.env.BUSCAR_UMBRAL_SIM_DESTACADO);
+export const UMBRAL_SIM_DESTACADO = Number.isFinite(UMBRAL_ENV) ? UMBRAL_ENV : 0.92;
 
 /** Una fila de `destacados` en lo que le importa a query-time. */
 export interface DestacadoElegido {

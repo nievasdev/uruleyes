@@ -177,6 +177,28 @@ suite("norma destacada en /api/buscar/leyes", () => {
     expect(r.body.destacado.via).toBe("semantico");
   });
 
+  it("la vía semántica embebe la CLAVE NORMALIZADA, no el texto conceptual", async () => {
+    // Regresión de un bug que los tests NO veían: `destacados.q_embedding` se
+    // calcula sobre la clave normalizada, y el handler comparaba contra el
+    // embedding del texto conceptual (crudo). Son dos representaciones
+    // distintas y la similitud se desploma: medido contra la réplica de
+    // producción, NINGUNA paráfrasis llegaba al umbral aunque entre claves
+    // dieran 0.92-0.95. Con el mock de vector fijo el bug era invisible
+    // —todo matchea con todo—, así que lo que se verifica es la LLAMADA.
+    const { embeberConsulta } = await import("../embeddings.js");
+    const mock = vi.mocked(embeberConsulta);
+    await sembrarDestacado(Q_ORIGINAL, FUENTE_DESTACADA);
+    mock.mockClear();
+
+    await request(app).get("/api/buscar/leyes?q=" + encodeURIComponent(Q_PARAFRASIS));
+
+    const claveEsperada = normalizarParaFeedback(Q_PARAFRASIS);
+    const textos = mock.mock.calls.map((c: unknown[]) => c[0]);
+    // Si esto no se cumple, el test no está midiendo nada (serían el mismo string).
+    expect(claveEsperada).not.toBe(Q_PARAFRASIS);
+    expect(textos).toContain(claveEsperada);
+  });
+
   it("un destacado lejano NO dispara: el umbral corta", async () => {
     // Sin esta prueba, un umbral roto ("todo matchea") pasaría desapercibido.
     await sembrarDestacado("otra consulta cualquiera", FUENTE_DESTACADA, { vector: VECTOR_LEJANO });

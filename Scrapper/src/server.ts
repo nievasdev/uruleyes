@@ -903,6 +903,36 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
     : new Map<string, number>();
 
+  /**
+   * Vector de la CLAVE NORMALIZADA de la consulta, memoizado aparte del de la
+   * búsqueda (que embebe `interp.textoConceptual`). Lo usa el destacado, y la
+   * diferencia no es cosmética: `destacados.q_embedding` se calcula sobre la
+   * clave normalizada, así que comparar contra el texto conceptual mide dos
+   * representaciones distintas y la similitud se desploma.
+   *
+   * Medido sobre la réplica de producción con el ancla "recibo de sueldo"
+   * (coseno entre claves normalizadas):
+   *
+   *   obligación de entregar recibo de sueldo ....... 0.9547
+   *   el patrón no me da recibo de sueldo ........... 0.9424
+   *   no me entregan los recibos .................... 0.9274
+   *   mi jefe no me quiere dar los recibos .......... 0.9208
+   *   comprobante de pago de salario ................ 0.8942
+   *   despido indirecto (control) ................... 0.8678
+   *   arrendamiento rural (control) ................. 0.8350
+   *
+   * Con la comparación cruzada (clave ↔ texto crudo) NINGUNA de esas
+   * paráfrasis llegaba al umbral: la feature parecía andar en los tests
+   * —donde el mock devuelve un vector fijo— y no disparaba nunca en real.
+   */
+  let vecClaveDestacado: number[] | null = null;
+  async function obtenerVecClaveDestacado(): Promise<number[]> {
+    // `q` ya pasó la guardia de parseQ, pero TS no propaga ese estrechamiento
+    // dentro de la closure — el ?? "" es inerte (mismo caso que tamanoListaTipo).
+    if (!vecClaveDestacado) vecClaveDestacado = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    return vecClaveDestacado;
+  }
+
   // ts_headline re-tokeniza el texto que recibe: sobre el texto_completo
   // entero de leyes grandes (cientos de KB) cuesta ~300-450ms/query y
   // hundía /api/buscar/leyes bajo carga (ver docs/prueba-carga.md). Lo
@@ -1450,7 +1480,7 @@ function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ? await traerDestacado(
         normalizarParaFeedback(q),
         usarSemanticaLeyes,
-        obtenerVecConsultaLeyes,
+        obtenerVecClaveDestacado,
         tipo
       )
     : null;
