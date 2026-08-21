@@ -9,6 +9,13 @@ module.exports = tseslint.config(
     ignores: [
       "dist/**",
       "node_modules/**",
+      // Worktrees de git que viven DENTRO del repo (.claude/worktrees/<rama>):
+      // son checkouts completos de otras ramas, con su propio eslint.config.js
+      // y su propio Scrapper/. Los ignores de acá abajo están anclados a la
+      // raíz ("legacy/**" no matchea ".claude/worktrees/x/Scrapper/legacy/**"),
+      // así que sin esta línea el lint de la rama de trabajo se rompe con
+      // errores de código que no es suyo. Cada worktree se lintea solo.
+      ".claude/**",
       "legacy/**",
       "loadtest/**",
       "coverage/**",
