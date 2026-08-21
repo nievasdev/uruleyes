@@ -218,6 +218,27 @@ const UMBRAL_SIM_FEEDBACK = 0.92;
  * propia unidad de resultado (norma completa vs. artículos candidatos).
  * Nunca rompe la búsqueda: cualquier error se atrapa y degrada a "sin boost".
  *
+ * `obtenerVecClave` DEBE devolver el embedding de la CLAVE NORMALIZADA
+ * (`normalizarParaFeedback(q)`), no el del texto conceptual: `q_embedding` se
+ * guarda sobre la clave (ver POST /api/feedback), así que comparar contra el
+ * texto crudo mide dos representaciones distintas. Estuvo así desde que se
+ * agregó y no se notaba porque el fallback es silencioso: sin match exacto,
+ * simplemente no hay boost.
+ *
+ * Ojo con el alcance del arreglo, que está MEDIDO y no es "no disparaba
+ * nunca": la comparación cruzada DEGRADA la similitud, no la anula. Contra la
+ * réplica de producción con el ancla "recibo de sueldo", entre claves
+ * normalizadas las paráfrasis útiles dan 0.9208-0.9547 y los controles
+ * 0.8350-0.8678; entre textos crudos las mismas paráfrasis caen a
+ * 0.8693-0.8920 y quedan MEZCLADAS con los controles (0.8797) — el relleno
+ * funcional ("mi jefe no me quiere dar…") domina el vector. Con otras anclas
+ * varias paráfrasis superaban el umbral por los dos caminos. O sea: disparaba
+ * MENOS de lo que debía.
+ *
+ * Por eso la clave normalizada es la representación correcta a los dos lados,
+ * y por eso vale la inferencia extra que cuesta (el vector de la búsqueda
+ * semántica, que embebe `interp.textoConceptual`, no sirve acá).
+ *
  * Etapa 2 del refactor (ver PLAN-REFACTOR-BACKEND.md, regla 4): vive acá y no
  * en feedback.ts porque feedback.ts NO la usa (calcula su propio embedding al
  * votar) — la comparten crearHandlerBuscarLeyes/crearHandlerBuscarArticulos,
@@ -226,7 +247,7 @@ const UMBRAL_SIM_FEEDBACK = 0.92;
 export async function buscarFactoresAprobados(
   qOriginal: string,
   usarSemantica: boolean,
-  obtenerVecConsulta: () => Promise<number[]>
+  obtenerVecClave: () => Promise<number[]>
 ): Promise<Map<string, number>> {
   const factores = new Map<string, number>();
   const qNormalizada = normalizarParaFeedback(qOriginal);
@@ -238,7 +259,7 @@ export async function buscarFactoresAprobados(
     );
     let filas = exacto.rows;
     if (filas.length === 0 && usarSemantica) {
-      const vec = await obtenerVecConsulta();
+      const vec = await obtenerVecClave();
       const sem = await pool.query<{ fuente_id: string; votos: number }>(
         `SELECT fuente_id, votos FROM feedback_relevancia
          WHERE estado = 'aprobada' AND q_embedding IS NOT NULL
@@ -518,5 +539,8 @@ export async function metaBusqueda(
     },
     sinonimos: interp.sinonimosAplicados,
     correcciones: interp.correcciones,
+    // Reformulación sugerida ("probá con: …"), o null. Va en el envelope
+    // compartido para que los tres endpoints de búsqueda la expongan igual.
+    sugerencia: interp.sugerencia,
   };
 }

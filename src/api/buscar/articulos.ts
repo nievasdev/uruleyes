@@ -12,7 +12,7 @@
 
 import express from "express";
 import { pool } from "../../comun/db";
-import { interpretarQuery, type TipoNorma, type FnTsquery } from "./interpretar";
+import { interpretarQuery, normalizarParaFeedback, type TipoNorma, type FnTsquery } from "./interpretar";
 import { embeberConsulta } from "../../comun/embeddings/pool";
 import { fusionarRRF, PENALIZACION_DEROGADA } from "./ranking";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./matching-articulos";
@@ -202,6 +202,26 @@ export function crearHandlerBuscarArticulos(registrarLog: boolean) {
     return vecConsulta;
   }
 
+  /**
+   * Vector de la CLAVE NORMALIZADA, memoizado aparte del de la búsqueda: lo
+   * usa el boost de feedback, cuyo q_embedding se guarda sobre la clave (ver
+   * buscarFactoresAprobados en server-comun.ts). Se calcula con la `q`
+   * ORIGINAL, la misma con la que se buscan las propuestas aprobadas.
+   *
+   * Va declarado ANTES de la primera llamada a buscarFactoresAprobados: si
+   * quedara después, el `let` estaría en zona muerta temporal y el
+   * ReferenceError caería dentro del try/catch de esa función, degradando a
+   * "sin boost" en silencio.
+   */
+  let vecClave: number[] | null = null;
+  async function obtenerVecClave(): Promise<number[]> {
+    // `q` es la query original del request (la misma que buscarPromovidos le
+    // pasa a buscarFactoresAprobados); ya pasó la guardia de parseQ, pero TS
+    // no propaga ese estrechamiento dentro de la closure.
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    return vecClave;
+  }
+
   const usarSemantica = await haySemantica();
 
   /**
@@ -239,7 +259,7 @@ export function crearHandlerBuscarArticulos(registrarLog: boolean) {
   async function buscarPromovidos(qOriginal: string, candidatosIds: number[]): Promise<Map<number, number>> {
     const promovidos = new Map<number, number>();
     if (candidatosIds.length === 0) return promovidos;
-    const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecConsulta);
+    const factoresPorFuente = await buscarFactoresAprobados(qOriginal, usarSemantica, obtenerVecClave);
     // Alias de fuente_id (los códigos): mismo mecanismo de mapeo id→fuente_id
     // que el boost de feedback, pero acá el factor es fijo (BOOST_ALIAS_FUENTE)
     // en vez de venir de votos — así que una sola query cubre ambos casos.

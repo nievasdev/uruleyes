@@ -11,7 +11,15 @@
 
 import express from "express";
 import { pool } from "../../comun/db";
-import { interpretarQuery, QueryInterpretada, type TipoNorma, type FnTsquery } from "./interpretar";
+import {
+  interpretarQuery,
+  normalizarParaFeedback,
+  tieneIdentificador,
+  QueryInterpretada,
+  type TipoNorma,
+  type FnTsquery,
+} from "./interpretar";
+import { buscarDestacado } from "../../comun/destacados-db";
 import { embeberConsulta } from "../../comun/embeddings/pool";
 import { PENALIZACION_DEROGADA } from "./ranking";
 import { cascadaArticulos, construirFiltrosArticulos, totalCoincidenciasCascada } from "./matching-articulos";
@@ -116,6 +124,53 @@ const PROMOVER_TITULO_EXACTO_LEYES = intEnv("BUSCAR_PROMOVER_TITULO_EXACTO", 1);
  * duplicar toda la cascada and→or(→sin_comillas) y los conteos por tipo;
  * lo único condicionado es la llamada a registrarBusqueda al final.
  */
+/**
+ * Norma destacada de la consulta, con la MISMA forma que un hit de `data`
+ * (más `nota`/`via`), para que el frontend la renderice con el componente de
+ * tarjeta que ya tiene. Null si no hay destacado, si la norma se borró, o si
+ * no corresponde a la pestaña abierta.
+ *
+ * `fragmento` viaja null a propósito: el fragmento resaltado sale del match
+ * de la query, y el destacado existe justamente para los casos en que la
+ * query NO matchea bien esa norma — un ts_headline forzado devolvería el
+ * arranque del texto sin nada resaltado, que se lee como un bug. La tarjeta
+ * muestra el resumen, igual que cualquier hit sin resaltado.
+ *
+ * El filtro por `tipo` es lo que evita la incoherencia de destacar una ley
+ * en la pestaña Decretos: si el usuario acotó a un tipo, un destacado de
+ * otro tipo simplemente no se muestra.
+ */
+async function traerDestacado(
+  qNormalizada: string,
+  usarSemantica: boolean,
+  obtenerVec: () => Promise<number[]>,
+  tipo?: TipoNorma
+): Promise<Record<string, unknown> | null> {
+  const elegido = await buscarDestacado(qNormalizada, usarSemantica, obtenerVec);
+  if (!elegido) return null;
+  try {
+    const params: unknown[] = [elegido.fuenteId];
+    let filtroTipo = "";
+    if (tipo) {
+      params.push(tipo);
+      filtroTipo = ` AND l.tipo_norma = $${params.length}`;
+    }
+    const r = await pool.query(
+      `SELECT l.id, l.fuente_id, l.numero_ley, l.tipo_norma, l.anio_norma, l.titulo, l.resumen,
+              l.temas, l.fecha_promulgacion, l.fecha_publicacion, l.acceso, l.vigencia,
+              l.derogada_por, NULL::float AS rank, NULL::text AS fragmento, NULL::text AS articulo
+       FROM leyes l
+       WHERE l.fuente_id = $1${filtroTipo}`,
+      params
+    );
+    if (r.rows.length === 0) return null;
+    return { ...r.rows[0], nota: elegido.nota, via: elegido.via };
+  } catch (e) {
+    console.warn(`⚠ Destacado omitido al traer la norma: ${(e as Error).message}`);
+    return null;
+  }
+}
+
 export function crearHandlerBuscarLeyes(registrarLog: boolean) {
   return async (req: express.Request, res: express.Response) => {
   const q = parseQ(req, res);
@@ -138,8 +193,34 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     if (!vecConsultaLeyes) vecConsultaLeyes = await embeberConsulta(interp.textoConceptual);
     return vecConsultaLeyes;
   }
+  /**
+   * Vector de la CLAVE NORMALIZADA de la consulta, memoizado APARTE del de la
+   * búsqueda (que embebe `interp.textoConceptual`). Lo comparten el boost de
+   * feedback y la norma destacada, y la diferencia no es cosmética: los dos
+   * guardan su `q_embedding` sobre `normalizarParaFeedback(q)`, así que
+   * comparar contra el texto conceptual mide dos representaciones distintas
+   * y la similitud se degrada (ver el JSDoc medido de
+   * buscarFactoresAprobados en server-comun.ts).
+   *
+   * Con la comparación cruzada la feature parecía andar en los tests —donde
+   * el mock de embeddings devuelve un vector fijo para cualquier texto— y
+   * disparaba de menos en real.
+   *
+   * VA ANTES de la primera llamada a buscarFactoresAprobados: `let vecClave`
+   * está en zona muerta temporal hasta que se ejecuta su línea, y el
+   * ReferenceError caería DENTRO del try/catch de esa función, degradando a
+   * "sin boost" en silencio.
+   */
+  let vecClave: number[] | null = null;
+  async function obtenerVecClave(): Promise<number[]> {
+    // `q` ya pasó la guardia de parseQ, pero TS no propaga ese estrechamiento
+    // dentro de la closure — el ?? "" es inerte (mismo caso que tamanoListaTipo).
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    return vecClave;
+  }
+
   const factoresPorFuente = plan.texto
-    ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecConsultaLeyes)
+    ? await buscarFactoresAprobados(q, usarSemanticaLeyes, obtenerVecClave)
     : new Map<string, number>();
 
   /**
@@ -582,6 +663,32 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
   const [conteos, conteoConstitucion] = await Promise.all([contarPorTipo(), contarArticulosConstitucion()]);
   conteos.constitucion = conteoConstitucion;
 
+  // Norma destacada (curada a mano desde el panel): la única palanca que fija
+  // la posición 1 en vez de mover un score. Se busca con la q ORIGINAL y la
+  // interpretación inicial, mismo criterio que el boost de feedback.
+  //
+  // Dos guardas, y la segunda no es opcional: `tieneIdentificador` replica el
+  // corte que ya hace buscarSugerencia. Sin ella, "ley 19889 recibo de sueldo"
+  // normaliza a la MISMA clave que "recibo de sueldo" (el pre-parser saca el
+  // número) y quien pidió una norma por su número recibiría destacada otra
+  // distinta — el peor error posible de esta palanca. Lo destapó el test.
+  const destacado = planOriginal.texto && !tieneIdentificador(q)
+    ? await traerDestacado(
+        normalizarParaFeedback(q),
+        usarSemanticaLeyes,
+        obtenerVecClave,
+        tipo
+      )
+    : null;
+
+  // Se saca de la lista para no mostrarlo dos veces: el frontend lo pinta
+  // aparte, arriba. `total`/`conteos` NO se ajustan a propósito — siguen
+  // contando lo que hay en el corpus, que es lo que el badge de la pestaña
+  // promete; descontar 1 haría que la pestaña anuncie menos de lo que trae.
+  const filas = destacado
+    ? (resultado.filas as { fuente_id?: string }[]).filter(f => f.fuente_id !== destacado.fuente_id)
+    : resultado.filas;
+
   // Nunca reportamos frase_exacta=true si los resultados vinieron de la vía
   // "sin comillas" — mismo criterio que /api/buscar/articulos.
   const fraseExactaFinal = modo === "sin_comillas" ? false : fraseExacta;
@@ -590,7 +697,8 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     ...(await metaBusqueda(q, interp, modo, fraseExactaFinal, tipo)),
     conteos,
     semantica: usarSemanticaLeyes,
-    data: resultado.filas,
+    destacado,
+    data: filas,
     page,
     pageSize,
     total: resultado.total,

@@ -17,7 +17,8 @@ import * as dotenv from "dotenv";
 import { ejecutarMigraciones } from "../comun/migrations";
 import { recargarSinonimosSeguro } from "../comun/sinonimos-db";
 import { recargarAliasLeyesSeguro } from "../comun/alias-leyes-db";
-import { interpretarQuery } from "./buscar/interpretar";
+import { recargarSugerenciasSeguro } from "../comun/sugerencias-db";
+import { interpretarQuery, normalizarParaFeedback } from "./buscar/interpretar";
 import { semanticaDisponible, precalentarConsultas, estadoPool } from "../comun/embeddings/pool";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { routerAdmin } from "./admin";
@@ -180,7 +181,10 @@ const PORT = intEnv("PORT", 4000);
  * carga el modelo en los workers y deja cacheadas las búsquedas más comunes,
  * para que el primer usuario no pague la carga perezosa (~2 s) ni el miss.
  * Se pasan por interpretarQuery para cachear la MISMA clave (texto conceptual)
- * que usarán los requests reales.
+ * que usarán los requests reales, y ADEMÁS su clave normalizada: desde que el
+ * boost de feedback y el destacado comparan sobre `normalizarParaFeedback(q)`,
+ * una búsqueda paga DOS embeddings distintos, y sin precalentar los dos el
+ * primer usuario de cada query popular paga el miss del segundo.
  */
 const QUERIES_POPULARES = [
   "despido", "despido indirecto", "indemnización por despido", "licencia por maternidad",
@@ -197,6 +201,8 @@ async function precalentar() {
     for (const q of QUERIES_POPULARES) {
       const interp = await interpretarQuery(q, corregirTypos);
       if (interp.textoConceptual) conceptuales.push(interp.textoConceptual);
+      const clave = normalizarParaFeedback(q);
+      if (clave && clave !== interp.textoConceptual) conceptuales.push(clave);
     }
     await precalentarConsultas(conceptuales);
     if (estadoPool() !== "activo") {
@@ -232,6 +238,7 @@ if (require.main === module) {
   ejecutarMigraciones()
     .then(() => recargarSinonimosSeguro())
     .then(() => recargarAliasLeyesSeguro())
+    .then(() => recargarSugerenciasSeguro())
     .then(() => iniciarServidor())
     .catch(e => {
       console.error("Error fatal corriendo migraciones:", e);
