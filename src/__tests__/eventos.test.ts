@@ -16,6 +16,13 @@ const dwellBase = {
   dwellMs: 45_000,
 };
 
+const informeBase = {
+  tipo: "informe",
+  q: "",
+  endpoint: "informe",
+  fuenteId: "parlamento-ley-19889",
+};
+
 describe("validarEvento", () => {
   it("acepta un click mínimo (sin articuloId/posicion)", () => {
     const r = validarEvento(clickBase);
@@ -118,6 +125,53 @@ describe("validarEvento", () => {
 
   it("rechaza dwellMs en un click", () => {
     expect(validarEvento({ ...clickBase, dwellMs: 1000 }).ok).toBe(false);
+  });
+
+  it("acepta un informe con q vacía (copiar sin pregunta es válido)", () => {
+    const r = validarEvento(informeBase);
+    expect(r).toEqual({
+      ok: true,
+      evento: {
+        tipo: "informe",
+        q: "",
+        endpoint: "informe",
+        fuenteId: "parlamento-ley-19889",
+        articuloId: null,
+        posicion: null,
+        dwellMs: null,
+      },
+    });
+  });
+
+  it("acepta un informe con pregunta escrita", () => {
+    const r = validarEvento({ ...informeBase, q: "¿puedo despedir sin causa?" });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.evento.q).toBe("¿puedo despedir sin causa?");
+  });
+
+  it("rechaza dwell con q vacía (regresión: informe no afloja esta regla en click/dwell)", () => {
+    expect(validarEvento({ ...dwellBase, q: "" }).ok).toBe(false);
+    expect(validarEvento({ ...dwellBase, q: "   " }).ok).toBe(false);
+  });
+
+  it("rechaza informe con articuloId, posicion o dwellMs", () => {
+    expect(validarEvento({ ...informeBase, articuloId: 1 }).ok).toBe(false);
+    expect(validarEvento({ ...informeBase, posicion: 1 }).ok).toBe(false);
+    expect(validarEvento({ ...informeBase, dwellMs: 1000 }).ok).toBe(false);
+  });
+
+  it("rechaza click con endpoint 'informe'", () => {
+    expect(validarEvento({ ...clickBase, endpoint: "informe" }).ok).toBe(false);
+  });
+
+  it("rechaza informe con endpoint 'leyes' o 'articulos'", () => {
+    expect(validarEvento({ ...informeBase, endpoint: "leyes" }).ok).toBe(false);
+    expect(validarEvento({ ...informeBase, endpoint: "articulos" }).ok).toBe(false);
+  });
+
+  it("rechaza fuenteId inválido en un informe", () => {
+    expect(validarEvento({ ...informeBase, fuenteId: "" }).ok).toBe(false);
+    expect(validarEvento({ ...informeBase, fuenteId: "Parlamento-Ley-1" }).ok).toBe(false);
   });
 
   it("rechaza bodies no-objeto sin lanzar excepción", () => {

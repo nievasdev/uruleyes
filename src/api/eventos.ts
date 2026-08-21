@@ -14,6 +14,16 @@
  * Tampoco se rechaza la query identificador-only ("ley 19889"): entrar a una
  * norma tras una búsqueda exacta es un evento válido (q_normalizada queda ''
  * y los agregados por query lo excluyen, igual que en busquedas_log).
+ *
+ * tipo='informe' (feature "Informe" del frontend: el abogado junta normas y
+ * copia todo como texto plano) se registra al COPIAR, una fila POR NORMA
+ * incluida — un POST por ítem, reusando este mismo beacon (sin endpoint
+ * batch). A diferencia de click/dwell, acá q es la PREGUNTA que escribió el
+ * abogado y puede venir VACÍA (copiar sin pregunta es válido). endpoint
+ * también es 'informe': un artículo agregado desde el detalle de una norma
+ * no viene de ningún endpoint de búsqueda, y no corresponde mentir con
+ * 'leyes'/'articulos'. La granularidad útil es la norma, así que
+ * articuloId/posicion/dwellMs no aplican y se RECHAZAN si vienen.
  */
 
 import express from "express";
@@ -30,9 +40,9 @@ const MAX_FUENTE_ID = 100;
 const RE_FUENTE_ID = /^[a-z0-9-]+$/; // parlamento-ley-N / impo-decreto-N-A
 
 export interface EventoValidado {
-  tipo: "click" | "dwell";
+  tipo: "click" | "dwell" | "informe";
   q: string;
-  endpoint: "leyes" | "articulos";
+  endpoint: "leyes" | "articulos" | "informe";
   fuenteId: string;
   articuloId: number | null;
   posicion: number | null;
@@ -53,20 +63,41 @@ export function validarEvento(body: unknown): ResultadoValidacion {
   }
   const b = body as Record<string, unknown>;
 
-  if (b.tipo !== "click" && b.tipo !== "dwell") {
-    return { ok: false, error: "tipo debe ser 'click' o 'dwell'" };
+  if (b.tipo !== "click" && b.tipo !== "dwell" && b.tipo !== "informe") {
+    return { ok: false, error: "tipo debe ser 'click', 'dwell' o 'informe'" };
   }
   const tipo = b.tipo;
 
-  if (b.endpoint !== "leyes" && b.endpoint !== "articulos") {
-    return { ok: false, error: "endpoint debe ser 'leyes' o 'articulos'" };
+  if (b.endpoint !== "leyes" && b.endpoint !== "articulos" && b.endpoint !== "informe") {
+    return { ok: false, error: "endpoint debe ser 'leyes', 'articulos' o 'informe'" };
   }
   const endpoint = b.endpoint;
 
-  const q = typeof b.q === "string" ? b.q.trim() : "";
-  if (!q || q.length > MAX_Q) {
+  // tipo 'informe' y endpoint 'informe' se exigen mutuamente: el endpoint
+  // 'informe' no es un endpoint de búsqueda (no corresponde en click/dwell)
+  // y tipo 'informe' siempre viene de ahí (nunca de un resultado de
+  // /api/buscar/*).
+  if (tipo === "informe" && endpoint !== "informe") {
+    return { ok: false, error: "tipo 'informe' requiere endpoint 'informe'" };
+  }
+  if (tipo !== "informe" && endpoint === "informe") {
+    return { ok: false, error: "endpoint 'informe' requiere tipo 'informe'" };
+  }
+
+  // q es la pregunta que escribió el abogado en 'informe' y puede venir
+  // vacía (copiar el informe sin escribir pregunta es válido); en
+  // click/dwell sigue siendo obligatoria, como siempre.
+  const qCruda = typeof b.q === "string" ? b.q.trim() : "";
+  if (typeof b.q !== "string" && b.q !== undefined) {
+    return { ok: false, error: `q inválida (máx ${MAX_Q} caracteres)` };
+  }
+  if (qCruda.length > MAX_Q) {
+    return { ok: false, error: `q inválida (máx ${MAX_Q} caracteres)` };
+  }
+  if (tipo !== "informe" && !qCruda) {
     return { ok: false, error: `q es obligatoria (máx ${MAX_Q} caracteres)` };
   }
+  const q = qCruda;
 
   const fuenteId = typeof b.fuenteId === "string" ? b.fuenteId.trim() : "";
   if (!fuenteId || fuenteId.length > MAX_FUENTE_ID || !RE_FUENTE_ID.test(fuenteId)) {
@@ -74,7 +105,8 @@ export function validarEvento(body: unknown): ResultadoValidacion {
   }
 
   // articuloId y posicion solo tienen sentido en el click (el dwell es por
-  // norma — el detalle no conoce el id numérico del artículo).
+  // norma — el detalle no conoce el id numérico del artículo; el informe
+  // también es por norma, no por artículo ni por posición en un resultado).
   let articuloId: number | null = null;
   if (b.articuloId !== undefined && b.articuloId !== null) {
     if (tipo !== "click") return { ok: false, error: "articuloId solo aplica a tipo 'click'" };

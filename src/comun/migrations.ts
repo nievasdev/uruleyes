@@ -104,6 +104,34 @@ const SQL_ALIAS_LEYES_AUTOCURA = `
   $$;
 `;
 
+/**
+ * Autocuración de eventos_navegacion (feature "Informe" del frontend): la
+ * tabla ya existe en PRODUCCIÓN con datos reales, así que el CREATE TABLE IF
+ * NOT EXISTS de SQL_TABLAS no alcanza para sumar 'informe' a los CHECK de
+ * tipo/endpoint — hay que ALTERarlos. Postgres nombró las constraints solas
+ * al crear la tabla (`eventos_navegacion_<columna>_check`), así que se
+ * DROPean por ese nombre (IF EXISTS: no-op en un entorno nuevo, donde
+ * SQL_TABLAS ya las crea con la lista final de una) y se recrean con el
+ * CHECK ampliado. Seguro y rápido: las filas existentes ya cumplen el CHECK
+ * nuevo (mismo tipo/endpoint de antes, más una opción) por lo que el escaneo
+ * de validación de Postgres no puede fallar. Debe correr ANTES de SQL_TABLAS,
+ * mismo orden que el resto de las autocuras de este archivo.
+ */
+const SQL_EVENTOS_NAVEGACION_AUTOCURA = `
+  DO $$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'eventos_navegacion') THEN
+      ALTER TABLE eventos_navegacion DROP CONSTRAINT IF EXISTS eventos_navegacion_tipo_check;
+      ALTER TABLE eventos_navegacion ADD CONSTRAINT eventos_navegacion_tipo_check
+        CHECK (tipo IN ('click', 'dwell', 'informe'));
+      ALTER TABLE eventos_navegacion DROP CONSTRAINT IF EXISTS eventos_navegacion_endpoint_check;
+      ALTER TABLE eventos_navegacion ADD CONSTRAINT eventos_navegacion_endpoint_check
+        CHECK (endpoint IN ('leyes', 'articulos', 'informe'));
+    END IF;
+  END
+  $$;
+`;
+
 const SQL_TABLAS = `
   CREATE TABLE IF NOT EXISTS raw_parlamento_leyes_promulgadas (
       id              SERIAL PRIMARY KEY,
@@ -433,19 +461,23 @@ const SQL_TABLAS = `
   -- Eventos de navegación post-búsqueda (POST /api/eventos, fire-and-forget):
   -- 'click' al entrar a una norma DESDE resultados de búsqueda; 'dwell' al
   -- salir, con el tiempo VISIBLE acumulado (Page Visibility API en el
-  -- frontend, cap 30 min server-side). Eventos independientes, sin
-  -- correlación por id: se cruzan estadísticamente por (q_normalizada,
-  -- fuente_id) en los agregados del panel. ip_hash: mismo sha256(ip +
-  -- FEEDBACK_SALT) que busquedas_log, NUNCA la IP cruda. Sin FK a leyes:
-  -- es un log, no datos maestros — filas huérfanas no matchean en los JOINs.
+  -- frontend, cap 30 min server-side); 'informe' al copiar el informe armado
+  -- por el abogado, una fila POR NORMA incluida (endpoint 'informe', q es la
+  -- pregunta escrita y puede venir vacía — copiar sin pregunta es válido; sin
+  -- articulo_id/posicion/dwell_ms, la granularidad útil ahí es la norma, no
+  -- el artículo ni el clic). Eventos independientes, sin correlación por id:
+  -- se cruzan estadísticamente por (q_normalizada, fuente_id) en los
+  -- agregados del panel. ip_hash: mismo sha256(ip + FEEDBACK_SALT) que
+  -- busquedas_log, NUNCA la IP cruda. Sin FK a leyes: es un log, no datos
+  -- maestros — filas huérfanas no matchean en los JOINs.
   CREATE TABLE IF NOT EXISTS eventos_navegacion (
       id              BIGSERIAL PRIMARY KEY,
       ts              TIMESTAMPTZ NOT NULL DEFAULT now(),
       ip_hash         TEXT NOT NULL,
-      tipo            TEXT NOT NULL CHECK (tipo IN ('click', 'dwell')),
+      tipo            TEXT NOT NULL CHECK (tipo IN ('click', 'dwell', 'informe')),
       q               TEXT NOT NULL,
       q_normalizada   TEXT NOT NULL,
-      endpoint        TEXT NOT NULL CHECK (endpoint IN ('leyes', 'articulos')),
+      endpoint        TEXT NOT NULL CHECK (endpoint IN ('leyes', 'articulos', 'informe')),
       fuente_id       TEXT NOT NULL,
       articulo_id     INT,
       posicion        INT,
@@ -680,6 +712,7 @@ export async function ejecutarMigraciones(): Promise<void> {
   await pool.query(SQL_FTS_CONFIG);
   await pool.query(SQL_FEEDBACK_AUTOCURA);
   await pool.query(SQL_ALIAS_LEYES_AUTOCURA);
+  await pool.query(SQL_EVENTOS_NAVEGACION_AUTOCURA);
   await pool.query(SQL_TABLAS);
   await sembrarAliasLeyes();
   try {
