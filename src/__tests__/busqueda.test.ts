@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   interpretarQuery,
   normalizarParaFeedback,
+  tieneIdentificador,
   debeAplicarSemantica,
   SINONIMOS,
   setSinonimos,
@@ -623,6 +624,29 @@ describe("normalizarParaFeedback", () => {
 
   it("stopwords no dejan clave (queda vacía)", () => {
     expect(normalizarParaFeedback("de la el")).toBe("");
+  });
+});
+
+describe("tieneIdentificador — guarda de PASO 1 (migración de clave en la minería)", () => {
+  it.each([
+    ["Código Civil (Art 1324)", true], // el caso real que destapó el bug
+    ["ley 19889", true],
+    ["decreto 242/2019", true],
+    ["codigo civil", false],
+    ["despido indirecto", false],
+  ])("%s → %s", (q, esperado) => {
+    expect(tieneIdentificador(q)).toBe(esperado);
+  });
+
+  it("documenta la razón de ser del filtro: la misma clave que 'codigo civil'", () => {
+    // Sin alias en juego (el caso general del bug, no el atajo de "codigo
+    // civil" como alias de fuente_id): "Código Civil (Art 1324)" trae un
+    // identificador (el artículo) y por eso tieneIdentificador() lo excluye
+    // de la minería — pero su q_normalizada colapsa a la MISMA clave que
+    // "codigo civil" (sin identificador), que es justamente la consulta que
+    // terminaría recibiendo la sugerencia si no se filtrara en la entrada.
+    setAliasLeyes({});
+    expect(normalizarParaFeedback("Código Civil (Art 1324)")).toBe(normalizarParaFeedback("codigo civil"));
   });
 });
 

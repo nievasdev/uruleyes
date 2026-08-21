@@ -543,6 +543,87 @@ const SQL_TABLAS = `
       CONSTRAINT alias_leyes_un_solo_destino CHECK (num_nonnulls(numero_ley, fuente_id) = 1)
   );
 
+  -- Sugerencias de reformulación de query ("probá con: …"), editables desde el
+  -- panel interno (/api/admin/sugerencias). A diferencia de sinonimos y
+  -- alias_leyes NO tiene semilla hardcodeada: se puebla desde el log de
+  -- búsquedas con --sugerencias (minería de pares reales) y --sugerencias-llm.
+  --
+  -- La clave es q_normalizada (normalizarParaFeedback de busqueda.ts), la misma
+  -- que usan busquedas_log, eventos_navegacion y feedback_relevancia — así una
+  -- sugerencia es insensible al orden de las palabras y se puede cruzar con las
+  -- otras tres tablas. Nunca hay fila con q_normalizada = '' (una query que es
+  -- solo un identificador no se sugiere jamás — principio 3 de
+  -- docs/decisiones-busqueda.md).
+  --
+  -- estado: TODA candidata nace 'pendiente' y solo un humano (o Claude vía la
+  -- skill revisar-sugerencias) la pasa a 'aprobada'. Solo las aprobadas llegan
+  -- a query-time. 'rechazada' es una lápida deliberada: la minería no vuelve a
+  -- proponer lo mismo en la próxima corrida, así que la baja se hace cambiando
+  -- el estado y NUNCA borrando la fila.
+  --
+  -- evidencia (jsonb): por qué se propuso — señal que la disparó, personas
+  -- distintas, totales de la query mala y de la sugerida. Es lo que se le
+  -- muestra al moderador; sin esto no hay forma de decidir sin adivinar.
+  --
+  -- OJO con la columna personas: significa cosas DISTINTAS según el origen,
+  -- y de ahí sale la mitad de la confusión posible al moderar.
+  --   · origen='par_real': personas que hicieron ESA reformulación. Es
+  --     evidencia A FAVOR de la sugerencia.
+  --   · origen='llm': personas que hicieron la consulta fallida. Es evidencia
+  --     de que el PROBLEMA existe, y no dice absolutamente nada sobre si la
+  --     reescritura que propuso el modelo es buena.
+  --   · origen='manual': sin significado (queda en su default).
+  CREATE TABLE IF NOT EXISTS sugerencias_query (
+      id              BIGSERIAL PRIMARY KEY,
+      q_normalizada   TEXT NOT NULL UNIQUE,
+      q_ejemplo       TEXT NOT NULL,
+      sugerencia      TEXT NOT NULL,
+      origen          TEXT NOT NULL CHECK (origen IN ('par_real', 'llm', 'manual')),
+      estado          TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aprobada', 'rechazada')),
+      personas        INT NOT NULL DEFAULT 1,
+      evidencia       JSONB,
+      primera_vez     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      actualizado     TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- El único acceso de query-time es "dame las aprobadas" (una vez por arranque
+  -- y por mutación admin, no por búsqueda), y el del panel es por estado.
+  CREATE INDEX IF NOT EXISTS idx_sugerencias_query_estado ON sugerencias_query(estado);
+
+  -- Norma DESTACADA para una consulta: la respuesta curada a mano que va al
+  -- primer puesto y que el frontend muestra aparte de la lista. Es la única
+  -- palanca de moderación que fija una posición en vez de empujar un score
+  -- (feedback_relevancia boostea, alias_leyes promueve un apodo exacto).
+  --
+  -- Existe porque hay consultas donde NINGUNA reformulación salva el ranking:
+  -- la norma central no repite el término en el título (peso A) y queda
+  -- sepultada por cientos de normas sectoriales que sí lo repiten. El caso
+  -- que la originó: "recibo de sueldo" → decreto 278/2017 (Planilla de
+  -- Trabajo Unificada, art. 19), enterrado bajo los Consejos de Salarios.
+  --
+  -- El disparo NO es solo por clave exacta: q_embedding permite que una
+  -- paráfrasis ("no me entregan recibos") caiga en el mismo destacado por
+  -- similitud coseno (>= UMBRAL_SIM_DESTACADO, ver destacados-db.ts). Sin
+  -- eso el mecanismo heredaría el defecto de sugerencias_query, que solo
+  -- cubre el conjunto EXACTO de tokens conceptuales.
+  --
+  -- activo (no un estado de 3 valores como sugerencias_query): acá no hay
+  -- flujo de propuestas: toda fila la carga un humano desde el panel, así
+  -- que solo hace falta poder apagarla sin perder la curación.
+  CREATE TABLE IF NOT EXISTS destacados (
+      id              BIGSERIAL PRIMARY KEY,
+      q_normalizada   TEXT NOT NULL UNIQUE,
+      q_ejemplo       TEXT NOT NULL,
+      fuente_id       TEXT NOT NULL REFERENCES leyes(fuente_id) ON DELETE CASCADE,
+      nota            TEXT,
+      activo          BOOLEAN NOT NULL DEFAULT true,
+      creado          TIMESTAMPTZ NOT NULL DEFAULT now(),
+      actualizado     TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- Query-time filtra siempre por activo; el panel lista por creado.
+  CREATE INDEX IF NOT EXISTS idx_destacados_activo ON destacados(activo);
+
   -- Un voto por (ip_hash, q_normalizada, fuente_id): evita que la misma IP
   -- infle el contador de feedback_relevancia votando repetido la misma query
   -- sobre la misma norma (independiente del articulo_id puntual).
@@ -588,6 +669,16 @@ const SQL_VECTOR = `
 
   CREATE INDEX IF NOT EXISTS idx_feedback_relevancia_embedding
       ON feedback_relevancia USING hnsw (q_embedding vector_cosine_ops);
+
+  -- Embedding de la consulta canónica de cada destacado, para que una
+  -- PARÁFRASIS dispare el mismo destacado (similitud coseno >=
+  -- UMBRAL_SIM_DESTACADO, ver destacados-db.ts). Sin pgvector el destacado
+  -- sigue funcionando, pero solo por match exacto de q_normalizada — misma
+  -- degradación que el boost de feedback.
+  ALTER TABLE destacados ADD COLUMN IF NOT EXISTS q_embedding vector(384);
+
+  CREATE INDEX IF NOT EXISTS idx_destacados_embedding
+      ON destacados USING hnsw (q_embedding vector_cosine_ops);
 
   -- Embeddings de jurisprudencia (embeddings-sentencias.ts): uno por chunk
   -- (busqueda semantica fina dentro de sentencias largas) y uno a nivel

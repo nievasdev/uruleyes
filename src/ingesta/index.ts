@@ -44,6 +44,28 @@
  *                          al UPDATE manual de fecha_normalizacion
  *   --limite=N             (con --textos/--textos-originales/--leyes-historicas)
  *                          procesa a lo sumo N
+ *   --sugerencias           mina sugerencias de reformulación de query desde
+ *                          el log de búsquedas (pares reales); acepta
+ *                          --dias=N, --min-personas=N y --dry-run
+ *   --revisar               (con --sugerencias) NO mina: imprime en consola
+ *                          las pendientes con su evidencia y un conteo de
+ *                          las aprobadas. Es SOLO LECTURA: aprobar y rechazar
+ *                          se hacen desde el panel interno, que además de
+ *                          escribir recarga el mapa en memoria del server (el
+ *                          CLI corre en otro proceso y no podría hacerlo).
+ *   --sugerencias-llm       para las queries fallidas sin par real, pide
+ *                          reescrituras a un modelo local (Ollama) con
+ *                          few-shot de pares reales; acepta --dias=N,
+ *                          --min-personas=N, --limite=N y --dry-run.
+ *                          OJO: corre la minería completa primero (necesita
+ *                          sus pares como ejemplos), así que además de las
+ *                          candidatas del modelo ESCRIBE las de par_real —
+ *                          equivale a correr --sugerencias y después esto.
+ *   --incluir-sin-ancla     (con --sugerencias-llm) suma las queries que SÍ
+ *                          trajeron resultados pero en las que nadie clickeó.
+ *                          Apagado por default: desde el fragmento por
+ *                          artículo mucha gente resuelve leyendo y no clickea,
+ *                          así que "sin ancla" ya no significa "fracasó"
  * ──────────────────────────────────────────────────────────
  */
 
@@ -62,6 +84,8 @@ import { resumenes, enviarReporteResumenes } from "./resumenes";
 import { normalizar } from "./normalizar";
 import { generarEmbeddings, generarEmbeddingsLeyes } from "../comun/embeddings/pool";
 import { generarEmbeddingsSentencias } from "../comun/embeddings/sentencias";
+import { minarSugerencias, listarPendientes, contarAprobadas } from "./sugerencias";
+import { generarSugerenciasLlm } from "./sugerencias-llm";
 import { pool } from "../comun/db";
 
 async function main() {
@@ -80,6 +104,10 @@ async function main() {
   const modoEmbeddings = args.includes("--embeddings");
   const modoEmbeddingsSentencias = args.includes("--embeddings-sentencias");
   const modoReporteSentencias = args.includes("--reporte-sentencias");
+  const modoSugerencias = args.includes("--sugerencias");
+  const modoSugerenciasLlm = args.includes("--sugerencias-llm");
+  const modoRevisar = args.includes("--revisar");
+  const incluirSinAncla = args.includes("--incluir-sin-ancla");
   const full = args.includes("--full");
   const soloVacios = args.includes("--solo-vacios");
   const soloAnexos = args.includes("--solo-anexos");
@@ -95,10 +123,31 @@ async function main() {
   // nocturno lo usa para correr solo 00:00-07:00 y frenar solo.
   const argMinutos = args.find(a => a.startsWith("--minutos="));
   const maxMinutos = argMinutos ? parseInt(argMinutos.split("=")[1], 10) : undefined;
+  const argDias = args.find(a => a.startsWith("--dias="));
+  const dias = argDias ? parseInt(argDias.split("=")[1], 10) : undefined;
+  const argMinPersonas = args.find(a => a.startsWith("--min-personas="));
+  const minPersonas = argMinPersonas ? parseInt(argMinPersonas.split("=")[1], 10) : undefined;
 
   await ejecutarMigraciones();
 
-  if (modoEmbeddings) {
+  if (modoSugerenciasLlm) {
+    const res = await minarSugerencias({ dias, minPersonas, dryRun });
+    const resLlm = await generarSugerenciasLlm(res.fallidas, res.ejemplos, { limite, dryRun, incluirSinAncla });
+    console.log(`\n🤖 LLM: ${resLlm.consultadas} consultadas, ${resLlm.propuestas} propuestas.`);
+    console.log("   descartadas:", resLlm.descartadas);
+  } else if (modoSugerencias) {
+    if (modoRevisar) {
+      const pendientes = await listarPendientes();
+      console.log(`📋 ${pendientes.length} sugerencias pendientes:\n`);
+      for (const p of pendientes) {
+        console.log(`   "${p.q_ejemplo}" → "${p.sugerencia}"`);
+        console.log(`      origen: ${p.origen} | personas: ${p.personas} | evidencia: ${JSON.stringify(p.evidencia)}`);
+      }
+      console.log(`\n✅ ${await contarAprobadas()} sugerencias aprobadas hoy en producción.`);
+    } else {
+      await minarSugerencias({ dias, minPersonas, dryRun });
+    }
+  } else if (modoEmbeddings) {
     await generarEmbeddings({ dryRun, limite });
   } else if (modoEmbeddingsSentencias) {
     await generarEmbeddingsSentencias({ dryRun, limite });

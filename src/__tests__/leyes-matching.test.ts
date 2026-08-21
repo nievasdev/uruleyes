@@ -28,6 +28,7 @@ function interp(overrides: Partial<QueryInterpretada> = {}): QueryInterpretada {
     fechaHasta: null,
     sinonimosAplicados: {},
     correcciones: {},
+    sugerencia: null,
     fuenteIdPromovido: null,
     soloAlias: false,
     ...overrides,

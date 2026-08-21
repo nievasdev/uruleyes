@@ -44,27 +44,33 @@ parlamento.gub.uy / impo.com.uy
 npm install
 cp .env.example .env        # then edit DATABASE_URL with real credentials
 
-npx tsx src/index.ts --backfill                    # backfill 1985 -> current year, resumable
-npx tsx src/index.ts --backfill --solo-año=2025    # single year (debug / retry an errored year)
-npx tsx src/index.ts --backfill --dry-run          # fetch only, no DB writes
-npx tsx src/index.ts --diario                      # 14-day sliding window, for cron; chains --textos at the end
-npx tsx src/index.ts --diario --solo-novedades     # same, but skip the email if no new laws found
-npx tsx src/index.ts --textos                      # fetch law texts from IMPO for laws missing them
-npx tsx src/index.ts --textos --limite=10          # cap how many texts to fetch (debug)
-npx tsx src/index.ts --decretos                    # scrape decretos from IMPO (enumerated, 1985->current, resumable)
-npx tsx src/index.ts --decretos --solo-año=2025    # single year (debug / retry an errored year)
-npx tsx src/index.ts --decretos --dry-run          # fetch only, no DB writes
-npx tsx src/index.ts --normalizar                  # parse raw HTML -> leyes + leyes_articulos (incremental)
-npx tsx src/index.ts --normalizar --full           # reprocess everything (e.g. after a parser change)
-npx tsx src/index.ts --resumenes                   # Gemini: plain-language resumen + temas per law (needs GEMINI_API_KEY)
-npx tsx src/index.ts --resumenes --limite=20       # cap how many laws to summarize (debug / test the key)
-npx tsx src/index.ts --embeddings                  # compute missing article embeddings (local model, resumable)
-npx tsx src/index.ts --sentencias                  # scrape jurisprudencia from BJN (month-partitioned, resumable, ~2.5-3 days full)
-npx tsx src/index.ts --sentencias --solo-mes=2020-06 --limite=5   # single month / cap fichas (debug)
-npx tsx src/index.ts --normalizar-sentencias       # parse raw BJN fichas -> sentencias + sentencias_citas (incremental; --full reprocesses)
-npx tsx src/index.ts --embeddings-sentencias       # chunked sentencia embeddings (local model, resumable)
+npx tsx src/ingesta/index.ts --backfill                    # backfill 1985 -> current year, resumable
+npx tsx src/ingesta/index.ts --backfill --solo-año=2025    # single year (debug / retry an errored year)
+npx tsx src/ingesta/index.ts --backfill --dry-run          # fetch only, no DB writes
+npx tsx src/ingesta/index.ts --diario                      # 14-day sliding window, for cron; chains --textos at the end
+npx tsx src/ingesta/index.ts --diario --solo-novedades     # same, but skip the email if no new laws found
+npx tsx src/ingesta/index.ts --textos                      # fetch law texts from IMPO for laws missing them
+npx tsx src/ingesta/index.ts --textos --limite=10          # cap how many texts to fetch (debug)
+npx tsx src/ingesta/index.ts --decretos                    # scrape decretos from IMPO (enumerated, 1985->current, resumable)
+npx tsx src/ingesta/index.ts --decretos --solo-año=2025    # single year (debug / retry an errored year)
+npx tsx src/ingesta/index.ts --decretos --dry-run          # fetch only, no DB writes
+npx tsx src/ingesta/index.ts --normalizar                  # parse raw HTML -> leyes + leyes_articulos (incremental)
+npx tsx src/ingesta/index.ts --normalizar --full           # reprocess everything (e.g. after a parser change)
+npx tsx src/ingesta/index.ts --resumenes                   # Gemini: plain-language resumen + temas per law (needs GEMINI_API_KEY)
+npx tsx src/ingesta/index.ts --resumenes --limite=20       # cap how many laws to summarize (debug / test the key)
+npx tsx src/ingesta/index.ts --embeddings                  # compute missing article embeddings (local model, resumable)
+npx tsx src/ingesta/index.ts --sentencias                  # scrape jurisprudencia from BJN (month-partitioned, resumable, ~2.5-3 days full)
+npx tsx src/ingesta/index.ts --sentencias --solo-mes=2020-06 --limite=5   # single month / cap fichas (debug)
+npx tsx src/ingesta/index.ts --normalizar-sentencias       # parse raw BJN fichas -> sentencias + sentencias_citas (incremental; --full reprocesses)
+npx tsx src/ingesta/index.ts --embeddings-sentencias       # chunked sentencia embeddings (local model, resumable)
+npx tsx src/ingesta/index.ts --sugerencias                 # mine query-reformulation suggestions from the search log (real pairs)
+npx tsx src/ingesta/index.ts --sugerencias --dias=90 --min-personas=3   # narrower window / higher threshold
+npx tsx src/ingesta/index.ts --sugerencias --dry-run       # mine only, log candidates, write nothing
+npx tsx src/ingesta/index.ts --sugerencias --revisar       # read-only: pending suggestions + evidence, and the approved count (moderation happens in the panel)
+npx tsx src/ingesta/index.ts --sugerencias-llm             # for failed queries with no real pair, ask a local Ollama model for rewrites
+npx tsx src/ingesta/index.ts --sugerencias-llm --limite=20 --dry-run   # cap how many failed queries to try (debug)
 
-npx tsx src/server.ts                              # Express API on PORT (default 4000)
+npx tsx src/api/server.ts                              # Express API on PORT (default 4000)
 
 # npm shortcuts: npm run backfill | npm run dry-run | npm run diario | npm run textos | npm run decretos | npm run normalizar | npm run serve
 ```
@@ -337,6 +343,103 @@ legacy/          earlier exploratory single-file scripts + captured run outputs 
     `leyes.embedding` is populated but not yet wired into `/api/buscar/leyes` — that
     endpoint is still pure FTS; hybridizing it like `/api/buscar/articulos` is the natural
     next step.)
+
+12. **Query-reformulation suggestions** (`ingesta/sugerencias-core.ts` +
+    `ingesta/sugerencias.ts` + `ingesta/sugerencias-llm.ts` + `comun/sugerencias-db.ts`,
+    `--sugerencias` / `--sugerencias-llm`):
+    when a search is badly phrased, the API returns a `sugerencia` field ("probá con: …")
+    that the frontend offers as a link. Mined OFFLINE from the search log, never generated
+    at query-time (principle 2) — query-time is a lookup in an in-memory map, zero DB hits.
+    - **Real pairs first** (`--sugerencias`, no AI): `sesionizar()` groups `busquedas_log`
+      rows into sessions per `ip_hash` (30-min inactivity gap), **collapsing the tab
+      fan-out** (the frontend hits /leyes + /articulos + /sentencias with the same `q`, so
+      one search is three rows — but only CONSECUTIVE repeats collapse: A→B→A stays three
+      steps, since going back to A is the signal that B failed). `extraerPares()` then keeps
+      sessions where the FIRST query has no anchor and a LATER one does — anchor = a click
+      or a `dwell_ms >= 15s` in `eventos_navegacion`. That pair is a rewrite a real human
+      wrote. `agruparPares()` counts DISTINCT people and, when the same bad query led to
+      different destinations, keeps the most-voted one (and drops the case entirely on an
+      exact tie — no criterion to pick).
+    - **LLM second** (`--sugerencias-llm`), only for failed queries nobody rewrote:
+      qwen2.5:7b via local Ollama (`SUGERENCIAS_OLLAMA_MODEL`), few-shot prompted with the
+      real pairs above (a generic model doesn't know "echar a un empleado" leads to
+      "notoria mala conducta"). Two filters before anything is proposed: `validarCandidata()`
+      (pure) rejects **any suggestion containing a digit** — an hallucinated ley number
+      offered as a suggestion is exactly the legal risk principle 3 forbids, and a number
+      that exists but is wrong is worse and harder to catch — plus empties, >120 chars and
+      rewrites that normalize to the query itself; then `contarResultados()` runs the real
+      search and drops anything matching nothing.
+    - **Everything is born `pendiente`.** Only `estado = 'aprobada'` rows reach query-time
+      (`comun/sugerencias-db.ts` filters on it). Moderation via `/api/admin/sugerencias`
+      (panel) (the CLI is read-only: `--sugerencias --revisar`); the criterion and the daily
+      routine live in the `revisar-sugerencias` skill (`.claude/skills/`). Moderation lives
+      in the admin endpoints and NOT in the CLI because approving has to reload the server's
+      in-memory map, which a separate process can't do. Rejecting sets
+      `estado = 'rechazada'` and KEEPS the row — a tombstone so the next mining run doesn't
+      re-propose the same thing; there is deliberately no endpoint that deletes rows.
+      `PUT /api/admin/sugerencias/:q` writes one by hand (`origen='manual'`, exposed as the
+      panel's new-suggestion form) — the main path today, since mining proposes almost
+      nothing at current traffic.
+    - **MEASURED YIELD (2026-08-15, prod replica, 25 days / 2.534 searches / 657 people):**
+      740 sessions → 13 pairs → **0 with >= 2 people**. With the default
+      `--min-personas=2` this job proposes NOTHING at current traffic, so the realistic
+      workflow today is `--min-personas=1 --dry-run` plus hand-curation in the panel, not
+      automated proposal. Of those 13, twelve are genuine reformulations and one is the
+      widening case the overlap guard can't see ("despido indirecto" → "despido").
+      Without the overlap guard it was 47 pairs with ~6-8 useful ones: the session
+      heuristic alone can't tell "rephrased the same need" from "went on to search
+      something else", and most raw pairs were topic jumps ("Nocturnidad" → "Licencia
+      anual").
+    - **Never on identifiers**: `interpretarQuery` (`api/buscar/interpretar.ts`) skips the
+      lookup entirely when a ley, artículo or decreto number was extracted (principle 3) —
+      it's not enough that `normalizarParaFeedback` returns `""` for the pure case, since
+      "artículo 26 constitución despido" has both an identifier and conceptual text. Keyed by
+      `q_normalizada`, so suggestions are word-order insensitive like the rest of the
+      feedback/log pipeline. The admin `PUT` normalizes the key it receives: storing a raw
+      phrase would leave a row that silently never fires.
+
+13. **Curated highlighted norm** (`comun/destacados-db.ts`, table `destacados`, admin CRUD
+    at `/api/admin/destacados`): the norm a moderator picked BY HAND as the answer to a
+    query. `/api/buscar/leyes` returns it in a `destacado` field, with the same shape as a
+    `data` hit (plus `nota`/`via`), and the frontend paints it above the list, labeled "Norma
+    más relevante" (never "the answer" — principle 4: sources, not legal conclusions).
+    - **Why a third lever**: `alias_leyes` resolves an exact nickname, `feedback_relevancia`
+      PUSHES a score. Neither fixes the case where the central norm doesn't repeat the term
+      in its `titulo` (weight A) and hundreds of sectoral norms do: it stays buried no matter
+      how the user rephrases. Real case: "recibo de sueldo" → decreto 278/2017 (Planilla de
+      Trabajo Unificada, art. 19 obliges the employer to hand over the pay slip), absent from
+      every page of results, drowned by Consejos de Salarios decretos.
+    - **The trigger is SEMANTIC, and that's the whole point.** `sugerencias_query` fires only
+      on the exact normalized key, which makes it nearly useless in practice ("recibo de
+      sueldo" and "no me entregan recibos" are different keys). Here the cascade is exact →
+      cosine over `q_embedding` >= `UMBRAL_SIM_DESTACADO` (0.92, env
+      `BUSCAR_UMBRAL_SIM_DESTACADO`), the same pattern as the feedback boost.
+    - **GOTCHA — both sides must embed the SAME representation.** `q_embedding` is computed
+      over `q_normalizada`, so query-time embeds `normalizarParaFeedback(q)` too, NOT
+      `interp.textoConceptual` (which is what the search branch embeds). With the crossed
+      comparison the similarity degrades and the semantic branch stops firing where it
+      should — and the integration tests can't see it, because the embeddings mock returns a
+      fixed vector for every text. Measured against the prod replica, anchor "recibo de
+      sueldo" (cosine between normalized keys): useful paraphrases land at 0.9208-0.9547 and
+      unrelated controls at 0.8350-0.8678. The noise floor is high (two unrelated queries
+      already sit at 0.83), so lowering the threshold is not free — cover extra phrasings by
+      curating the key in the panel, not by loosening it for everyone.
+    - Both levers share one memoized vector. `buscarFactoresAprobados`
+      (`api/server-comun.ts`) had the same crossed-comparison bug and it IS fixed: the two
+      handlers build `obtenerVecClave()` over `normalizarParaFeedback(q)` and hand it to the
+      feedback boost and to the highlighted norm alike, so a search now pays two distinct
+      embeddings (that's why `precalentar()` warms the normalized key too). Careful with
+      where that `let` goes: it has to be declared BEFORE the first
+      `buscarFactoresAprobados` call, or the TDZ `ReferenceError` lands inside that
+      function's try/catch and silently degrades to "no boost".
+    - Never on identifier queries (`tieneIdentificador`, principle 3): without that guard
+      "ley 19889 recibo de sueldo" normalizes to the same key as "recibo de sueldo" and
+      someone asking for a norm BY NUMBER would get a different one highlighted.
+    - The highlighted norm is removed from `data` (so the frontend doesn't paint it twice)
+      but `total`/`conteos` are NOT adjusted — they keep counting what's in the corpus, which
+      is what the tab badge promises. It's also filtered by the open tab (`?tipo=`), and with
+      the table empty the whole feature costs zero (`hayDestacados()` cached 60s, invalidated
+      by every admin mutation).
 
 ### Data quirks (from the real JSON response)
 
