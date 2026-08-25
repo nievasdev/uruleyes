@@ -6,7 +6,10 @@
  * ──────────────────────────────────────────────────────────
  */
 
-export const USER_AGENT = "UruleyesBot/0.1 (+https://uruleyes.uy) scraper";
+// OJO: el WAF de parlamento.gub.uy corta el stream HTTP/2 (NGHTTP2_PROTOCOL_ERROR)
+// si el User-Agent contiene el token "bot", esté donde esté (bisectado 2026-08-25:
+// se lleva puestos hasta a Googlebot y bingbot). No volver a meter "Bot" acá.
+export const USER_AGENT = "Uruleyes/0.1 (+https://uruleyes.uy)";
 
 export type PayloadCrudo = Record<string, unknown>;
 
