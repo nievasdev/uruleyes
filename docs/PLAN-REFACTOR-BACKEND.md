@@ -372,14 +372,34 @@ que prod ya tiene → hay que borrar las viejas e insertar sin `id`). El `tsv` e
 
 ## 9. Estado
 
+_Última actualización: 2026-08-25._
+
 - [x] Arquitectura y convenciones acordadas (2026-07-24).
 - [x] Auditoría de seguridad del SQL actual: limpio.
 - [x] Memoria guardada: `refactor-server-ts-routers-planos`.
 - [x] Relevamiento de ramas en espera y su choque con el refactor (2026-08-01, §7).
-- [ ] **Vaciar la cola de ramas que tocan `server.ts`** — bloqueante de la Etapa 1. N4 primero.
-- [ ] **Etapa 1** — pendiente de OK para arrancar. (Opus prepara el detalle línea-por-línea,
-      la ejecución mecánica va a subagente Sonnet.)
-- [ ] Etapas 2–5.
+- [x] **Cola de ramas que tocan `server.ts` vaciada**: `feat/n4-semantica-leyes`,
+      `feat/alias-codigos`, `feat/derogacion-articulos`, `feat/anexos-codigos`,
+      `feat/anexos-tratados`, `fix/anexos-reglamento` y `fix/fragmento-articulo` están todas
+      en `main`. Quedan sin mergear solo las ortogonales (`build/migracion-pnpm`,
+      `docs/documentacion-completa`, `feat/alerta-log-busquedas-mail`).
+- [x] **Etapas 1 a 5**, todas en `refactor/etapa-1-fundaciones` (el nombre de la rama quedó
+      viejo: terminó llevando el refactor completo):
+      `28dd8f9` fundaciones · `7b04946` routers simples · `370bf44` núcleo de leyes ·
+      `6ac0b90` artículos + sentencias + router agregador.
+- [x] **Reestructura de carpetas** (fuera del plan original, `34e9797`…`13afdda`): se fundió
+      `Scrapper/` con la raíz del repo, se unificaron `docs/` y los dos `CLAUDE.md`, y `src/`
+      quedó partido en `api/`, `ingesta/` y `comun/`.
+- [x] Code review de la rama (2026-08-14, `docs/CODE-REVIEW-rama-refactor-2026-08-14.md`).
+- [x] Rama al día con `main` (2026-08-25): entró el fix del User-Agent de parlamento (PR #40).
+      `./test-all.sh --int` en verde: 603 unit, 268 integración.
+
+Pendiente:
+
+- [ ] **Hallazgo 🟠 del code review**: la norma promovida por alias pierde su fragmento
+      "nombrada por título" (`src/api/buscar/leyes.ts`), defecto introducido en el port del
+      fragmento (`dfc4102`). Ver el detalle en el doc del review.
+- [ ] Abrir el PR de la rama contra `main`.
 - [ ] `feat/anexos-reglamento` (§8.1): commit + rebase a `main` + migración de datos a prod.
       **Esperando** a que termine el backfill `--embeddings-sentencias` (el deploy hace
       `git pull` sobre el árbol desde el que corre, y el `docker compose build` con el swap
