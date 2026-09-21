@@ -230,7 +230,9 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
    * artículo que matchea (ver sqlDetallesLeyes). El llamador los pasa ya
    * calculados a partir de `datosCandidatos`, que ya trae el título de
    * todos los candidatos para la REGLA 1 del ranking — así el fragmento no
-   * cuesta un roundtrip nuevo a la DB por búsqueda.
+   * cuesta un roundtrip nuevo a la DB por búsqueda. La excepción es el id
+   * que INSERTA la promoción por alias (no es candidato): su título se
+   * trae aparte, y solo en ese caso.
    */
   async function detallesLeyes(ids: number[], textoTsquery: string | null, idsPromovibles: number[]) {
     if (ids.length === 0) return [];
@@ -385,11 +387,16 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     );
 
     const pagina = ordenados.slice(offset, offset + pageSize);
-    const promovibles = filtrarPromoviblesTitulo(
-      pagina,
-      new Map(datosCandidatos.map(f => [f.id, f.titulo])),
-      queryNormalizada
-    );
+    // La promoción por alias puede INSERTAR un id que no vino de ninguna
+    // rama, así que no está en `datosCandidatos`: sin su título,
+    // filtrarPromoviblesTitulo no lo reconoce como "nombrado por título" y
+    // el fragmento sale de un artículo profundo (el art. 187 del Código
+    // Civil). Se completan solo los faltantes: la query extra se paga
+    // únicamente cuando hubo inserción, no en cada búsqueda.
+    const tituloPorId = new Map(datosCandidatos.map(f => [f.id, f.titulo]));
+    const faltantes = pagina.filter(id => !tituloPorId.has(id));
+    for (const f of await datosCandidatosLeyes(faltantes)) tituloPorId.set(f.id, f.titulo);
+    const promovibles = filtrarPromoviblesTitulo(pagina, tituloPorId, queryNormalizada);
     const filas = (await detallesLeyes(pagina, textoUsado, promovibles)).map(f => ({
       ...(f as { id: number }),
       origen: origen.get((f as { id: number }).id) ?? "fts",
