@@ -58,6 +58,13 @@ no en todas las búsquedas como hacía main.
 **Ningún test lo detectó**, y ese es el dato más importante del hallazgo: los 10 tests de
 integración del fragmento que trajo el merge no cubren la combinación alias+fragmento.
 
+**✅ RESUELTO 2026-09-21** en `138259a`: se completan los títulos de los ids de la página que
+faltan en `datosCandidatos`. Test: `src/__tests__/api.alias-fragmento.int.test.ts` (reproduce el
+caso real con `BUSCAR_CANDIDATOS_FTS=1`; incluye precondición, control, y un test que cuenta las
+queries para fijar que sin inserción no se paga el roundtrip extra). Verificado con dos mutantes
+(sin completar títulos / completando siempre), ambos detectados, y cobertura v8 al 100% de
+sentencias y ramas en las líneas del fix.
+
 ### 🟠 MEDIA — El primer deploy automático después de mergear va a fallar
 
 `.github/workflows/ci.yml:39`. Ya estaba en el review del 2026-08-07 y **sigue sin resolverse**;
