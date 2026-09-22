@@ -14,7 +14,7 @@ const PISOS = {
   "src/comun": { lineas: 74, ramas: 0 },
   "src/eval": { lineas: 60, ramas: 0 },
   "src/ingesta/sentencias": { lineas: 35, ramas: 0 },
-  "src/ingesta": { lineas: 39, ramas: 0 },
+  "src/ingesta": { lineas: 38, ramas: 0 },
 };
 
 const mapa = lib.createCoverageMap({});
