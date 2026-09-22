@@ -29,7 +29,7 @@ vi.mock("../comun/embeddings/pool", () => ({
   vectorALiteral: vi.fn(() => "[]"),
 }));
 
-const FUENTE = "parlamento-ley-40010";
+const FUENTE = "parlamento-ley-77910";
 const TERMINO = "zzzfeedbacksinsemantica";
 
 suite("POST /api/feedback con semántica apagada (sin q_embedding)", () => {
@@ -42,7 +42,7 @@ suite("POST /api/feedback con semántica apagada (sin q_embedding)", () => {
     await pool.query(`DELETE FROM leyes WHERE fuente_id = $1`, [FUENTE]);
     await pool.query(
       `INSERT INTO leyes (fuente_id, numero_ley, titulo, fecha_promulgacion, texto_completo, acceso)
-       VALUES ($1, 40010, 'Ley de prueba sin semántica', '2020-01-01', $2, 'completo')`,
+       VALUES ($1, 77910, 'Ley de prueba sin semántica', '2020-01-01', $2, 'completo')`,
       [FUENTE, `${TERMINO} contenido de prueba.`],
     );
     const { crearApp } = await import("../api/server.js");
