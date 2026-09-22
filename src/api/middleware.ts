@@ -48,7 +48,10 @@ export function crearLimitador(max: number) {
  * siempre agrega, incluso detrás del Tunnel) con fallback a `req.ip` para
  * correr local sin pasar por Cloudflare.
  */
-const LIMPIEZA_CADA = 5000; // IPs distintas antes de barrer entradas vencidas
+// IPs distintas antes de barrer entradas vencidas. No se importa intEnv de
+// server-comun.ts acá para evitar un ciclo (server-comun.ts ya importa
+// crearLimitador de este archivo) — mismo patrón directo que CACHE_LEY_TTL_MS.
+const LIMPIEZA_CADA = parseInt(process.env.RATE_LIMIT_LIMPIEZA_CADA ?? "5000", 10);
 
 export function crearRateLimitPorIp(maxPorVentana: number, ventanaMs: number) {
   const contadores = new Map<string, { cuenta: number; reinicioEn: number }>();
@@ -87,7 +90,7 @@ export function crearRateLimitPorIp(maxPorVentana: number, ventanaMs: number) {
  * Clave = URL completa (path + querystring). Solo cachea respuestas 200.
  */
 const CACHE_BUSQUEDA_TTL_MS = parseInt(process.env.CACHE_BUSQUEDA_TTL_MS ?? "60000", 10);
-const CACHE_BUSQUEDA_MAX = 1000;
+const CACHE_BUSQUEDA_MAX = parseInt(process.env.CACHE_BUSQUEDA_MAX ?? "1000", 10);
 
 // Cache-Control para que cachés HTTP externos (Cloudflare edge, navegador)
 // guarden las respuestas de búsqueda además del cache en memoria de acá.

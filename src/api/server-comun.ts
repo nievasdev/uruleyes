@@ -51,7 +51,7 @@ export function parsePaginacion(query: express.Request["query"]): { page: number
  * = fuente_id, se descarta el más viejo al pasar el tope. Ver
  * docs/prueba-carga.md.
  */
-const CACHE_LEY_MAX = 2000;
+const CACHE_LEY_MAX = intEnv("CACHE_LEY_MAX", 2000);
 export const CACHE_LEY_TTL_MS = parseInt(process.env.CACHE_LEY_TTL_MS ?? "300000", 10); // 5 min
 const cacheLey = new Map<string, { hasta: number; valor: unknown }>();
 

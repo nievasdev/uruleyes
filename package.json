@@ -14,7 +14,7 @@
     "resumenes": "tsx src/ingesta/index.ts --resumenes",
     "embeddings": "tsx src/ingesta/index.ts --embeddings",
     "dry-run": "tsx src/ingesta/index.ts --backfill --dry-run",
-    "serve": "tsx src/api/server.ts",
+    "serve": "tsx src/api/main.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

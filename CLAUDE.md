@@ -70,7 +70,7 @@ npx tsx src/ingesta/index.ts --sugerencias --revisar       # read-only: pending 
 npx tsx src/ingesta/index.ts --sugerencias-llm             # for failed queries with no real pair, ask a local Ollama model for rewrites
 npx tsx src/ingesta/index.ts --sugerencias-llm --limite=20 --dry-run   # cap how many failed queries to try (debug)
 
-npx tsx src/api/server.ts                              # Express API on PORT (default 4000)
+npx tsx src/api/main.ts                                 # Express API on PORT (default 4000)
 
 # npm shortcuts: npm run backfill | npm run dry-run | npm run diario | npm run textos | npm run decretos | npm run normalizar | npm run serve
 ```

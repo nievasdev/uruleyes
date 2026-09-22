@@ -11,6 +11,7 @@
  * ──────────────────────────────────────────────────────────
  */
 
+import type http from "node:http";
 import express from "express";
 import cors from "cors";
 import * as dotenv from "dotenv";
@@ -194,7 +195,7 @@ const QUERIES_POPULARES = [
   "defensa del consumidor", "protección de datos personales", "jubilación", "daños y perjuicios",
 ];
 
-async function precalentar() {
+export async function precalentar() {
   try {
     if (!(await semanticaDisponible())) return; // sin pgvector no se usan embeddings
     const conceptuales: string[] = [];
@@ -228,14 +229,21 @@ export function iniciarServidor(port = PORT) {
   });
 }
 
-// Levantamos el servidor solo si se ejecuta directamente (tsx src/server.ts),
-// no cuando el módulo se importa desde un test de integración (que corre sus
-// propias migraciones contra la base efímera antes de usar crearApp()).
-// Las migraciones corren acá porque server.ts es el único entry point en el
-// container Docker: a diferencia del scraper (index.ts), nadie más las dispara
-// en ese entorno, así que una DB nueva (prep/prod) se auto-provisiona al arrancar.
-if (require.main === module) {
-  ejecutarMigraciones()
+/**
+ * Arranque real del API: migraciones → recarga de diccionarios → listen.
+ * Vive acá (y no suelto en el entry point) para poder testearlo en proceso,
+ * incluido el camino de error que termina el proceso. El entry point es
+ * main.ts, que solo llama a esta función.
+ *
+ * Las migraciones corren acá porque server.ts (vía main.ts) es el único
+ * entry point en el container Docker: a diferencia del scraper (index.ts),
+ * nadie más las dispara en ese entorno, así que una DB nueva (prep/prod) se
+ * auto-provisiona al arrancar. No corre cuando el módulo se importa desde un
+ * test de integración (que corre sus propias migraciones contra la base
+ * efímera antes de usar crearApp()) porque nada llama a arrancar() ahí.
+ */
+export function arrancar(): Promise<http.Server | undefined> {
+  return ejecutarMigraciones()
     .then(() => recargarSinonimosSeguro())
     .then(() => recargarAliasLeyesSeguro())
     .then(() => recargarSugerenciasSeguro())
@@ -243,5 +251,6 @@ if (require.main === module) {
     .catch(e => {
       console.error("Error fatal corriendo migraciones:", e);
       process.exit(1);
+      return undefined;
     });
 }
