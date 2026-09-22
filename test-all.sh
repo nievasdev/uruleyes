@@ -8,9 +8,13 @@
 #     3. tests unitarios (vitest run)
 #
 # Flags opcionales:
-#     --int    además, tests de integración del API (solo si hay TEST_DATABASE_URL)
-#     --load   además, pruebas de carga (necesitan el API corriendo; tardan minutos)
-#     --quick  solo los tests unitarios (saltea typecheck y lint)
+#     --int       además, tests de integración del API (solo si hay TEST_DATABASE_URL)
+#     --load      además, pruebas de carga (necesitan el API corriendo; tardan minutos)
+#     --quick     solo los tests unitarios (saltea typecheck y lint)
+#     --cobertura reemplaza los pasos "unit" e "integración" por un único paso
+#                 "cobertura" (npm run test:cobertura, que ya corre los dos suites
+#                 con v8 y combina el resultado — implica --int, no hace falta pasarlo
+#                 aparte aunque combinarlo no rompe nada)
 #
 # Sale con código != 0 ante la primera etapa que falle (fail-fast) e imprime
 # un resumen al final. Pensado para correr local y en CI.
@@ -23,11 +27,13 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORRER_INT=0
 CORRER_LOAD=0
 QUICK=0
+COBERTURA=0
 for arg in "$@"; do
   case "$arg" in
-    --int)   CORRER_INT=1 ;;
-    --load)  CORRER_LOAD=1 ;;
-    --quick) QUICK=1 ;;
+    --int)       CORRER_INT=1 ;;
+    --load)      CORRER_LOAD=1 ;;
+    --quick)     QUICK=1 ;;
+    --cobertura) COBERTURA=1; CORRER_INT=1 ;;
     -h|--help)
       grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Flag desconocida: $arg (usá --help)"; exit 2 ;;
@@ -70,20 +76,26 @@ if [ "$QUICK" -eq 0 ]; then
   corre "typecheck" "$RAIZ" npm run --silent typecheck
   corre "lint"      "$RAIZ" npm run --silent lint
 fi
-corre "unit"        "$RAIZ" npm run --silent test:unit
+if [ "$COBERTURA" -eq 1 ]; then
+  # Reemplaza los pasos "unit" e "integración": scripts/cobertura.sh ya corre
+  # los dos suites (con TEST_DATABASE_URL o un pg efímero) y combina el resultado.
+  corre "cobertura" "$RAIZ" npm run --silent test:cobertura
+else
+  corre "unit"        "$RAIZ" npm run --silent test:unit
 
-# ── integración del API (opcional) ──────────────────────────────────────────
-# Con TEST_DATABASE_URL usa esa base; si no, levanta un Postgres efímero
-# descartable (necesita `initdb` en el PATH). Si no hay ninguno, se saltea.
-if [ "$CORRER_INT" -eq 1 ]; then
-  if [ -n "${TEST_DATABASE_URL:-}" ]; then
-    corre "integración" "$RAIZ" npm run --silent test:integracion
-  elif command -v initdb >/dev/null 2>&1; then
-    corre "integración (pg efímero)" "$RAIZ" npm run --silent test:integracion:efimero
-  else
-    printf '\n%s⚠ --int: no hay TEST_DATABASE_URL ni initdb en el PATH; se saltea la integración.%s\n' "$AMAR" "$FIN"
-    printf '   Opción A: export TEST_DATABASE_URL=postgres://user:pass@host:5432/uruleyes_test\n'
-    printf '   Opción B: instalá postgresql (trae initdb) y se levanta una base efímera sola.\n'
+  # ── integración del API (opcional) ────────────────────────────────────────
+  # Con TEST_DATABASE_URL usa esa base; si no, levanta un Postgres efímero
+  # descartable (necesita `initdb` en el PATH). Si no hay ninguno, se saltea.
+  if [ "$CORRER_INT" -eq 1 ]; then
+    if [ -n "${TEST_DATABASE_URL:-}" ]; then
+      corre "integración" "$RAIZ" npm run --silent test:integracion
+    elif command -v initdb >/dev/null 2>&1; then
+      corre "integración (pg efímero)" "$RAIZ" npm run --silent test:integracion:efimero
+    else
+      printf '\n%s⚠ --int: no hay TEST_DATABASE_URL ni initdb en el PATH; se saltea la integración.%s\n' "$AMAR" "$FIN"
+      printf '   Opción A: export TEST_DATABASE_URL=postgres://user:pass@host:5432/uruleyes_test\n'
+      printf '   Opción B: instalá postgresql (trae initdb) y se levanta una base efímera sola.\n'
+    fi
   fi
 fi
 

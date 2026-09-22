@@ -4,7 +4,8 @@
 # integración) del backend, y además dos chequeos de "el deploy no va a
 # fallar", antes de cada push:
 #
-#   1. ./test-all.sh --int  (typecheck + lint + unit + integración, ~13s)
+#   1. ./test-all.sh --int --cobertura  (typecheck + lint + cobertura combinada
+#      unit+integración con piso de %, ver scripts/cobertura.sh)
 #   2. npm ci --dry-run — detecta package.json/package-lock.json
 #      desincronizados (~0,8s)
 #   3. docker build de la imagen del API — confirma que el
@@ -58,11 +59,11 @@ cd "$RAIZ" || exit 1
 
 AZUL=$'\e[36m'; AMAR=$'\e[33m'; FIN=$'\e[0m'
 
-./test-all.sh --int
+./test-all.sh --int --cobertura
 CODIGO=$?
 
 if [ "$CODIGO" -ne 0 ]; then
-  printf '\n✗ pre-push: ./test-all.sh --int falló (typecheck/lint/unit/integración) — push abortado.\n'
+  printf '\n✗ pre-push: ./test-all.sh --int --cobertura falló (typecheck/lint/cobertura) — push abortado.\n'
   printf '  Corregí lo que reporta arriba y volvé a intentar.\n'
   printf '  Si es una excepción justificada, salteá el hook con:\n'
   printf '      git push --no-verify\n'

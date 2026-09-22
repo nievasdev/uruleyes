@@ -85,6 +85,7 @@ its `VITE_API_URL` at `http://localhost:4000`.
 ./test-all.sh --quick   # unit tests only (skip typecheck/lint)
 ./test-all.sh --int     # + API integration tests (uses TEST_DATABASE_URL, else boots an ephemeral PG)
 ./test-all.sh --load    # + load tests (need the API running; see loadtest/)
+./test-all.sh --cobertura  # replaces unit+integration with combined v8 coverage (implies --int); npm run test:cobertura
 ```
 
 Or directly: `npm run {typecheck,lint,test:unit}`. Test runner is **Vitest**; ESLint flat

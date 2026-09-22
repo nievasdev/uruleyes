@@ -26,3 +26,6 @@ Thelegaltool/
 
 # Resultados de pruebas de carga (loadtest/), no versionados
 loadtest/resultados/
+
+# Reportes de cobertura (npm run test:cobertura), regenerables
+coverage/
