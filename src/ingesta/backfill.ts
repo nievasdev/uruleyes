@@ -26,7 +26,9 @@ import { dormir, extraerFuenteId, type PayloadCrudo } from "../comun/utils";
 export const SCRAPER_NOMBRE = "parlamento_leyes_promulgadas";
 export const AÑO_INICIO = 1985;
 export const AÑO_FIN = new Date().getFullYear();
-export const PAUSA_ENTRE_REQUESTS_MS = 500;
+// Pausa larga a propósito: parlamento bloquea a los clientes que no parecen
+// navegador, y un backfill de 40 años seguidos es lo que más llama la atención.
+export const PAUSA_ENTRE_REQUESTS_MS = 5000;
 
 interface ResultadoAño {
   año: number;

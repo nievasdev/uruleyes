@@ -17,13 +17,18 @@ export function dormir(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export async function fetchConTimeout(url: string, timeoutMs = 30_000, accept = "application/json"): Promise<Response> {
+export async function fetchConTimeout(
+  url: string,
+  timeoutMs = 30_000,
+  accept = "application/json",
+  userAgent = USER_AGENT,
+): Promise<Response> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       headers: {
-        "User-Agent": USER_AGENT,
+        "User-Agent": userAgent,
         "Accept": accept,
       },
       signal: controller.signal,

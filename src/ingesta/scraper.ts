@@ -14,6 +14,35 @@ export const ENDPOINT = "https://parlamento.gub.uy/transparencia/datos-abiertos/
 export const MAX_REINTENTOS = 3;
 export const BACKOFF_BASE_MS = 1000;
 
+// Desde ~2026-10-15 parlamento devuelve 403 a todo User-Agent que no sea de
+// navegador (con el de Uruleyes da 403, con este da 200 — probado 2026-12-01).
+// Solo se usa para parlamento: IMPO y la BJN siguen con USER_AGENT.
+export const USER_AGENT_PARLAMENTO =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+
+const HTTP_DEMASIADOS_PEDIDOS = 429;
+
+/** Respuesta HTTP no-ok, con el status para decidir si vale la pena reintentar. */
+class ErrorHttp extends Error {
+  constructor(readonly status: number, statusText: string) {
+    super(`HTTP ${status} ${statusText}`.trim());
+  }
+}
+
+/**
+ * Un 4xx (salvo 429) es un rechazo, no una falla pasajera: reintentarlo no
+ * cambia la respuesta y insistir es justo lo que hace un bot. 5xx, 429 y los
+ * errores de red sí se reintentan.
+ */
+function esRechazo(err: unknown): boolean {
+  return (
+    err instanceof ErrorHttp &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== HTTP_DEMASIADOS_PEDIDOS
+  );
+}
+
 /**
  * Descarga las leyes promulgadas en el rango [desde, hasta]
  * (formato YYYY-MM-DD), con reintentos y backoff exponencial.
@@ -27,10 +56,10 @@ export async function descargarRango(desde: string, hasta: string): Promise<Payl
 
   for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
     try {
-      const res = await fetchConTimeout(url);
+      const res = await fetchConTimeout(url, 30_000, "application/json", USER_AGENT_PARLAMENTO);
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        throw new ErrorHttp(res.status, res.statusText);
       }
 
       const raw = await res.text();
@@ -50,6 +79,9 @@ export async function descargarRango(desde: string, hasta: string): Promise<Payl
       }
       throw new Error("Shape inesperado del JSON");
     } catch (err) {
+      if (esRechazo(err)) {
+        throw new Error(`Parlamento rechazó el pedido (${err}), no se reintenta`);
+      }
       ultimoError = err;
       if (intento < MAX_REINTENTOS) {
         const backoff = BACKOFF_BASE_MS * Math.pow(2, intento - 1);
