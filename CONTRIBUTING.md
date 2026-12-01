@@ -22,8 +22,8 @@ English.
   need to be built from source). The migrations create the extensions and every table on the
   first run.
 - `initdb` (ships with PostgreSQL) to run the integration tests against a throwaway
-  database. On Debian/Ubuntu it is not on the `PATH`: use
-  `PATH=/usr/lib/postgresql/18/bin:$PATH`.
+  database. On Debian/Ubuntu it lives outside the `PATH`, in
+  `/usr/lib/postgresql/<version>/bin`; the test scripts find it there on their own.
 - Optional: **Docker**, used by the pre-push hook to check that the API image builds.
 - Optional but recommended: [**gitleaks**](https://github.com/gitleaks/gitleaks), used by the
   pre-commit hook to stop secrets from being committed.

@@ -13,6 +13,13 @@
 set -euo pipefail
 
 [ "$#" -ge 1 ] || { echo "uso: con-pg-efimero.sh <comando...>"; exit 2; }
+
+# Debian/Ubuntu install the server binaries (initdb, pg_ctl) outside the PATH,
+# under /usr/lib/postgresql/<version>/bin. Use the newest one if needed.
+if ! command -v initdb >/dev/null; then
+  BIN_PG="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)"
+  [ -n "$BIN_PG" ] && export PATH="$BIN_PG:$PATH"
+fi
 command -v initdb >/dev/null || { echo "✗ initdb no está en el PATH (instalá postgresql)"; exit 1; }
 
 DATADIR="$(mktemp -d "${TMPDIR:-/tmp}/uruleyes-pg.XXXXXX")"

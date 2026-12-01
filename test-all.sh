@@ -80,7 +80,7 @@ corre "unit"        "$RAIZ" npm run --silent test:unit
 if [ "$CORRER_INT" -eq 1 ]; then
   if [ -n "${TEST_DATABASE_URL:-}" ]; then
     corre "integración" "$RAIZ" npm run --silent test:integracion
-  elif command -v initdb >/dev/null 2>&1; then
+  elif command -v initdb >/dev/null 2>&1 || compgen -G "/usr/lib/postgresql/*/bin/initdb" >/dev/null; then
     corre "integración (pg efímero)" "$RAIZ" npm run --silent test:integracion:efimero
   else
     printf '\n%s⚠ --int: no hay TEST_DATABASE_URL ni initdb en el PATH; se saltea la integración.%s\n' "$AMAR" "$FIN"
