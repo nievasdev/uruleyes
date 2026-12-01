@@ -26,7 +26,6 @@
     "src/comun/destacados-db.ts": ["exports", "types"],
     "src/comun/embeddings/pool.ts": ["exports"],
     "src/comun/embeddings/sentencias.ts": ["types"],
-    "src/comun/rate-limit.ts": ["exports", "types"],
     "src/comun/sql-where.ts": ["types"],
     "src/comun/utils.ts": ["exports"],
     "src/eval/evaluar.ts": ["types"],

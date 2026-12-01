@@ -11,7 +11,7 @@ import express from "express";
 import { pool } from "../comun/db";
 import { normalizarParaFeedback } from "./buscar/interpretar";
 import { embeberConsulta, vectorALiteral, semanticaDisponible } from "../comun/embeddings/pool";
-import { crearLimitadorCooldown } from "../comun/rate-limit";
+import { createCooldownLimiter } from "../comun/cooldown-limiter";
 import { ipReal, hashIp } from "./server-comun";
 
 export const routerFeedback = express.Router();
@@ -25,11 +25,11 @@ export interface RespuestaFeedback {
 /**
  * Cooldown de voto por IP: como mucho un voto cada VENTANA_FEEDBACK_MS,
  * independientemente de la query o el artículo — evita que un cliente
- * infle feedback_relevancia en ráfaga. Extraído a rate-limit.ts (puro,
+ * infle feedback_relevancia en ráfaga. Extraído a cooldown-limiter.ts (puro,
  * con reloj inyectable) para poder testearlo en unidad sin timers reales.
  */
 const VENTANA_FEEDBACK_MS = 90_000;
-const limitadorFeedback = crearLimitadorCooldown(VENTANA_FEEDBACK_MS);
+const limitadorFeedback = createCooldownLimiter({ windowMs: VENTANA_FEEDBACK_MS });
 
 /**
  * POST /api/feedback { q, fuenteId, articuloId? }: un lawyer PROPONE que una
@@ -44,9 +44,9 @@ const limitadorFeedback = crearLimitadorCooldown(VENTANA_FEEDBACK_MS);
 routerFeedback.post("/feedback", async (req, res) => {
   const ipHash = hashIp(ipReal(req));
 
-  const cooldown = limitadorFeedback.intentar(ipHash);
-  if (!cooldown.permitido) {
-    res.set("Retry-After", String(Math.ceil(cooldown.esperaMs / 1000)));
+  const cooldown = limitadorFeedback.tryAcquire(ipHash);
+  if (!cooldown.allowed) {
+    res.set("Retry-After", String(Math.ceil(cooldown.waitMs / 1000)));
     res.status(429).json({ error: "Esperá un momento antes de votar de nuevo" });
     return;
   }

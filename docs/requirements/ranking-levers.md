@@ -99,8 +99,10 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   `yaVotado`.
   *Covered by:* `› voto con articuloId VÁLIDO…`, `› misma IP+q+norma SIN articuloId → propuesta DISTINTA…`, `› repetir el voto granular exacto… → 200 yaVotado`.
 - **CA-95** (R-49) — Given the cooldown, then the first try passes, a second within the window is
-  blocked, it passes again afterwards, and each key is independent.
-  *Covered by:* `rate-limit.test.ts › crearLimitadorCooldown` (five cases).
+  blocked with the remaining wait (and does not restart the window), it passes again once the
+  window has passed, each key is independent, and expired keys are swept from memory without
+  touching the ones still cooling down.
+  *Covered by:* `cooldown-limiter.test.ts › createCooldownLimiter` (ten cases).
 - **CA-96** (R-50) — Given votes on an approved proposal, then `votos` grows and the status stays.
   *Covered by:* `› votos sobre una propuesta APROBADA aumentan votos sin tocar estado`.
 - **CA-97** (R-51) — Given an approved proposal, then that norm overtakes the one above it;
