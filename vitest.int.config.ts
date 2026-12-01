@@ -13,6 +13,10 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 60_000,
     fileParallelism: false,
+    // Every test file runs on its own copy of a template database (schema already migrated), so
+    // what one file leaves behind can never change another file's results.
+    globalSetup: ["src/__tests__/int-databases.mts"],
+    setupFiles: ["src/__tests__/int-database.setup.mts"],
     // Todos los tests de este archivo pegan desde la misma IP (loopback) al
     // mismo rate limit por IP de /api/buscar (MAX_BUSQUEDAS_POR_MINUTO,
     // default 30/min en server.ts) — con la suite completa de búsquedas más
