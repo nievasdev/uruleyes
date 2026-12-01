@@ -1,207 +1,117 @@
 /**
- * leyes.ts
- * ──────────────────────────────────────────────────────────
- * Endpoints de lectura sobre la tabla normalizada `leyes`: `/api/leyes*`.
- * Mudanza pura desde server.ts (Etapa 2 del refactor, ver
- * PLAN-REFACTOR-BACKEND.md) — mismo SQL, mismas respuestas, solo cambia de
- * archivo. Molde: admin.ts.
- * ──────────────────────────────────────────────────────────
+ * Reading normalized norms: `/api/leyes*` — the list, a norm's page with its articles, and the
+ * rulings that cite a norm (R-64, R-65, R-66, R-67). The JSON field names are the database
+ * columns; they are renamed with the rest of the HTTP contract at the end of the refactor.
  */
 import express from "express";
 import { pool } from "../comun/db";
-import { crearLimitador } from "./middleware";
+import { crearLimitador as createInFlightLimiter } from "./middleware";
+import { paginated, parsePagination } from "./pagination";
 import {
-  parsePaginacion,
-  CACHE_LEY_TTL_MS,
-  servirLeyCacheada,
-  leyCacheSet,
-  limitarSentencia,
-  CAMPOS_SENTENCIA_LISTA,
+  intEnv,
+  CACHE_LEY_TTL_MS as PAGE_CACHE_TTL_MS,
+  servirLeyCacheada as serveCachedPage,
+  leyCacheSet as cachePage,
+  limitarSentencia as limitRulingQueries,
+  CAMPOS_SENTENCIA_LISTA as RULING_LIST_COLUMNS,
 } from "./server-comun";
 
-export const routerLeyes = express.Router();
+export const lawsRouter = express.Router();
 
 /**
- * Back-pressure para el detalle de ley (`/api/leyes/:id`): es la otra ruta
- * de alto volumen del frontend y la única que, sin tope, inundaba el pool de
- * Postgres bajo sobrecarga (ver docs/prueba-carga.md). Funciona out-of-the-box
- * con un default razonable; `MAX_INFLIGHT_LEY` solo si se quiere afinar.
+ * Back-pressure on a norm's page: the other high-volume route of the frontend, and the one that
+ * flooded the PostgreSQL pool under overload without a cap (see "Load testing" in
+ * docs/technical/testing.md).
  */
-const MAX_INFLIGHT_LEY = parseInt(process.env.MAX_INFLIGHT_LEY ?? "200", 10);
-const limitarLey = crearLimitador(MAX_INFLIGHT_LEY);
+const DEFAULT_MAX_IN_FLIGHT_PAGES = 200;
+const limitPageQueries = createInFlightLimiter(intEnv("MAX_INFLIGHT_LEY", DEFAULT_MAX_IN_FLIGHT_PAGES));
 
-interface RespuestaPaginadaLeyes<T> {
-  data: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-}
+const HTTP_NOT_FOUND = 404;
+const HTTP_SERVER_ERROR = 500;
+const MS_PER_SECOND = 1000;
+/** Cited rulings are cut here, after ordering, so a heavily cited norm keeps its ALTA rulings. */
+const MAX_CITING_RULINGS = 50;
 
-interface FilaLeyResumen {
-  id: number;
-  fuente_id: string;
-  numero_ley: number | null;
-  tipo_norma: string;
-  anio_norma: number | null;
-  titulo: string;
-  resumen: string | null;
-  temas: string[] | null;
-  fecha_promulgacion: string | null;
-  fecha_publicacion: string | null;
-  firmantes: string | null;
-  acceso: string;
-  vigencia: string | null;
-  derogada_por: string | null;
-  fecha_normalizacion: string | null;
-  texto_length: number;
-}
+const NORM_COLUMNS = `id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
+  fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia, derogada_por`;
 
-export type RespuestaLeyes = RespuestaPaginadaLeyes<FilaLeyResumen>;
-
-interface RespuestaLeyDetalle {
-  id: number;
-  fuente_id: string;
-  numero_ley: number | null;
-  tipo_norma: string;
-  anio_norma: number | null;
-  titulo: string;
-  resumen: string | null;
-  temas: string[] | null;
-  fecha_promulgacion: string | null;
-  fecha_publicacion: string | null;
-  firmantes: string | null;
-  acceso: string;
-  vigencia: string | null;
-  derogada_por: string | null;
-  texto_completo: string | null;
-  fecha_normalizacion: string | null;
-  articulos: unknown[];
-}
-
-export interface RespuestaSentenciasDeNorma {
-  fuenteId: string;
-  total: number;
-  data: unknown[];
-}
-
-/**
- * Lista paginada de la tabla normalizada `leyes`, SIN texto_completo
- * (se pide por fuente_id). Más reciente primero.
- */
-routerLeyes.get("/", async (req, res) => {
-  const { page, pageSize } = parsePaginacion(req.query);
-  const offset = (page - 1) * pageSize;
-
-  const [filasRes, totalRes] = await Promise.all([
+/** The norms by law number, highest first, without their full text (its length instead). */
+lawsRouter.get("/", async (req, res) => {
+  const { page, pageSize } = parsePagination(req.query);
+  const [rows, count] = await Promise.all([
     pool.query(
-      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
-              derogada_por, fecha_normalizacion,
-              length(texto_completo) AS texto_length
+      `SELECT ${NORM_COLUMNS}, fecha_normalizacion, length(texto_completo) AS texto_length
        FROM leyes
        ORDER BY numero_ley DESC NULLS LAST
        LIMIT $1 OFFSET $2`,
-      [pageSize, offset]
+      [pageSize, (page - 1) * pageSize],
     ),
-    pool.query(`SELECT count(*)::int AS total FROM leyes`),
+    pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM leyes`),
   ]);
-
-  const total = totalRes.rows[0].total as number;
-
-  const respuesta: RespuestaLeyes = {
-    data: filasRes.rows,
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
-  res.json(respuesta);
+  res.json(paginated({ data: rows.rows, total: count.rows[0].total, page, pageSize }));
 });
 
-/**
- * Una ley completa: metadata + texto_completo + sus artículos.
- * 404 si no existe en la tabla normalizada.
- */
-routerLeyes.get("/:fuenteId", servirLeyCacheada, limitarLey, async (req, res) => {
-  const fuenteId = String(req.params.fuenteId);
-  const [leyRes, artsRes] = await Promise.all([
-    pool.query(
-      `SELECT id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo, resumen, temas,
-              fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia,
-              derogada_por, texto_completo, fecha_normalizacion
-       FROM leyes WHERE fuente_id = $1`,
-      [fuenteId]
-    ),
+/** A norm with its full text and its articles in order; 404 if it is not normalized. Cached. */
+lawsRouter.get("/:fuenteId", serveCachedPage, limitPageQueries, async (req, res) => {
+  const sourceId = String(req.params.fuenteId);
+  const [norm, articles] = await Promise.all([
+    pool.query(`SELECT ${NORM_COLUMNS}, texto_completo, fecha_normalizacion FROM leyes WHERE fuente_id = $1`, [sourceId]),
     pool.query(
       `SELECT ordinal, numero, texto, notas, origen_texto, derogado_por
        FROM leyes_articulos WHERE fuente_id = $1 ORDER BY ordinal`,
-      [fuenteId]
+      [sourceId],
     ),
   ]);
-
-  if (leyRes.rows.length === 0) {
-    res.status(404).json({ error: "No existe esa ley en la tabla normalizada" });
+  if (norm.rows.length === 0) {
+    res.status(HTTP_NOT_FOUND).json({ error: "No existe esa ley en la tabla normalizada" });
     return;
   }
-
-  const cuerpo: RespuestaLeyDetalle = { ...leyRes.rows[0], articulos: artsRes.rows };
-  leyCacheSet(fuenteId, cuerpo);
-  res.set("Cache-Control", `public, max-age=${Math.floor(CACHE_LEY_TTL_MS / 1000)}`);
+  const body = { ...norm.rows[0], articulos: articles.rows };
+  cachePage(sourceId, body);
+  res.set("Cache-Control", `public, max-age=${Math.floor(PAGE_CACHE_TTL_MS / MS_PER_SECOND)}`);
   res.set("X-Cache", "MISS");
-  res.json(cuerpo);
+  res.json(body);
 });
 
 /**
- * Jurisprudencia que cita una norma dada (para la ficha de la ley en el
- * frontend): resuelve la norma por fuente_id y junta las citas por
- * (tipo, número[, año]). El orden por importancia curada y fecha se aplica
- * en el SQL, ANTES de recortar a 50 — así una norma muy citada no pierde
- * las sentencias ALTA en favor del orden arbitrario de scraping.
+ * The rulings citing a norm: laws and decree-laws by number, decrees by number and year. Each ruling
+ * once, with the cited article, by curated importance and then newest.
  */
-routerLeyes.get("/:fuenteId/sentencias", limitarSentencia, async (req, res) => {
+lawsRouter.get("/:fuenteId/sentencias", limitRulingQueries, async (req, res) => {
   try {
-    const norma = await pool.query<{ numero_ley: number; tipo_norma: string; anio_norma: number | null }>(
+    const norm = await pool.query<{ numero_ley: number; tipo_norma: string; anio_norma: number | null }>(
       `SELECT numero_ley, tipo_norma, anio_norma FROM leyes WHERE fuente_id = $1`,
-      [req.params.fuenteId]
+      [req.params.fuenteId],
     );
-    if (norma.rows.length === 0) {
-      res.status(404).json({ error: "Norma no encontrada" });
+    if (norm.rows.length === 0) {
+      res.status(HTTP_NOT_FOUND).json({ error: "Norma no encontrada" });
       return;
     }
-    const { numero_ley, tipo_norma, anio_norma } = norma.rows[0];
-
-    let citaWhere: string;
-    const params: unknown[] = [numero_ley];
-    if (tipo_norma === "decreto" && anio_norma !== null) {
-      params.push(anio_norma);
-      citaWhere = `c.tipo_norma = 'decreto' AND c.numero_norma = $1 AND c.anio_norma = $2`;
-    } else {
-      citaWhere = `c.tipo_norma IN ('ley', 'decreto_ley') AND c.numero_norma = $1`;
-    }
-
-    const filas = await pool.query(
-      `
-      SELECT * FROM (
-        SELECT DISTINCT ON (s.id) ${CAMPOS_SENTENCIA_LISTA}, c.articulo AS articulo_citado
-        FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
-        WHERE ${citaWhere}
-        ORDER BY s.id DESC, c.articulo NULLS LAST
-      ) t
-      ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
-               t.fecha_sentencia DESC NULLS LAST
-      LIMIT 50
-      `,
-      params
-    );
-    const respuesta: RespuestaSentenciasDeNorma = {
-      fuenteId: String(req.params.fuenteId),
-      total: filas.rows.length,
-      data: filas.rows,
-    };
-    res.json(respuesta);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Error consultando jurisprudencia de la norma" });
+    const rulings = await citingRulings(norm.rows[0]);
+    res.json({ fuenteId: String(req.params.fuenteId), total: rulings.length, data: rulings });
+  } catch (error) {
+    console.error(error);
+    res.status(HTTP_SERVER_ERROR).json({ error: "Error consultando jurisprudencia de la norma" });
   }
 });
+
+async function citingRulings(norm: { numero_ley: number; tipo_norma: string; anio_norma: number | null }) {
+  const isDatedDecree = norm.tipo_norma === "decreto" && norm.anio_norma !== null;
+  const citation = isDatedDecree
+    ? { where: `c.tipo_norma = 'decreto' AND c.numero_norma = $1 AND c.anio_norma = $2`, params: [norm.numero_ley, norm.anio_norma] }
+    : { where: `c.tipo_norma IN ('ley', 'decreto_ley') AND c.numero_norma = $1`, params: [norm.numero_ley] };
+  // DISTINCT ON (s.id) needs the inner ORDER BY to start with s.id, so the real order is applied outside.
+  const result = await pool.query(
+    `SELECT * FROM (
+       SELECT DISTINCT ON (s.id) ${RULING_LIST_COLUMNS}, c.articulo AS articulo_citado
+       FROM sentencias s JOIN sentencias_citas c ON c.sentencia_id = s.id
+       WHERE ${citation.where}
+       ORDER BY s.id DESC, c.articulo NULLS LAST
+     ) t
+     ORDER BY CASE t.importancia WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAJA' THEN 2 ELSE 3 END,
+              t.fecha_sentencia DESC NULLS LAST
+     LIMIT ${MAX_CITING_RULINGS}`,
+    citation.params,
+  );
+  return result.rows;
+}

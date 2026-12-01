@@ -45,12 +45,13 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 
 - **CA-121** (R-63) — Given `GET /health`, then 200 `{ ok: true }`.
   *Covered by:* `GET /health → 200 { ok: true }`.
-- **CA-122** (R-64) — Given `GET /api/leyes`, then norms by law number descending, without
-  `texto_completo`.
-  *Covered by:* `GET /api/leyes → ordenado por numero_ley DESC, sin texto_completo`.
-- **CA-123** (R-65, R-66) — Given an existing norm, then 200 with its articles, `X-Cache: MISS`
-  and then `HIT`; given an unknown one, then 404.
-  *Covered by:* `GET /api/leyes/:id → 200 con artículos, y cachea (MISS → HIT)`, `GET /api/leyes/:id inexistente → 404`.
+- **CA-122** (R-64) — Given `GET /api/leyes`, then norms by law number descending (those without a
+  number last), without `texto_completo` but with `texto_length`, in the pagination envelope.
+  *Covered by:* `laws-api.int.test.ts › GET /api/leyes` (three cases).
+- **CA-123** (R-65, R-66, R-72) — Given an existing norm, then 200 with its full text and its
+  articles in order, `X-Cache: MISS` and then `HIT`, both cacheable for five minutes; given an
+  unknown one, then 404; given `MAX_INFLIGHT_LEY=0`, then 503.
+  *Covered by:* `laws-api.int.test.ts › GET /api/leyes/:fuenteId` (four cases).
 - **CA-124** (R-68) — Given `GET /api/sentencias`, then a paginated envelope, newest first,
   without text but with `texto_length`.
   *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias (listado) › 200 → envelope paginado…`.
@@ -64,12 +65,21 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 - **CA-128** (R-69) — Given an existing ruling, then 200 with the full text and its two
   citations, without `tsv`; given an unknown one, then 404.
   *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias/:fuenteId (detalle) › 200…`, `› 404 si no existe`.
-- **CA-129** (R-67) — Given a cited norm, then `{ fuenteId, total, data }` with the ruling; given
-  an unknown norm, then 404.
-  *Covered by:* `sentencias-api.int.test.ts › GET /api/leyes/:fuenteId/sentencias › 200…`, `› 404 si la ley no existe`.
-- **CA-130** (R-67) — Given a decree, then citations are matched by number and year; given a
-  norm cited more than 50 times, then the ALTA rulings are kept.
-  *Decree case covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › GET /api/leyes/:fuenteId/sentencias — jurisprudencia de un decreto › 200…`. *More than 50 citations: no test yet.*
+- **CA-129** (R-67) — Given a cited law, then `{ fuenteId, total, data }` with the rulings citing it
+  as a law or a decree-law, each once with the cited article, by importance and then newest; a
+  law that has a year is still matched as a law; given an unknown norm, then 404; given a database
+  failure, then a generic 500.
+  *Covered by:* `laws-api.int.test.ts › GET /api/leyes/:fuenteId/sentencias` (seven cases).
+- **CA-130** (R-67) — Given a decree, then citations are matched by number and year, not by
+  number alone nor as a law; given a norm cited more than 50 times, then the ALTA rulings are kept.
+  *Decree case covered by:* `laws-api.int.test.ts › matches a decree by number and year…`. *More than
+  50 citations: no test yet.*
+
+## Observed behavior to confirm
+
+- **A decree without a year is matched as a law.** `GET /api/leyes/:fuenteId/sentencias` for a
+  decree whose `anio_norma` is null looks for citations of laws and decree-laws with its number.
+  Pinned as it is by `laws-api.int.test.ts › matches a decree without a year by its number…`.
 - **CA-131** (R-70) — Given `GET /api/raw/parlamento-leyes-promulgadas`, then the rows newest year
   first and then newest row first, the payload exactly as scraped, and the pagination envelope
   skipping the rows of earlier pages.

@@ -76,7 +76,6 @@ const LEGACY_FILES = [
   "src/api/buscar/sentencias.ts",
   "src/api/eventos.ts",
   "src/api/feedback.ts",
-  "src/api/leyes.ts",
   "src/api/middleware.ts",
   "src/api/sentencias.ts",
   "src/api/server-comun.ts",

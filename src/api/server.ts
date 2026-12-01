@@ -24,7 +24,7 @@ import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorS
 import { routerAdmin } from "./admin";
 import { routerEventos } from "./eventos";
 import { rawRouter } from "./raw";
-import { routerLeyes } from "./leyes";
+import { lawsRouter } from "./leyes";
 import { routerSentencias } from "./sentencias";
 import { routerFeedback } from "./feedback";
 import {
@@ -119,7 +119,7 @@ app.use("/api/admin", routerAdmin);
  * hay solapamiento de paths, así que el orden entre ellos es indiferente).
  */
 app.use("/api/raw", rawRouter);
-app.use("/api/leyes", routerLeyes);
+app.use("/api/leyes", lawsRouter);
 app.use("/api/sentencias", routerSentencias);
 app.use("/api", routerFeedback);
 
