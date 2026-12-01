@@ -5,12 +5,13 @@
 # Por defecto (sin flags) corre:
 #     1. typecheck   (tsc)
 #     2. lint        (eslint)
-#     3. tests unitarios (vitest run)
+#     3. knip        (archivos, exports y dependencias sin usar)
+#     4. tests unitarios (vitest run)
 #
 # Flags opcionales:
 #     --int    además, tests de integración del API (solo si hay TEST_DATABASE_URL)
 #     --load   además, pruebas de carga (necesitan el API corriendo; tardan minutos)
-#     --quick  solo los tests unitarios (saltea typecheck y lint)
+#     --quick  solo los tests unitarios (saltea typecheck, lint y knip)
 #
 # Sale con código != 0 ante la primera etapa que falle (fail-fast) e imprime
 # un resumen al final. Pensado para correr local y en CI.
@@ -69,6 +70,7 @@ resumen_y_salir() {
 if [ "$QUICK" -eq 0 ]; then
   corre "typecheck" "$RAIZ" npm run --silent typecheck
   corre "lint"      "$RAIZ" npm run --silent lint
+  corre "knip"      "$RAIZ" npm run --silent knip
 fi
 corre "unit"        "$RAIZ" npm run --silent test:unit
 

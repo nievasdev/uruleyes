@@ -1,0 +1,53 @@
+// knip — no unused files, exports or dependencies (YAGNI, no dead code).
+// Runs in ./test-all.sh. src/ingesta/index.ts and src/api/server.ts are found
+// through the package.json scripts; the entries below are the ones it can't infer.
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": ["src/comun/embeddings/worker.ts", "scripts/*.ts", "loadtest/*.mjs"],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "loadtest/**/*.mjs"],
+
+  // PENDING DECISION — what was already unused when knip came in. Each item is
+  // deleted (or fixed) only with the maintainer's OK, and then leaves the list.
+  // The list ONLY SHRINKS: never add to it.
+  "ignoreDependencies": ["node-addon-api", "node-gyp"],
+  "ignoreIssues": {
+    // Broken since the move out of Scrapper/: imports ../src/db and ../src/embeddings-core.
+    "scripts/embeddings-anexos.ts": ["unresolved"],
+    "src/api/buscar/leyes-core.ts": ["exports", "types"],
+    "src/api/buscar/matching-articulos.ts": ["exports", "types"],
+    "src/api/buscar/matching-leyes.ts": ["exports", "types"],
+    "src/api/buscar/ranking.ts": ["types"],
+    "src/api/eventos.ts": ["types"],
+    "src/api/feedback.ts": ["types"],
+    "src/api/leyes.ts": ["types"],
+    "src/api/raw.ts": ["types"],
+    "src/api/sentencias.ts": ["types"],
+    "src/api/server-comun.ts": ["exports"],
+    "src/comun/destacados-db.ts": ["exports", "types"],
+    "src/comun/embeddings/pool.ts": ["exports"],
+    "src/comun/embeddings/sentencias.ts": ["types"],
+    "src/comun/rate-limit.ts": ["exports", "types"],
+    "src/comun/sql-where.ts": ["types"],
+    "src/comun/utils.ts": ["exports"],
+    "src/eval/evaluar.ts": ["types"],
+    "src/eval/fragmento.ts": ["types"],
+    "src/ingesta/backfill.ts": ["exports"],
+    "src/ingesta/constitucion.ts": ["exports"],
+    "src/ingesta/decretos.ts": ["exports"],
+    "src/ingesta/diario.ts": ["exports"],
+    "src/ingesta/leyes-historicas.ts": ["exports"],
+    // "unlisted": imports domhandler, which is only a transitive dependency (of cheerio).
+    "src/ingesta/normalizar-core.ts": ["exports", "types", "unlisted"],
+    "src/ingesta/resumenes.ts": ["exports", "types"],
+    "src/ingesta/scraper.ts": ["exports"],
+    "src/ingesta/sentencias/bjn-parser.ts": ["types", "unlisted"],
+    "src/ingesta/sentencias/bjn.ts": ["exports", "types"],
+    "src/ingesta/sentencias/core.ts": ["types"],
+    "src/ingesta/sentencias/normalizar.ts": ["types"],
+    "src/ingesta/sugerencias-core.ts": ["exports", "types"],
+    "src/ingesta/sugerencias-llm.ts": ["exports", "types"],
+    "src/ingesta/sugerencias.ts": ["types"],
+    "src/ingesta/textos-originales.ts": ["exports"],
+    "src/ingesta/textos.ts": ["exports"]
+  }
+}
