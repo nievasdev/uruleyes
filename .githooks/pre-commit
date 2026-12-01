@@ -20,6 +20,19 @@ set -uo pipefail
 RAIZ="$(git rev-parse --show-toplevel)"
 cd "$RAIZ" || exit 1
 
+# Secrets first: a leaked key is worse than a failing test, and the project is
+# public. `protect --staged` is the spelling that Debian's gitleaks (8.16)
+# understands; newer versions still accept it.
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks protect --staged --redact --no-banner; then
+    printf '\n✗ pre-commit: gitleaks found a secret in the staged changes — commit aborted.\n'
+    printf '  Remove it (and rotate it if it is real) before committing.\n'
+    exit 1
+  fi
+else
+  printf '⚠ gitleaks is not installed — skipping the secret scan (install: sudo apt install gitleaks).\n'
+fi
+
 ./test-all.sh
 CODIGO=$?
 

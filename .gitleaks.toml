@@ -1,0 +1,28 @@
+# gitleaks — secret scanner (https://github.com/gitleaks/gitleaks).
+# Runs in the pre-commit hook (staged changes) and in CI (full history).
+# Uses gitleaks' default rules; this file only adds the project's allowlist.
+
+[extend]
+useDefault = true
+
+# The default rules miss passwords embedded in connection URLs, which is
+# exactly how DATABASE_URL leaks (a real one sat in .env.example).
+[[rules]]
+id = "url-credentials"
+description = "Password inside a connection URL (scheme://user:password@host)"
+regex = '''[a-z][a-z0-9+.-]*://[^\s:/@'"]+:([^\s:/@'"$]{4,})@'''
+secretGroup = 1
+keywords = ["://"]
+
+# Matched against the whole match (not just the secret) so that gitleaks 8.16
+# (Debian's package) and the latest version (CI) agree.
+[rules.allowlist]
+description = "Obvious placeholders"
+regexTarget = "match"
+regexes = ['''(?i):(password|pass|passwd|secret|changeme|contrase(ñ|n)a)@$''']
+
+[allowlist]
+description = "Fake keys used only by the test suites"
+paths = [
+  '''^src/__tests__/''',
+]

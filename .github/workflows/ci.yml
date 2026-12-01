@@ -29,6 +29,21 @@ jobs:
       - name: typecheck + lint + unit tests
         run: ./test-all.sh
 
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history, not just the tip
+
+      - name: gitleaks (full history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # deploy deliberately does not wait for `secrets`: until the history rewrite
+  # before going public, the full-history scan flags the DB password in the
+  # initial commit, and that must not block deploys.
   deploy:
     needs: test
     if: github.ref == 'refs/heads/main'
