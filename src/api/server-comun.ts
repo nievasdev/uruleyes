@@ -20,6 +20,7 @@ import type { EventoValidado } from "./eventos";
 import { vectorALiteral, semanticaDisponible } from "../comun/embeddings/pool";
 import { factorBoost } from "./buscar/ranking";
 import { crearLimitador } from "./middleware";
+import { createTtlCache } from "./ttl-cache";
 
 // Moved to pagination.ts; re-exported under the old name until each importer is refactored.
 export { parsePagination as parsePaginacion } from "./pagination";
@@ -46,21 +47,16 @@ export function floatEnv(nombre: string, def: number): number {
  */
 const CACHE_LEY_MAX = 2000;
 export const CACHE_LEY_TTL_MS = parseInt(process.env.CACHE_LEY_TTL_MS ?? "300000", 10); // 5 min
-const cacheLey = new Map<string, { hasta: number; valor: unknown }>();
+// TTL + LRU logic lives in ttl-cache.ts (pure, unit-tested); these keep their old names until
+// leyes.ts and sentencias.ts are refactored.
+const cacheLey = createTtlCache<unknown>({ ttlMs: CACHE_LEY_TTL_MS, maxEntries: CACHE_LEY_MAX });
 
 export function leyCacheGet(fuenteId: string): unknown | undefined {
-  const e = cacheLey.get(fuenteId);
-  if (!e) return undefined;
-  if (Date.now() > e.hasta) { cacheLey.delete(fuenteId); return undefined; }
-  cacheLey.delete(fuenteId); cacheLey.set(fuenteId, e); // MRU
-  return e.valor;
+  return cacheLey.get(fuenteId);
 }
 
 export function leyCacheSet(fuenteId: string, valor: unknown): void {
-  cacheLey.set(fuenteId, { hasta: Date.now() + CACHE_LEY_TTL_MS, valor });
-  if (cacheLey.size > CACHE_LEY_MAX) {
-    cacheLey.delete(cacheLey.keys().next().value as string);
-  }
+  cacheLey.set(fuenteId, valor);
 }
 
 /** Sirve el detalle de ley cacheado ANTES del limitador (un hit no gasta cupo). */
