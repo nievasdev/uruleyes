@@ -16,7 +16,7 @@
     "dry-run": "tsx src/ingesta/index.ts --backfill --dry-run",
     "serve": "tsx src/api/server.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "test": "bash test-all.sh",
     "test:quick": "bash test-all.sh --quick",
