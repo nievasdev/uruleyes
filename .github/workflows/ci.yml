@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # commitlint needs the PR's commits, not just the tip
 
       - uses: actions/setup-node@v4
         with:
@@ -19,6 +21,10 @@ jobs:
 
       - name: Install deps
         run: npm ci
+
+      - name: Conventional Commits (PR commits only)
+        if: github.event_name == 'pull_request'
+        run: npx commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }} --verbose
 
       - name: typecheck + lint + unit tests
         run: ./test-all.sh
