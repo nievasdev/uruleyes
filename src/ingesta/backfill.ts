@@ -21,7 +21,8 @@
 
 import { pool } from "../comun/db";
 import { descargarRango } from "./scraper";
-import { dormir, extraerFuenteId, type PayloadCrudo } from "../comun/utils";
+import { sleep as dormir } from "../comun/http";
+import { parliamentSourceId as extraerFuenteId, type RawPayload as PayloadCrudo } from "./parliament-source-id";
 
 export const SCRAPER_NOMBRE = "parlamento_leyes_promulgadas";
 export const AÑO_INICIO = 1985;

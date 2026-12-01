@@ -66,7 +66,6 @@ const LEGACY_FILES = [
   "src/__tests__/sentencias-core.test.ts",
   "src/__tests__/sugerencias-core.test.ts",
   "src/__tests__/sugerencias-llm.test.ts",
-  "src/__tests__/utils.test.ts",
   "src/api/admin.ts",
   "src/api/buscar/articulos-core.ts",
   "src/api/buscar/articulos.ts",

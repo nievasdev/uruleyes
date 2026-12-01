@@ -27,7 +27,8 @@
     "src/comun/embeddings/pool.ts": ["exports"],
     "src/comun/embeddings/sentencias.ts": ["types"],
     "src/comun/sql-where.ts": ["types"],
-    "src/comun/utils.ts": ["exports"],
+    // Only the unused `log` is left (the rest moved to http.ts / parliament-source-id.ts).
+    "src/comun/utils.ts": ["files", "exports"],
     "src/eval/evaluar.ts": ["types"],
     "src/eval/fragmento.ts": ["types"],
     "src/ingesta/backfill.ts": ["exports"],

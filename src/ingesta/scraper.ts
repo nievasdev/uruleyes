@@ -7,7 +7,8 @@
  * ──────────────────────────────────────────────────────────
  */
 
-import { dormir, fetchConTimeout, type PayloadCrudo } from "../comun/utils";
+import { sleep as dormir, fetchWithTimeout } from "../comun/http";
+import type { RawPayload as PayloadCrudo } from "./parliament-source-id";
 
 export const ENDPOINT = "https://parlamento.gub.uy/transparencia/datos-abiertos/leyes-promulgadas/json";
 
@@ -56,7 +57,7 @@ export async function descargarRango(desde: string, hasta: string): Promise<Payl
 
   for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
     try {
-      const res = await fetchConTimeout(url, 30_000, "application/json", USER_AGENT_PARLAMENTO);
+      const res = await fetchWithTimeout({ url, userAgent: USER_AGENT_PARLAMENTO });
 
       if (!res.ok) {
         throw new ErrorHttp(res.status, res.statusText);

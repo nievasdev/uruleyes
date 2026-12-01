@@ -28,7 +28,7 @@
  */
 
 import { pool } from "../comun/db";
-import { dormir } from "../comun/utils";
+import { sleep as dormir } from "../comun/http";
 import { enviarMail } from "./mailer";
 
 export const MODELO = "gemini-2.5-flash";

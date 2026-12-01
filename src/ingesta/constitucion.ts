@@ -24,7 +24,7 @@
  */
 
 import { pool } from "../comun/db";
-import { descargarHtml } from "../comun/utils";
+import { downloadHtml as descargarHtml } from "../comun/http";
 
 export const FUENTE_ID = "impo-constitucion-1967";
 export const URL_CONSTITUCION = "https://www.impo.com.uy/bases/constitucion/1967-1967";

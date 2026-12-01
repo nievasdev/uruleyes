@@ -14,7 +14,7 @@
 import { pool } from "../comun/db";
 import { descargarRango } from "./scraper";
 import { enviarMail } from "./mailer";
-import { extraerFuenteId, type PayloadCrudo } from "../comun/utils";
+import { parliamentSourceId as extraerFuenteId, type RawPayload as PayloadCrudo } from "./parliament-source-id";
 
 export const VENTANA_DIAS = 14;
 

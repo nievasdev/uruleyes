@@ -29,7 +29,7 @@
  */
 
 import { pool } from "../comun/db";
-import { dormir, fetchConTimeout } from "../comun/utils";
+import { sleep as dormir, fetchWithTimeout } from "../comun/http";
 
 export const SCRAPER_NOMBRE = "decretos";
 export const AÑO_INICIO = 1985;
@@ -65,7 +65,7 @@ async function descargarDecreto(numero: number, anio: number): Promise<Descarga>
 
   for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
     try {
-      const res = await fetchConTimeout(url, 30_000, "text/html");
+      const res = await fetchWithTimeout({ url, accept: "text/html" });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }

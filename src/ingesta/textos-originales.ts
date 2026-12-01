@@ -28,7 +28,7 @@
  */
 
 import { pool } from "../comun/db";
-import { dormir, descargarHtml } from "../comun/utils";
+import { sleep as dormir, downloadHtml as descargarHtml } from "../comun/http";
 
 export const CONCURRENCIA = 3;
 export const PAUSA_ENTRE_REQUESTS_MS = 500;

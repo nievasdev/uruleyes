@@ -47,7 +47,7 @@
  */
 
 import { pool } from "../../comun/db";
-import { dormir, USER_AGENT } from "../../comun/utils";
+import { sleep as dormir, USER_AGENT } from "../../comun/http";
 import {
   construirFuenteId,
   fechaAIso,

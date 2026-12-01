@@ -39,7 +39,7 @@
  */
 
 import { pool } from "../comun/db";
-import { dormir, fetchConTimeout } from "../comun/utils";
+import { sleep as dormir, fetchWithTimeout } from "../comun/http";
 
 export const SCRAPER_NOMBRE = "leyes-historicas";
 /** Piso del dataset de Parlamento: no probamos años >= esto (ya cubiertos). */
@@ -90,7 +90,7 @@ async function descargarUrl(url: string): Promise<{ existe: boolean; html: strin
 
   for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
     try {
-      const res = await fetchConTimeout(url, 30_000, "text/html");
+      const res = await fetchWithTimeout({ url, accept: "text/html" });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }

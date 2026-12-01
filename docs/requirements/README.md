@@ -40,7 +40,9 @@ them true, so they are the specification the refactor is checked against.
 | [daily-run.md](daily-run.md) | The daily cron chain and its mail | R-147–R-152 · CA-253–CA-260 |
 
 ID ranges are reserved per area so that each file can grow without renumbering anything; a
-range that fills up continues at the next free number after the last range.
+range that fills up continues at the next free number after the last range (CA-261 onwards),
+under an "Added after the area's range filled up" heading in its file. Next free: **R-153,
+CA-262**.
 
 ## Principles every area follows
 

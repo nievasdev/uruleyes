@@ -107,10 +107,10 @@ Tests named below live in `src/__tests__/normalizar.test.ts` unless another file
   *Covered by:* `scraper.test.ts › ¿cuándo reintenta?` (five cases).
 - **CA-189** (R-105) — Given the general User-Agent, then it has no `bot` and includes
   `uruleyes.uy`.
-  *Covered by:* `user-agent.test.ts` (two cases).
-- **CA-190** (R-122) — Given `Numero_de_Ley` as a string, a number, with spaces, `0`, or missing,
-  then the id is built, trimmed, accepted, or null.
-  *Covered by:* `utils.test.ts › extraerFuenteId` (five cases).
+  *Covered by:* `http.test.ts › USER_AGENT` (two cases).
+- **CA-190** (R-122) — Given `Numero_de_Ley` as a string, a number, with spaces, `0`, missing, empty,
+  blank, `NaN` or of another type, then the id is built, trimmed, accepted, or null.
+  *Covered by:* `parliament-source-id.test.ts › parliamentSourceId` (nine cases).
 - **CA-191** (R-103) — Given a completed year, then the backfill skips it; given `--solo-año`,
   then it reprocesses it; given `--dry-run`, then nothing is written.
   *No test yet.*
@@ -193,3 +193,11 @@ Tests named below live in `src/__tests__/normalizar.test.ts` unless another file
   *Covered by:* `normalizarPathAnexo`.
 - **CA-216** (R-119) — Given new words after a normalization, then they enter the vocabulary.
   *No test yet.*
+
+### Added after the area's range filled up
+
+- **CA-261** (R-105, R-106) — Given an IMPO page, then it is asked for as HTML and decoded with the
+  declared charset (ISO-8859-1), or UTF-8 without one or with an unknown one; a failed attempt is
+  retried after 1 s and 2 s, and after the third the download fails at once, saying why the last
+  attempt failed. Requests abort after 30 s by default and leave no timer behind.
+  *Covered by:* `http.test.ts › fetchWithTimeout` and `› downloadHtml` (sixteen cases).

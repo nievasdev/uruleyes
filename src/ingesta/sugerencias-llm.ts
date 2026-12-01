@@ -27,7 +27,7 @@
  */
 import { pool } from "../comun/db";
 import { interpretarQuery, normalizarParaFeedback } from "../api/buscar/interpretar";
-import { dormir } from "../comun/utils";
+import { sleep as dormir } from "../comun/http";
 import { proponerSugerencia } from "./sugerencias";
 import {
   validarCandidata,

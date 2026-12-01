@@ -96,8 +96,9 @@ previous months are never skipped (uploads are weeks late).
 
 ## Network conventions
 
-- Always `fetchConTimeout()` (`src/comun/utils.ts`, 30 s with `AbortController`).
-- A descriptive User-Agent (`USER_AGENT`), except for Parliament (see above).
+- Always `fetchWithTimeout()` (`src/comun/http.ts`, 30 s with `AbortController`); IMPO pages
+  through `downloadHtml()`, which decodes the declared charset and retries.
+- A descriptive User-Agent (`USER_AGENT` in `http.ts`), except for Parliament (see above).
 - Retries: up to 3 with exponential backoff for network errors, 5xx and 429; a 4xx rejection is
   never retried.
 - Pauses: 5 s between years in the Parliament backfill; IMPO texts and originals with 3 workers;

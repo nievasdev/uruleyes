@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { descargarRango, MAX_REINTENTOS, USER_AGENT_PARLAMENTO } from "../ingesta/scraper";
-import { USER_AGENT } from "../comun/utils";
+import { USER_AGENT } from "../comun/http";
 
 const DESDE = "2026-11-17";
 const HASTA = "2026-12-01";
