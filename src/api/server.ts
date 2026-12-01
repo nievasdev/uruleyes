@@ -23,7 +23,7 @@ import { semanticaDisponible, precalentarConsultas, estadoPool } from "../comun/
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "./middleware";
 import { routerAdmin } from "./admin";
 import { routerEventos } from "./eventos";
-import { routerRaw } from "./raw";
+import { rawRouter } from "./raw";
 import { routerLeyes } from "./leyes";
 import { routerSentencias } from "./sentencias";
 import { routerFeedback } from "./feedback";
@@ -118,7 +118,7 @@ app.use("/api/admin", routerAdmin);
  * ANTES de las rutas de búsqueda que quedan más abajo en este archivo (no
  * hay solapamiento de paths, así que el orden entre ellos es indiferente).
  */
-app.use("/api/raw", routerRaw);
+app.use("/api/raw", rawRouter);
 app.use("/api/leyes", routerLeyes);
 app.use("/api/sentencias", routerSentencias);
 app.use("/api", routerFeedback);

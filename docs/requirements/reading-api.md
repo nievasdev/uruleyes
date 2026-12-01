@@ -70,20 +70,22 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 - **CA-130** (R-67) — Given a decree, then citations are matched by number and year; given a
   norm cited more than 50 times, then the ALTA rulings are kept.
   *Decree case covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › GET /api/leyes/:fuenteId/sentencias — jurisprudencia de un decreto › 200…`. *More than 50 citations: no test yet.*
-- **CA-131** (R-70) — Given `GET /api/raw/parlamento-leyes-promulgadas`, then a paginated
-  envelope.
-  *Covered by:* `GET /api/raw/parlamento-leyes-promulgadas → envelope paginado`.
-- **CA-132** (R-71) — Given `GET /api/raw/impo-textos-leyes`, then rows without `html` but with
-  `html_length`.
-  *Covered by:* `GET /api/raw/impo-textos-leyes → lista sin html, con html_length`.
+- **CA-131** (R-70) — Given `GET /api/raw/parlamento-leyes-promulgadas`, then the rows newest year
+  first and then newest row first, the payload exactly as scraped, and the pagination envelope
+  skipping the rows of earlier pages.
+  *Covered by:* `raw-api.int.test.ts › GET /api/raw/parlamento-leyes-promulgadas` (three cases).
+- **CA-132** (R-71) — Given `GET /api/raw/impo-textos-leyes`, then rows newest first without `html`
+  but with `html_length`, and the pagination envelope.
+  *Covered by:* `raw-api.int.test.ts › GET /api/raw/impo-textos-leyes` (two cases).
 - **CA-133** (R-71) — Given `GET /api/raw/impo-textos-leyes/:fuenteId`, then the full HTML;
   given a law whose text was not scraped, then 404.
-  *404 covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › GET /api/raw/impo-textos-leyes/:fuenteId — 404 › fuenteId inexistente → 404`. *Full HTML: no test yet.*
+  *Covered by:* `raw-api.int.test.ts › GET /api/raw/impo-textos-leyes/:fuenteId` (two cases).
 - **CA-134** (R-69) — Given a ruling page requested twice, then the second comes from the cache.
   *No test yet.*
 - **CA-135** (R-72) — Given more concurrent norm-page requests than the cap, then the excess
   answers 503 with `Retry-After`.
   *Covered by the limiter itself:* `middleware.test.ts › crearLimitador` (see CA-165). *Wiring on
   this route: no test yet.*
-- **CA-136** (R-64) — Given `pageSize=500`, then it is capped at 100.
-  *No test yet.*
+- **CA-136** (R-64) — Given `pageSize=500`, then it is capped at 100; given a page or page size of
+  zero, negative or not a number, then the documented fallbacks; an empty result is one page.
+  *Covered by:* `pagination.test.ts` (sixteen cases).

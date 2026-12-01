@@ -21,8 +21,8 @@ import { vectorALiteral, semanticaDisponible } from "../comun/embeddings/pool";
 import { factorBoost } from "./buscar/ranking";
 import { crearLimitador } from "./middleware";
 
-const MAX_PAGE_SIZE = 100;
-const DEFAULT_PAGE_SIZE = 20;
+// Moved to pagination.ts; re-exported under the old name until each importer is refactored.
+export { parsePagination as parsePaginacion } from "./pagination";
 
 /** parseInt de una variable de entorno con guardia de NaN (cae al default). */
 export function intEnv(nombre: string, def: number): number {
@@ -34,13 +34,6 @@ export function intEnv(nombre: string, def: number): number {
 export function floatEnv(nombre: string, def: number): number {
   const v = parseFloat(process.env[nombre] ?? "");
   return Number.isFinite(v) ? v : def;
-}
-
-export function parsePaginacion(query: express.Request["query"]): { page: number; pageSize: number } {
-  const page = Math.max(1, parseInt(String(query.page ?? "1"), 10) || 1);
-  const pageSizeRaw = parseInt(String(query.pageSize ?? DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, pageSizeRaw));
-  return { page, pageSize };
 }
 
 /**

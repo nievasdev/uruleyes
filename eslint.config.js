@@ -78,7 +78,6 @@ const LEGACY_FILES = [
   "src/api/feedback.ts",
   "src/api/leyes.ts",
   "src/api/middleware.ts",
-  "src/api/raw.ts",
   "src/api/sentencias.ts",
   "src/api/server-comun.ts",
   "src/api/server.ts",
