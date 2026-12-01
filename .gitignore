@@ -26,3 +26,7 @@ Thelegaltool/
 
 # Resultados de pruebas de carga (loadtest/), no versionados
 loadtest/resultados/
+
+# Mutation testing (Stryker): sandbox and HTML reports
+.stryker-tmp/
+reports/

@@ -138,6 +138,8 @@ module.exports = tseslint.config(
       "legacy/**",
       "loadtest/**",
       "coverage/**",
+      ".stryker-tmp/**", // Stryker's sandbox copy of the repo, while a mutation run is going
+      "reports/**",
       "eslint.config.js", // este archivo es CommonJS y se autoexcluye
       "eslint-rules/**", // reglas propias, CommonJS igual que este config
     ],

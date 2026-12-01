@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "_comment": "Mutation testing against the INTEGRATION tests (real PostgreSQL), for code that only they exercise (SQL, handlers). Run with: MUTATE='src/api/raw.ts' npm run mutation:int. concurrency 1: every run shares the one ephemeral database.",
+  "testRunner": "vitest",
+  "vitest": { "configFile": "vitest.int.config.ts", "related": true },
+  "checkers": [],
+  "ignorePatterns": [".claude", "legacy", "loadtest", "docs", "reports", "coverage", ".superpowers"],
+  "concurrency": 1,
+  "disableTypeChecks": "src/**/*.ts",
+  "reporters": ["clear-text", "progress", "html"],
+  "htmlReporter": { "fileName": "reports/mutation/int.html" },
+  "thresholds": { "high": 100, "low": 100, "break": 100 },
+  "tempDirName": ".stryker-tmp",
+  "cleanTempDir": "always"
+}

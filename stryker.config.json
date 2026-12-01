@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "_comment": "Mutation testing against the UNIT tests. Run with: MUTATE='src/comun/romanos.ts' npm run mutation. Goal: 100% (no surviving mutant), so `break` fails the run below it.",
+  "testRunner": "vitest",
+  "vitest": { "configFile": "vitest.config.ts", "related": true },
+  "disableTypeChecks": "src/**/*.ts",
+  "checkers": [],
+  "ignorePatterns": [".claude", "legacy", "loadtest", "docs", "reports", "coverage", ".superpowers"],
+  "reporters": ["clear-text", "progress", "html"],
+  "htmlReporter": { "fileName": "reports/mutation/unit.html" },
+  "thresholds": { "high": 100, "low": 100, "break": 100 },
+  "tempDirName": ".stryker-tmp",
+  "cleanTempDir": "always"
+}
