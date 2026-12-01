@@ -72,8 +72,9 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 
 ### Validation and filters
 
-- **CA-35** (R-16) — Given no `q`, then 400.
-  *Covered by:* `GET /api/buscar/leyes sin q → 400`.
+- **CA-35** (R-16) — Given no `q`, then 400; given `q=ley` (only a filler word, no filter), then
+  400 on `/leyes` and on `/articulos`.
+  *Covered by:* `GET /api/buscar/leyes sin q → 400`; *the `q=ley` case by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › Búsquedas sin términos ni filtros → 400` (two cases).
 - **CA-36** (R-17) — Given `tipo=municipal`, then 400.
   *Covered by:* `GET /api/buscar/leyes?q=despido&tipo=municipal → 400 (tipo inválido)`.
 - **CA-37** (R-17) — Given `despido` with `tipo=decreto`, then only decrees come back, but
