@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, romanoANumero, esNumeroSuelto, type ArticuloParseado } from "../ingesta/normalizar-core";
+import { parsearHtmlImpo, extraerArticuloOriginal, parsearAnexoReglamento, esArticuloCodigoSinInlinear, desambiguarNumero, quitarFragmento, normalizarPathAnexo, rellenarTextosOriginales, parsearAnexoEnCualquierFormato, extraerDerogacion, numerarArticulosDeAnexo, esNumeroSuelto, type ArticuloParseado } from "../ingesta/normalizar-core";
 
 /** Genera un <pre> con N encabezados "Artículo K" (K=1..n), para simular un anexo. */
 function preConNArticulos(n: number): string {
@@ -1652,33 +1652,6 @@ ARTÍCULO DÉCIMO PRIMERO. Revisión. El presente Acuerdo podrá ser revisado.
 </pre>`;
     const r = parsearAnexoReglamento(html, { marcadoresTolerantes: true });
     expect(r.articulos.map(a => a.numero)).toEqual(["11"]);
-  });
-});
-
-describe("romanoANumero", () => {
-  it("casos simples", () => {
-    expect(romanoANumero("I")).toBe(1);
-    expect(romanoANumero("V")).toBe(5);
-    expect(romanoANumero("X")).toBe(10);
-    expect(romanoANumero("L")).toBe(50);
-    expect(romanoANumero("C")).toBe(100);
-    expect(romanoANumero("D")).toBe(500);
-    expect(romanoANumero("M")).toBe(1000);
-  });
-
-  it("casos sustractivos", () => {
-    expect(romanoANumero("IV")).toBe(4);
-    expect(romanoANumero("IX")).toBe(9);
-    expect(romanoANumero("XL")).toBe(40);
-    expect(romanoANumero("XC")).toBe(90);
-    expect(romanoANumero("CD")).toBe(400);
-    expect(romanoANumero("CM")).toBe(900);
-  });
-
-  it("casos compuestos", () => {
-    expect(romanoANumero("XIII")).toBe(13);
-    expect(romanoANumero("XLII")).toBe(42);
-    expect(romanoANumero("MCMXCIV")).toBe(1994);
   });
 });
 

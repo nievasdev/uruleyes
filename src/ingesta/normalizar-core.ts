@@ -11,12 +11,7 @@
 
 import * as cheerio from "cheerio";
 import type { AnyNode } from "domhandler";
-import { romanoANumero } from "../comun/romanos";
-
-// Re-exportado para no romper a quien ya lo importaba desde acá (ej. los
-// tests de este módulo) — la implementación real vive en romanos.ts, módulo
-// hoja compartido con busqueda.ts (ver el comentario ahí).
-export { romanoANumero };
+import { romanToNumber } from "../comun/roman-numerals";
 
 export interface ArticuloParseado {
   ordinal: number;
@@ -662,7 +657,7 @@ const ALTERNATIVA_ORDINAL_PALABRA = Object.keys(ORDINALES_EN_PALABRAS)
 // tolerarla se comería la "a" del cuerpo. Medido: 5 casos, todos legítimos.
 // No "simplificar" quitando el lookahead ni el signo de interrogación.
 //
-// romanoANumero: función pura, solo para DECIDIR ORDEN (ver
+// romanToNumber: función pura, solo para DECIDIR ORDEN (ver
 // `filtrarCitasRomanasAisladas` más abajo) — el `numero` que se persiste
 // sigue siendo el romano TAL CUAL vino en el documento, nunca el valor
 // convertido. Importada de romanos.ts (ver arriba).
@@ -789,7 +784,7 @@ function filtrarCitasRomanasAisladas(marcadores: Marcador[]): Marcador[] {
   let ultimoAceptado: number | null = null;
   for (let i = 0; i < romanos.length; i++) {
     const actual = romanos[i];
-    const valor = romanoANumero(actual.numeral!);
+    const valor = romanToNumber(actual.numeral!);
     if (ultimoAceptado === null || valor > ultimoAceptado) {
       ultimoAceptado = valor;
       continue;
@@ -797,7 +792,7 @@ function filtrarCitasRomanasAisladas(marcadores: Marcador[]): Marcador[] {
     // valor <= ultimoAceptado: cita aislada o reinicio de bloque — decide el
     // SIGUIENTE romano de la secuencia completa (no el próximo aceptado).
     const siguiente = romanos[i + 1];
-    const siguienteRetoma = siguiente !== undefined && romanoANumero(siguiente.numeral!) > ultimoAceptado;
+    const siguienteRetoma = siguiente !== undefined && romanToNumber(siguiente.numeral!) > ultimoAceptado;
     if (siguienteRetoma) {
       descartados.add(actual);
     } else {

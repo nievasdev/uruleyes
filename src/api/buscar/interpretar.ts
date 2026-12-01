@@ -21,7 +21,7 @@
  * ──────────────────────────────────────────────────────────
  */
 
-import { numeroARomano, romanoANumero } from "../../comun/romanos";
+import { numberToRoman, romanToNumber } from "../../comun/roman-numerals";
 
 /**
  * Diccionario de sinónimos coloquial→jurídico, aplicado a nivel
@@ -265,7 +265,7 @@ function extraerNumeroLey(q: string): { resto: string; numero: number | null } {
  * reales con números como "III (Anexo)"). GUARDA: muchas palabras del
  * español están hechas solo de letras romanas ("mil", "vil", "id") y no son
  * un número — se descartan convirtiendo el candidato a número y volviendo a
- * escribirlo en romano CANÓNICO (`numeroARomano`); si no coincide con lo
+ * escribirlo en romano CANÓNICO (`numberToRoman`); si no coincide con lo
  * tipeado (mayúsculas), no es un romano válido y el match NO se consume (el
  * texto sigue su curso normal, ej. "artículo mil" no deja ningún filtro).
  */
@@ -278,8 +278,8 @@ function extraerNumeroArticulo(q: string): { resto: string; numero: string | nul
     return { resto: q.replace(re, " "), numero: String(parseInt(crudo, 10)) };
   }
   const candidato = crudo.toUpperCase();
-  const valor = romanoANumero(candidato);
-  if (valor > 0 && numeroARomano(valor) === candidato) {
+  const valor = romanToNumber(candidato);
+  if (valor > 0 && numberToRoman(valor) === candidato) {
     return { resto: q.replace(re, " "), numero: candidato };
   }
   return { resto: q, numero: null };
