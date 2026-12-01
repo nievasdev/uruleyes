@@ -23,9 +23,13 @@ runs only the unit tests. Vitest is the runner.
 - **The embedding model is mocked** in integration tests: it returns the same vector for every
   text. Anything that depends on the *content* of an embedding (for example, that both sides of a
   comparison embed the same representation) cannot be seen by these tests — see `search.md`.
-- **Integration tests depend on their order today.** Running them in a different order (as
-  Stryker does) fails a different test each time; one feedback test fails about one run in three.
-  Making every test prepare its own data is part of the refactor.
+- **Each integration test file has its own database.** A globalSetup (`int-databases.mts`) builds a
+  template with every migration once per run, and a setup file (`int-database.setup.mts`) clones it
+  for each test file (`CREATE DATABASE … TEMPLATE`) and drops it at the end. No file can see what
+  another left behind, so files pass in any order and Stryker's integration run works.
+- **Some tests inside a file still depend on their order**: scenarios written as a sequence
+  (vote → approve → reject → revert in `api.int.test.ts`) fail with `--sequence.shuffle`. Making
+  them independent is part of each file's refactor.
 - **External services are never called by tests**: Parliament, IMPO, BJN, Gemini, Ollama and SMTP
   are mocked or faked.
 
