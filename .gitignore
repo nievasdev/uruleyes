@@ -22,6 +22,8 @@ dist-ssr/
 # procedimientos del proyecto, como los runbooks de docs/.
 .claude/*
 !.claude/skills/
+# Local-only skill: its origin and license are unknown, so it is not published.
+.claude/skills/clean-code-ts/
 Thelegaltool/
 
 # Resultados de pruebas de carga (loadtest/), no versionados
