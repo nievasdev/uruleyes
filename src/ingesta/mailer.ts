@@ -31,6 +31,14 @@ export async function enviarMail(asunto: string, texto: string): Promise<void> {
     auth: { user, pass },
   });
 
-  await transporte.sendMail({ from, to, subject: asunto, text: texto });
-  console.log(`  ✉ Mail enviado a ${to}`);
+  // El mail es un aviso, nunca parte del trabajo: si falla (ej. la contraseña de
+  // aplicación de Gmail fue revocada) se avisa y la corrida sigue. Antes esto tiraba,
+  // y como diario() manda el mail ANTES de que index.ts encadene textos/normalizar,
+  // un SMTP roto frenó toda la ingesta desde 2026-10-02 hasta 2026-12-01.
+  try {
+    await transporte.sendMail({ from, to, subject: asunto, text: texto });
+    console.log(`  ✉ Mail enviado a ${to}`);
+  } catch (err) {
+    console.log(`  ⚠ Mail falló: ${err}`);
+  }
 }

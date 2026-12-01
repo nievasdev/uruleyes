@@ -122,5 +122,5 @@ export async function enviarReporteSentencias(): Promise<void> {
   console.log(`\n  ${asunto}`);
   console.log(cuerpo.split("\n").map(l => `  ${l}`).join("\n"));
 
-  await enviarMail(asunto, cuerpo).catch(err => console.log(`  ⚠ Mail falló: ${err}`));
+  await enviarMail(asunto, cuerpo);
 }

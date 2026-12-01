@@ -533,5 +533,5 @@ export async function enviarReporteResumenes(
   ]
     .filter(Boolean)
     .join("\n");
-  await enviarMail(asunto, cuerpo).catch(err => console.log(`  ⚠ Mail falló: ${err}`));
+  await enviarMail(asunto, cuerpo);
 }
