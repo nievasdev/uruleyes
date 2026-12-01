@@ -10,8 +10,9 @@ them true, so they are the specification the refactor is checked against.
   detail unless the detail *is* the requirement (e.g. "never fuzzy").
 - **CA-xx — acceptance criterion** (*criterio de aceptación*): a concrete check in
   Given / When / Then form, saying which requirements it verifies.
-  > **CA-03** (verifies R-02) — Given the query `ley 19.889`, when it is interpreted, then
-  > the law number filter is `19889` and no free text is left.
+  > **CA-01** (R-01) — Given `ley 19.889`, then the law filter is `19889` and no text remains.
+
+  The IDs in parentheses are the requirements the criterion verifies.
 - IDs are **unique across all files and never reused or renumbered**. A removed requirement
   keeps its ID, marked *(removed)*. New ones take the next free number.
 - **Covered by** names the test that checks the criterion (`file › test title`), or says
