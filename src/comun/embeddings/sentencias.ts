@@ -28,7 +28,7 @@
  */
 
 import { pool } from "../db";
-import { embeber, vectorALiteral } from "./core";
+import { embed as embeber, toVectorLiteral as vectorALiteral } from "./embedding-model";
 import { splitIntoChunks as partirEnChunks } from "../text-chunks";
 
 const LOTE = 20;

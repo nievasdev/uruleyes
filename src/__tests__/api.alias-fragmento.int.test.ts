@@ -24,7 +24,7 @@ import request from "supertest";
 import type { Express } from "express";
 import { pool } from "../comun/db";
 import { ejecutarMigraciones } from "../comun/migrations";
-import { vectorALiteral } from "../comun/embeddings/core";
+import { toVectorLiteral as vectorALiteral } from "../comun/embeddings/embedding-model";
 
 vi.hoisted(() => {
   process.env.BUSCAR_CANDIDATOS_FTS = "1";

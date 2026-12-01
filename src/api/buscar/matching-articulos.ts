@@ -35,7 +35,7 @@
  */
 import type { Pool } from "pg";
 import { QueryInterpretada, type TipoNorma, type FnTsquery } from "./interpretar";
-import { vectorALiteral } from "../../comun/embeddings/core";
+import { toVectorLiteral as vectorALiteral } from "../../comun/embeddings/embedding-model";
 import { totalCoincidencias, PENALIZACION_DEROGADA } from "./ranking";
 
 /**

@@ -4,7 +4,7 @@ Everything AI does happens here, during ingestion, precomputed once per document
 query time (principle 2). Implementation: `src/ingesta/resumenes.ts`,
 `src/comun/embeddings/{core,pool,worker,sentencias}.ts`, `src/comun/text-chunks.ts`.
 
-Tests named below live in `src/__tests__/embeddings-core.test.ts` unless another file is given.
+Tests named below live in `src/__tests__/embedding-model.test.ts` unless another file is given.
 
 ## Requirements
 
@@ -58,13 +58,15 @@ Tests named below live in `src/__tests__/embeddings-core.test.ts` unless another
   *No test yet.*
 - **CA-244** (R-143) — Given new summaries, then their norm vectors are computed in the same run.
   *No test yet.*
-- **CA-245** (R-145) — Given an empty input, then the model is not called; a batch at or under the
-  maximum makes one call; a larger one several calls, none larger than the maximum; output
-  order matches input; the prefix is applied and the text cut.
-  *Covered by:* `embeber` (five cases).
-- **CA-246** (R-145) — Given `EMBED_BATCH` unset, `"32"`, `"0"`, `"-5"`, `"banana"` or `""`, then 16,
-  32, 16, 16, 16 and 16; given `"4"` and ten texts, then calls of 4, 4 and 2.
-  *Covered by:* `MAX_BATCH / EMBED_BATCH` (seven cases).
+- **CA-245** (R-144, R-145) — Given an empty input, then the model is not even loaded; the e5 model
+  is loaded once per process, with mean pooling and normalized vectors, cached in `HF_CACHE_DIR` or
+  the user's home; a batch at the maximum makes one call; a larger one sequential calls of at most
+  the maximum, output order matching input; the prefix is applied and the text cut.
+  *Covered by:* `embed` (nine cases).
+- **CA-246** (R-145) — Given `EMBED_BATCH` unset, `"32"`, `"32abc"`, `"4.5"`, `"0"`, `"-5"`,
+  `"banana"` or `""`, then 16, 32, 32, 4, 16, 16, 16 and 16; given `"4"` and ten texts, then calls
+  of 4, 4 and 2.
+  *Covered by:* `parseBatchSize` (eight cases), `embed › takes the maximum batch size from EMBED_BATCH`.
 - **CA-247** (R-144) — Given the worker pool, then it really starts (`estadoPool() === 'activo'`)
   without asking for inference.
   *Covered by:* `embeddings-pool.test.ts`.

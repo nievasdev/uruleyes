@@ -17,7 +17,7 @@ import { describe, it, beforeAll, beforeEach, afterAll, expect, vi } from "vites
 import { pool } from "../comun/db";
 import { ejecutarMigraciones } from "../comun/migrations";
 import { splitIntoChunks as partirEnChunks } from "../comun/text-chunks";
-import { MAX_BATCH } from "../comun/embeddings/core";
+import { MAX_BATCH } from "../comun/embeddings/embedding-model";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
 const suite = HAY_DB ? describe : describe.skip;
@@ -97,11 +97,13 @@ const embeberMock = vi.fn(async (textos: string[]) => {
   return textos.map(vectorFake);
 });
 
-vi.mock("../comun/embeddings/core", async () => {
-  const actual = await vi.importActual<typeof import("../comun/embeddings/core")>("../comun/embeddings/core");
+vi.mock("../comun/embeddings/embedding-model", async () => {
+  const actual = await vi.importActual<typeof import("../comun/embeddings/embedding-model")>(
+    "../comun/embeddings/embedding-model",
+  );
   return {
     ...actual,
-    embeber: (textos: string[], _prefijo: "query" | "passage") => embeberMock(textos),
+    embed: (textos: string[], _prefijo: "query" | "passage") => embeberMock(textos),
   };
 });
 

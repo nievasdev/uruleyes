@@ -34,7 +34,7 @@ import request from "supertest";
 import type { Express } from "express";
 import { pool } from "../comun/db";
 import { ejecutarMigraciones } from "../comun/migrations";
-import { vectorALiteral } from "../comun/embeddings/core";
+import { toVectorLiteral as vectorALiteral } from "../comun/embeddings/embedding-model";
 import { limpiarCacheBusqueda } from "../api/middleware";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;

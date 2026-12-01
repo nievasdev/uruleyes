@@ -27,7 +27,7 @@ import request from "supertest";
 import type { Express } from "express";
 import { pool } from "../comun/db";
 import { ejecutarMigraciones } from "../comun/migrations";
-import { DIMS, vectorALiteral } from "../comun/embeddings/core";
+import { DIMENSIONS as DIMS, toVectorLiteral as vectorALiteral } from "../comun/embeddings/embedding-model";
 import { normalizarParaFeedback } from "../api/buscar/interpretar";
 import { invalidarCacheDestacados } from "../comun/destacados-db";
 import { limpiarCacheBusqueda } from "../api/middleware";

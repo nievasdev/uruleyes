@@ -20,7 +20,13 @@
 import { Worker } from "node:worker_threads";
 import * as path from "node:path";
 import { pool } from "../db";
-import { MODELO, DIMS, MAX_CHARS, embeber, vectorALiteral } from "./core";
+import {
+  MODEL_NAME as MODELO,
+  DIMENSIONS as DIMS,
+  MAX_CHARS,
+  embed as embeber,
+  toVectorLiteral as vectorALiteral,
+} from "./embedding-model";
 
 // Re-export del núcleo para no romper a los importadores de "./embeddings".
 export { MODELO, DIMS, embeber, vectorALiteral };

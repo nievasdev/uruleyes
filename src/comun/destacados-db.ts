@@ -33,7 +33,7 @@
  * ──────────────────────────────────────────────────────────
  */
 import { pool } from "./db";
-import { vectorALiteral } from "./embeddings/core";
+import { toVectorLiteral as vectorALiteral } from "./embeddings/embedding-model";
 
 /**
  * Piso de similitud coseno para que una consulta caiga en un destacado por

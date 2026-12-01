@@ -26,7 +26,7 @@ import { recargarSugerencias } from "../comun/sugerencias-db";
 import { invalidarCacheDestacados } from "../comun/destacados-db";
 import { normalizarParaFeedback } from "./buscar/interpretar";
 import { embeberConsulta, semanticaDisponible } from "../comun/embeddings/pool";
-import { vectorALiteral } from "../comun/embeddings/core";
+import { toVectorLiteral as vectorALiteral } from "../comun/embeddings/embedding-model";
 
 export const routerAdmin = express.Router();
 

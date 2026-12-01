@@ -4,7 +4,6 @@
  */
 import { describe, it, expect } from "vitest";
 import { parliamentSourceId } from "../ingesta/parliament-source-id";
-import { vectorALiteral } from "../comun/embeddings/core";
 
 describe("parliamentSourceId", () => {
   it("builds the id from a string law number, as Parliament sends every field", () => {
@@ -31,19 +30,5 @@ describe("parliamentSourceId", () => {
     ["of another type", { Numero_de_Ley: true }],
   ])("gives no id when the number is %s", (_case, payload) => {
     expect(parliamentSourceId(payload)).toBeNull();
-  });
-});
-
-// Moved here from the old utils.test.ts; it belongs with the embeddings and moves with them in
-// their refactor cycle.
-const SAMPLE_VECTOR = Object.values({ x: 0.1, y: 0.2, z: -0.3 });
-
-describe("vectorALiteral", () => {
-  it("formats a vector as a pgvector literal", () => {
-    expect(vectorALiteral(SAMPLE_VECTOR)).toBe("[0.1,0.2,-0.3]");
-  });
-
-  it("formats the empty vector", () => {
-    expect(vectorALiteral([])).toBe("[]");
   });
 });
