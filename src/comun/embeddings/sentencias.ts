@@ -29,7 +29,7 @@
 
 import { pool } from "../db";
 import { embeber, vectorALiteral } from "./core";
-import { partirEnChunks } from "../chunking";
+import { splitIntoChunks as partirEnChunks } from "../text-chunks";
 
 const LOTE = 20;
 /** Si no hay resumen curado, se embebe el arranque del texto (chars). */

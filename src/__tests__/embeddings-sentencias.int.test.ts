@@ -16,7 +16,7 @@
 import { describe, it, beforeAll, beforeEach, afterAll, expect, vi } from "vitest";
 import { pool } from "../comun/db";
 import { ejecutarMigraciones } from "../comun/migrations";
-import { partirEnChunks } from "../comun/chunking";
+import { splitIntoChunks as partirEnChunks } from "../comun/text-chunks";
 import { MAX_BATCH } from "../comun/embeddings/core";
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;

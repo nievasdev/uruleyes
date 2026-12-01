@@ -2,7 +2,7 @@
 
 Everything AI does happens here, during ingestion, precomputed once per document — never at
 query time (principle 2). Implementation: `src/ingesta/resumenes.ts`,
-`src/comun/embeddings/{core,pool,worker,sentencias}.ts`, `src/comun/chunking.ts`.
+`src/comun/embeddings/{core,pool,worker,sentencias}.ts`, `src/comun/text-chunks.ts`.
 
 Tests named below live in `src/__tests__/embeddings-core.test.ts` unless another file is given.
 
@@ -70,11 +70,11 @@ Tests named below live in `src/__tests__/embeddings-core.test.ts` unless another
   *Covered by:* `embeddings-pool.test.ts`.
 - **CA-248** (R-146) — Given an empty or whitespace-only text, then no chunks; a short text, one;
   long paragraphs, several of at most `maxChars`, none empty.
-  *Covered by:* `chunking.test.ts › partirEnChunks` (the first five cases).
+  *Covered by:* `text-chunks.test.ts › splitIntoChunks › empty input`, `› paragraphs`.
 - **CA-249** (R-146) — Given a giant paragraph or a giant sentence without periods, then they are
   cut; a small last chunk is merged when it fits, kept when it does not; a small middle chunk is
   not merged; content is preserved; odd separators make no empty chunks.
-  *Covered by:* `chunking.test.ts › partirEnChunks` (the other seven cases).
+  *Covered by:* `text-chunks.test.ts › splitIntoChunks › a paragraph longer than the limit`, `› a small last chunk`.
 - **CA-250** (R-146) — Given a ruling, then its chunks are written in order with the right text
   and embedding, also across sub-batch edges.
   *Covered by:* `embeddings-sentencias.int.test.ts › escribe los chunks en orden…`.

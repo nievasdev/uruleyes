@@ -60,8 +60,8 @@ code is split by how it can be tested:
 - **The core** — pure functions with no I/O: query interpretation, ranking fusion, promotions
   and penalties, parsers, citation extraction, chunking, validation. They receive data and
   return data, and are covered by unit tests (`*-core.ts`, `ranking.ts`, `interpretar.ts`,
-  `normalizar-core.ts`, `bjn-parser.ts`, `sentencias/core.ts`, `chunking.ts`, `eventos.ts`
-  validation, `rate-limit.ts`).
+  `normalizar-core.ts`, `bjn-parser.ts`, `sentencias/core.ts`, `text-chunks.ts`, `eventos.ts`
+  validation, `cooldown-limiter.ts`, `roman-numerals.ts`).
 - **The adapters** — the edges that talk to the outside world: Express handlers, SQL queries,
   `fetch` to the sources, the embedding model, SMTP. They are thin: they gather the data, call
   the core and write the answer. They are covered by integration tests against a real
