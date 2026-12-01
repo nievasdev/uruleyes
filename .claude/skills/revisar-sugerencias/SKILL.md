@@ -77,17 +77,18 @@ notoria mala conducta en términos jurídicos.
 
 ## Cómo se corre
 
-Para **mirar** lo pendiente, el CLI, desde `Scrapper/` en el repo del backend:
+Para **mirar** lo pendiente, el CLI, desde la raíz del repo del backend:
 
 ```bash
-npx tsx src/index.ts --sugerencias --revisar
+npx tsx src/ingesta/index.ts --sugerencias --revisar
 ```
 
 Contra producción, por SSH y siempre contra localhost (política de
-`CLAUDE.md` — nunca contra el dominio público):
+`CLAUDE.md` — nunca contra el dominio público). `URULEYES_SSH` es el
+`usuario@host` del server y `URULEYES_DIR` la carpeta del deploy:
 
 ```bash
-tailscale ssh usuario@servidor "cd ~/uruleyes/Scrapper && npx tsx src/index.ts --sugerencias --revisar"
+tailscale ssh "$URULEYES_SSH" "cd $URULEYES_DIR && npx tsx src/ingesta/index.ts --sugerencias --revisar"
 ```
 
 El CLI es **solo lectura**: aprobar y rechazar se hacen desde el panel interno
@@ -161,5 +162,5 @@ No es inmediato, y conviene decirlo bien:
 
 O sea: si aprobás algo y lo probás en el buscador y no aparece, antes de
 suponer que se rompió, comprobá contra el origen por SSH (`tailscale ssh
-usuario@servidor "curl -s 'http://127.0.0.1:4000/api/buscar/leyes?q=...'"`). Si
+"$URULEYES_SSH" "curl -s 'http://127.0.0.1:4000/api/buscar/leyes?q=...'"`). Si
 ahí está, es el cache y hay que esperar.

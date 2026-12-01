@@ -57,4 +57,6 @@ jobs:
           tags: tag:ejemplo
 
       - name: Deploy en el servidor (git pull + build + up + smoke test)
-        run: tailscale ssh usuario@servidor -- /opt/deploy/uruleyes/deploy.sh prod
+        # DEPLOY_SSH_TARGET (user@host on the tailnet) is a repository variable:
+        # Settings → Secrets and variables → Actions → Variables.
+        run: tailscale ssh "${{ vars.DEPLOY_SSH_TARGET }}" -- /opt/deploy/uruleyes/deploy.sh prod

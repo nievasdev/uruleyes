@@ -1,7 +1,7 @@
 /**
  * Test de INTEGRACIÓN del fragmento de la norma promovida por ALIAS que
  * INSERTA (la norma no vino ni del FTS ni de la semántica). Hallazgo 🟠 #1
- * de docs/CODE-REVIEW-rama-refactor-2026-08-14.md: el handler de
+ * del code review de la rama refactor (2026-08-14): el handler de
  * /api/buscar/leyes calculaba los ids "nombrados por título" solo con los
  * títulos de `datosCandidatos` (= ftsIds ∪ semIds), así que el id insertado
  * por el alias quedaba afuera y el fragmento salía de un artículo profundo

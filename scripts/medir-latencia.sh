@@ -16,8 +16,9 @@
 # pausa entre requests y reintenta los 429, midiendo SOLO las 200.
 #
 # Uso (desde el sistema local):
-#   K=$(cat /home/mauro/uruleyes-admin-key.txt) \
-#     tailscale ssh usuario@servidor 'bash -s' < scripts/medir-latencia.sh "$K"
+#   K=$(cat <archivo con la ADMIN_KEY>) \
+#     tailscale ssh "$URULEYES_SSH" 'bash -s' < scripts/medir-latencia.sh "$K"
+#   (URULEYES_SSH = usuario@host del server, ej. deploy@mi-server)
 #
 # Variables:
 #   BASE_URL   default http://127.0.0.1:4000

@@ -111,10 +111,11 @@ una consulta legal.
 Se usa el `q` **crudo** más frecuente de cada grupo, no el `q_normalizada`: este último reordena
 los tokens alfabéticamente ("alquiler inquilino paga") y no es lo que escribió nadie.
 
-Para regenerarlo, desde la máquina local con tailscale levantado:
+Para regenerarlo, desde la máquina local con tailscale levantado (`URULEYES_SSH` = `usuario@host`
+del server):
 
 ```bash
-tailscale ssh usuario@servidor "psql -d uruleyes -A -F'|' -c \"
+tailscale ssh "$URULEYES_SSH" "psql -d uruleyes -A -F'|' -c \"
   SELECT q_normalizada, count(*) AS veces, count(DISTINCT ip_hash) AS usuarios
   FROM busquedas_log WHERE endpoint='leyes' AND q_normalizada <> ''
   GROUP BY 1 HAVING count(DISTINCT ip_hash) >= 3 ORDER BY 3 DESC, 2 DESC;\""
