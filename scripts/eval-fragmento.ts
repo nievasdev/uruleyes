@@ -19,7 +19,7 @@
  * cronometrarlos resultó inválido (cada uno sostiene ~2,4 GB de RSS por las
  * arenas de onnxruntime del pool de embeddings, y compiten por memoria — se
  * vieron los tiempos de A y B darse vuelta a mitad de corrida). La latencia
- * se mide aparte, ad-hoc con `psql` y SQL directo (ver docs/runbook-ab-fragmento.md).
+ * se mide aparte, ad-hoc con `psql` y SQL directo (ver docs/technical/runbooks/ab-fragment.md).
  *
  * Uso:
  *   ADMIN_KEY=... npx tsx scripts/eval-fragmento.ts

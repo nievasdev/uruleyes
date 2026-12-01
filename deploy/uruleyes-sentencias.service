@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────
 # Backfill DESATENDIDO de jurisprudencia (~100k sentencias, ~2.5-3 días).
 # Este archivo se agrega al repo pero NO se instala automáticamente — ver
-# docs/runbook-jurisprudencia.md para los pasos manuales (sudo cp + daemon-
+# docs/technical/runbooks/case-law-backfill.md para los pasos manuales (sudo cp + daemon-
 # reload + enable --now), a correr por el usuario en el server.
 #
 # Requisito duro: pase lo que pase acá, la API de búsqueda de normativa

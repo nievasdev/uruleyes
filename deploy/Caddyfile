@@ -2,7 +2,7 @@
 # ─────────────────────────────────────────────────────────────
 # Termina TLS, comprime respuestas grandes (texto_completo de leyes)
 # y cachea las búsquedas "calientes" para descargar al Node de CPU.
-# Ver docs/prueba-carga.md (mejora de medio plazo: reverse proxy).
+# See "Load testing" in docs/technical/testing.md (why a reverse proxy).
 #
 #   caddy run --config deploy/Caddyfile
 #

@@ -1,7 +1,7 @@
 # loadtest/ — Pruebas de carga del API
 
-Scripts en Node puro (sin dependencias). Ver el informe completo en
-[`../docs/prueba-carga.md`](../docs/prueba-carga.md).
+Scripts en Node puro (sin dependencias). Ver las conclusiones en
+[`../docs/technical/testing.md`](../docs/technical/testing.md#load-testing).
 
 ```bash
 # 1) Levantar una instancia aislada para no tocar la de dev

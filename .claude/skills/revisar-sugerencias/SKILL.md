@@ -69,7 +69,7 @@ notoria mala conducta en términos jurídicos.
 - **Tiene cualquier número.** No debería llegar nunca (el filtro los descarta),
   así que si ves uno, algo se rompió: rechazá y avisale a Mauro.
 - **Es una respuesta y no una búsqueda.** El producto devuelve fuentes, no
-  conclusiones jurídicas (principio 4 de `docs/decisiones-busqueda.md`). Si la
+  conclusiones jurídicas (principio 4 de `docs/technical/search.md`). Si la
   sugerencia parece asesoramiento, no va.
 - **Es casi igual a la original.** Sugerir lo que ya escribió es ruido.
 - Viene de `origen: llm` y no le encontrás sentido claro. El modelo no tiene
