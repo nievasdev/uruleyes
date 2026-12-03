@@ -778,6 +778,30 @@ suite("API de integración (/api/*)", () => {
       expect(r.status).toBe(400);
     });
 
+    it("validaciones: fuenteId vacío → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.6")
+        .send({ q: "despido", fuenteId: "" });
+      expect(r.status).toBe(400);
+    });
+
+    it("validaciones: articuloId negativo → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.7")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001", articuloId: -3 });
+      expect(r.status).toBe(400);
+    });
+
+    it("validaciones: articuloId no entero (1.5) → 400", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.8")
+        .send({ q: TERMINO, fuenteId: "parlamento-ley-40001", articuloId: 1.5 });
+      expect(r.status).toBe(400);
+    });
+
     it("dedup por IP (misma IP + misma query + misma norma, ya registrado antes) → 200 yaVotado, no suma", async () => {
       // El cooldown de 90s por IP hace imposible probar esto con dos requests
       // HTTP reales en el mismo test (la segunda caería en 429, no en el

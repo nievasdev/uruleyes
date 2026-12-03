@@ -21,4 +21,4 @@ COPY src ./src
 USER uruleyes
 
 EXPOSE 4000
-CMD ["npx", "tsx", "src/api/server.ts"]
+CMD ["npx", "tsx", "src/api/main.ts"]

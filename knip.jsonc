@@ -1,10 +1,12 @@
 // knip — no unused files, exports or dependencies (YAGNI, no dead code).
-// Runs in ./test-all.sh. src/ingesta/index.ts and src/api/server.ts are found
+// Runs in ./test-all.sh. src/ingesta/index.ts and src/api/main.ts are found
 // through the package.json scripts; the entries below are the ones it can't infer.
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["src/comun/embeddings/worker.ts", "scripts/*.ts", "loadtest/*.mjs"],
-  "project": ["src/**/*.ts", "scripts/**/*.ts", "loadtest/**/*.mjs"],
+  "entry": ["src/comun/embeddings/worker.ts", "scripts/*.ts", "scripts/*.mjs", "loadtest/*.mjs"],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mjs", "loadtest/**/*.mjs"],
+  // Without this, knip only reads vitest.config.ts and the *.int.test.ts files are not entries.
+  "vitest": { "config": ["vitest.config.ts", "vitest.int.config.ts"] },
 
   // PENDING DECISION — what was already unused when knip came in. Each item is
   // deleted (or fixed) only with the maintainer's OK, and then leaves the list.

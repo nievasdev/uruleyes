@@ -45,7 +45,7 @@ export function floatEnv(nombre: string, def: number): number {
  * = fuente_id, se descarta el más viejo al pasar el tope. Ver
  * docs/prueba-carga.md.
  */
-const CACHE_LEY_MAX = 2000;
+const CACHE_LEY_MAX = intEnv("CACHE_LEY_MAX", 2000);
 export const CACHE_LEY_TTL_MS = parseInt(process.env.CACHE_LEY_TTL_MS ?? "300000", 10); // 5 min
 // TTL + LRU logic lives in ttl-cache.ts (pure, unit-tested); these keep their old names until
 // leyes.ts and sentencias.ts are refactored.

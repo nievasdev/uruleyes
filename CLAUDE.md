@@ -70,7 +70,7 @@ npx tsx src/ingesta/index.ts --sugerencias --revisar       # read-only: pending 
 npx tsx src/ingesta/index.ts --sugerencias-llm             # for failed queries with no real pair, ask a local Ollama model for rewrites
 npx tsx src/ingesta/index.ts --sugerencias-llm --limite=20 --dry-run   # cap how many failed queries to try (debug)
 
-npx tsx src/api/server.ts                              # Express API on PORT (default 4000)
+npx tsx src/api/main.ts                                 # Express API on PORT (default 4000)
 
 # npm shortcuts: npm run backfill | npm run dry-run | npm run diario | npm run textos | npm run decretos | npm run normalizar | npm run serve
 ```
@@ -85,6 +85,7 @@ its `VITE_API_URL` at `http://localhost:4000`.
 ./test-all.sh --quick   # unit tests only (skip typecheck/lint)
 ./test-all.sh --int     # + API integration tests (uses TEST_DATABASE_URL, else boots an ephemeral PG)
 ./test-all.sh --load    # + load tests (need the API running; see loadtest/)
+./test-all.sh --cobertura  # replaces unit+integration with combined v8 coverage (implies --int); npm run test:cobertura
 ```
 
 Or directly: `npm run {typecheck,lint,test:unit}`. Test runner is **Vitest**; ESLint flat

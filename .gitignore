@@ -32,3 +32,6 @@ loadtest/resultados/
 # Mutation testing (Stryker): sandbox and HTML reports
 .stryker-tmp/
 reports/
+
+# Coverage reports (npm run test:cobertura), regenerable
+coverage/
