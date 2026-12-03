@@ -105,9 +105,9 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   queries; given no rows in range, then a 0 percentage; given an invalid `desde`, then 400.
   *Covered by:* `› GET /api/admin/busquedas/agregados: totales, pctSinResultados, topQueries y topSinResultados`, `› …sin filas en rango → pctSinResultados=0`, `› …con desde inválido → 400`.
 - **CA-146** (R-78) — Given navigation events, then totals, top norms with median dwell, top
-  query → norm pairs, the distribution and queries without clicks; given an invalid `desde`,
-  then 400.
-  *Covered by:* `admin: /api/admin/eventos/agregados › agregados: totales, topNormas, topQueryNorma (mediana)…`, `› desde inválido → 400`.
+  query → norm pairs, the distribution and queries without clicks; given a pair with dwell
+  events but no click, then its average position is null; given an invalid `desde`, then 400.
+  *Covered by:* `admin: /api/admin/eventos/agregados › agregados: totales, topNormas, topQueryNorma (mediana)…`, `› desde inválido → 400`; `admin navigation aggregates › a query → norm pair that was read but never clicked › has no average click position, and still reports its dwell`.
 - **CA-147** (R-76, R-77, R-78) — Given no filters at all, then all three endpoints answer 200;
   given a clicked norm with no matching row, then it appears with empty metadata.
   *Covered by (branch `test/cobertura-api`):* `api.admin-bordes.int.test.ts › ramas de WHERE vacío…` (four cases).

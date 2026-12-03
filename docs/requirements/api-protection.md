@@ -77,8 +77,9 @@ Tests named below live in `src/__tests__/middleware.test.ts` unless another file
 - **CA-172** (R-94) — Given the 31st event of the minute from one IP, then 429 with
   `Retry-After`.
   *Covered by:* `api.int.test.ts › POST /api/eventos › rate limit: la request 31 del minuto…`.
-- **CA-173** (R-95) — Given `CORS_ORIGIN` with two origins, then only those get CORS headers.
-  *No test yet.*
+- **CA-173** (R-95) — Given `CORS_ORIGIN` with two origins, then only those get CORS headers;
+  given it empty, then any origin is reflected.
+  *Covered by:* `api.cors-rate-defaults.int.test.ts › CORS_ORIGIN seteada: un origen de la lista recibe…`, `› CORS_ORIGIN seteada: un origen FUERA de la lista no recibe el header…`; `CORS without an allow-list › reflects whatever origin the request comes from`.
 - **CA-174** (R-96) — Given a malformed JSON body, then the central handler answers 500 without
   the stack.
   *Covered by (branch `test/cobertura-api`):* `api.degradacion.int.test.ts › server.ts: body JSON malformado en POST /api/feedback cae en el error handler global`.
