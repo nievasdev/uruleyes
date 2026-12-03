@@ -51,7 +51,8 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 - **CA-123** (R-65, R-66, R-72) — Given an existing norm, then 200 with its full text and its
   articles in order, `X-Cache: MISS` and then `HIT`, both cacheable for five minutes; given an
   unknown one, then 404; given `MAX_INFLIGHT_LEY=0`, then 503.
-  *Covered by:* `laws-api.int.test.ts › GET /api/leyes/:fuenteId` (four cases).
+  *Covered by:* `laws-api.int.test.ts › GET /api/leyes/:fuenteId` (three cases);
+  `laws-api-load-shedding.int.test.ts › answers 503 for an existing norm when the in-flight cap is zero`.
 - **CA-124** (R-68) — Given `GET /api/sentencias`, then a paginated envelope, newest first,
   without text but with `texto_length`.
   *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias (listado) › 200 → envelope paginado…`.

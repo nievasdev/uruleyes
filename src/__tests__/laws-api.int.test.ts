@@ -15,10 +15,11 @@ const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const HTTP_SERVER_ERROR = 500;
-const HTTP_SERVICE_UNAVAILABLE = 503;
 const PAGE_SIZE_TWO = 2;
-const SECOND_PAGE = 2;
-const NORMS = 4;
+/** Six norms in pages of two: the third page is the last. */
+const LAST_PAGE = 3;
+const NORMS = 6;
+const RULINGS_CITING_LAW = 4;
 const CACHE_SECONDS = 300;
 const LAW = { sourceId: "parlamento-ley-300", number: 300 };
 const DECREE = { sourceId: "impo-decreto-200-2019", number: 200, year: 2019 };
@@ -109,6 +110,13 @@ suite("norm reading API", () => {
     await seedCitation({ rulingId: medium, type: "decreto", number: DECREE.number, year: DECREE.year, article: "3" });
     await seedCitation({ rulingId: lowImportance, type: "decreto", number: DECREE.number, year: DECREE.year - 1 });
     await seedCitation({ rulingId: highOld, type: "ley", number: DECREE.number });
+
+    await seedNorm({ sourceId: LAW_WITH_YEAR.sourceId, number: LAW_WITH_YEAR.number, type: "ley", year: LAW_WITH_YEAR.year });
+    const lawWithYearRuling = await seedRuling({ sourceId: "bjn-ley-con-anio", importance: "MEDIA", date: "2021-01-01" });
+    await seedCitation({ rulingId: lawWithYearRuling, type: "ley", number: LAW_WITH_YEAR.number });
+    await seedNorm({ sourceId: UNDATED_DECREE.sourceId, number: UNDATED_DECREE.number, type: "decreto" });
+    const undatedDecreeRuling = await seedRuling({ sourceId: "bjn-decreto-sin-anio", importance: "MEDIA", date: "2021-01-01" });
+    await seedCitation({ rulingId: undatedDecreeRuling, type: "ley", number: UNDATED_DECREE.number });
     app = crearApp();
   });
 
@@ -121,8 +129,10 @@ suite("norm reading API", () => {
       const response = await request(app).get("/api/leyes");
 
       expect(response.status).toBe(HTTP_OK);
-      expect(sourceIds(response.body))
-        .toEqual([LAW.sourceId, DECREE.sourceId, "parlamento-ley-100", "impo-constitucion-1967"]);
+      expect(sourceIds(response.body)).toEqual([
+        UNDATED_DECREE.sourceId, LAW_WITH_YEAR.sourceId, LAW.sourceId, DECREE.sourceId,
+        "parlamento-ley-100", "impo-constitucion-1967",
+      ]);
     });
 
     it("leaves the full text out, giving its length instead", async () => {
@@ -134,9 +144,9 @@ suite("norm reading API", () => {
     });
 
     it("answers with the pagination envelope, skipping the earlier pages", async () => {
-      const response = await request(app).get(`/api/leyes?page=${SECOND_PAGE}&pageSize=${PAGE_SIZE_TWO}`);
+      const response = await request(app).get(`/api/leyes?page=${LAST_PAGE}&pageSize=${PAGE_SIZE_TWO}`);
 
-      expect(response.body).toMatchObject({ page: SECOND_PAGE, pageSize: PAGE_SIZE_TWO, total: NORMS, totalPages: SECOND_PAGE });
+      expect(response.body).toMatchObject({ page: LAST_PAGE, pageSize: PAGE_SIZE_TWO, total: NORMS, totalPages: LAST_PAGE });
       expect(sourceIds(response.body)).toEqual(["parlamento-ley-100", "impo-constitucion-1967"]);
     });
   });
@@ -171,17 +181,6 @@ suite("norm reading API", () => {
       expect(response.status).toBe(HTTP_NOT_FOUND);
       expect(response.body).toEqual({ error: "No existe esa ley en la tabla normalizada" });
     });
-
-    it("sheds load with a 503 past the in-flight cap set by MAX_INFLIGHT_LEY", async () => {
-      vi.stubEnv("MAX_INFLIGHT_LEY", "0");
-      vi.resetModules();
-      const { crearApp: createCappedApp } = await import("../api/server.js");
-
-      const response = await request(createCappedApp()).get("/api/leyes/parlamento-ley-100");
-
-      expect(response.status).toBe(HTTP_SERVICE_UNAVAILABLE);
-      vi.unstubAllEnvs();
-    });
   });
 
   describe("GET /api/leyes/:fuenteId/sentencias", () => {
@@ -191,7 +190,7 @@ suite("norm reading API", () => {
       expect(response.status).toBe(HTTP_OK);
       expect(response.body.fuenteId).toBe(LAW.sourceId);
       expect(sourceIds(response.body)).toEqual(["bjn-alta-nueva", "bjn-alta-vieja", "bjn-media", "bjn-baja"]);
-      expect(response.body.total).toBe(NORMS);
+      expect(response.body.total).toBe(RULINGS_CITING_LAW);
     });
 
     it("lists a ruling once even when it cites the norm twice, with the cited article", async () => {
@@ -210,20 +209,12 @@ suite("norm reading API", () => {
     });
 
     it("matches a law that has a year as a law, not as a decree", async () => {
-      await seedNorm({ sourceId: LAW_WITH_YEAR.sourceId, number: LAW_WITH_YEAR.number, type: "ley", year: LAW_WITH_YEAR.year });
-      const ruling = await seedRuling({ sourceId: "bjn-ley-con-anio", importance: "MEDIA", date: "2021-01-01" });
-      await seedCitation({ rulingId: ruling, type: "ley", number: LAW_WITH_YEAR.number });
-
       const response = await request(app).get(`/api/leyes/${LAW_WITH_YEAR.sourceId}/sentencias`);
 
       expect(sourceIds(response.body)).toEqual(["bjn-ley-con-anio"]);
     });
 
     it("matches a decree without a year by its number, as if it were a law", async () => {
-      await seedNorm({ sourceId: UNDATED_DECREE.sourceId, number: UNDATED_DECREE.number, type: "decreto" });
-      const ruling = await seedRuling({ sourceId: "bjn-decreto-sin-anio", importance: "MEDIA", date: "2021-01-01" });
-      await seedCitation({ rulingId: ruling, type: "ley", number: UNDATED_DECREE.number });
-
       const response = await request(app).get(`/api/leyes/${UNDATED_DECREE.sourceId}/sentencias`);
 
       expect(sourceIds(response.body)).toEqual(["bjn-decreto-sin-anio"]);
