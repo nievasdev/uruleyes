@@ -34,11 +34,10 @@
     "src/ingesta/decretos.ts": ["exports"],
     "src/ingesta/diario.ts": ["exports"],
     "src/ingesta/leyes-historicas.ts": ["exports"],
-    // "unlisted": imports domhandler, which is only a transitive dependency (of cheerio).
-    "src/ingesta/normalizar-core.ts": ["exports", "types", "unlisted"],
+    "src/ingesta/normalizar-core.ts": ["exports", "types"],
     "src/ingesta/resumenes.ts": ["exports", "types"],
     "src/ingesta/scraper.ts": ["exports"],
-    "src/ingesta/sentencias/bjn-parser.ts": ["types", "unlisted"],
+    "src/ingesta/sentencias/bjn-parser.ts": ["types"],
     "src/ingesta/sentencias/bjn.ts": ["exports", "types"],
     "src/ingesta/sentencias/core.ts": ["types"],
     "src/ingesta/sentencias/normalizar.ts": ["types"],
