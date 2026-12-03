@@ -464,6 +464,16 @@ describe("interpretarQuery — número de decreto (exacto, nunca fuzzy)", () => 
     expect(r.anioDecreto).toBe(1988);
   });
 
+  it("'decreto 324/1500' (4 dígitos fuera de rango plausible) → numeroDecreto se conserva, anioDecreto null", async () => {
+    // normalizarAnioDecreto descarta el año (no el número de decreto) cuando
+    // el valor de 4 dígitos cae fuera de [1900, año actual + 1] — nunca es
+    // un decreto uruguayo real, pero el identificador de número sigue siendo
+    // válido para no contaminar el texto conceptual con basura.
+    const r = await interpretarQuery("decreto 324/1500");
+    expect(r.numeroDecreto).toBe(324);
+    expect(r.anioDecreto).toBeNull();
+  });
+
   it("'decreto 324/007' no genera filtro de fechas ni deja el año como texto residual", async () => {
     const r = await interpretarQuery("decreto 324/007");
     expect(r.fechaDesde).toBeNull();

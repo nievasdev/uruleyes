@@ -786,6 +786,24 @@ suite("API de integración (/api/*)", () => {
       expect(r.status).toBe(400);
     });
 
+    it("validaciones: q no-string (número) → coerce a '' → 400 'q inválido'", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.9")
+        .send({ q: 12345, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("q inválido (no vacío, máximo 500 caracteres)");
+    });
+
+    it("validaciones: fuenteId no-string (número) → coerce a '' → 400 'fuenteId inválido'", async () => {
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", "10.1.1.10")
+        .send({ q: TERMINO, fuenteId: 40001 });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("fuenteId inválido (no vacío)");
+    });
+
     it("validaciones: articuloId negativo → 400", async () => {
       const r = await request(app)
         .post("/api/feedback")
@@ -830,6 +848,34 @@ suite("API de integración (/api/*)", () => {
         .send({ q: TERMINO, fuenteId: "parlamento-ley-40001" });
       expect(r.status).toBe(200);
       expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 3 });
+    });
+
+    it("dedup por IP con feedback_relevancia huérfano (sin fila): 200 yaVotado con votos=0 (server-comun no crashea con ??0)", async () => {
+      // Caso de inconsistencia real: feedback_votos y feedback_relevancia se
+      // escriben con dos INSERT separados (no en una transacción) — si el
+      // segundo falló alguna vez, queda un voto "fantasma" sin propuesta.
+      // Sembramos SOLO feedback_votos (nunca feedback_relevancia) para esa
+      // tripleta, y el SELECT de yaVotado no encuentra fila: `?? 0` cubre el
+      // "sin voto previo registrado" en vez de romper con `undefined`.
+      const ip = "10.1.2.2";
+      const ipHash = hashIp(ip);
+      // Una sola palabra: normalizarParaFeedback(q) === q (ya en minúsculas,
+      // sin tildes ni espacios) — la fila sembrada en feedback_votos con esa
+      // misma clave coincide exacto con lo que el handler recalcula.
+      const qHuerfana = "zzzfeedbackhuerfano";
+
+      await pool.query(
+        `INSERT INTO feedback_votos (ip_hash, q_normalizada, fuente_id) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING`,
+        [ipHash, qHuerfana, "parlamento-ley-40001"],
+      );
+
+      const r = await request(app)
+        .post("/api/feedback")
+        .set("CF-Connecting-IP", ip)
+        .send({ q: qHuerfana, fuenteId: "parlamento-ley-40001" });
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ ok: true, yaVotado: true, votos: 0 });
     });
 
     it("rate limit: segundo voto inmediato de la misma IP (aunque sea otra query/norma) → 429", async () => {
@@ -1469,8 +1515,18 @@ suite("API de integración (/api/*)", () => {
     });
 
     it("filtro texto: ILIKE sobre q o q_normalizada", async () => {
+      // Acotado al rango de fecha 2024-01-0X de las filas sembradas arriba:
+      // sin esto, una búsqueda real de "arrendamiento" en OTRO archivo de
+      // integración (ej. sentencias-api.int.test.ts, que comparte esta misma
+      // tabla busquedas_log sin truncarla entre archivos) puede colar una
+      // fila extra con `ts = now()` y romper el conteo exacto según el orden
+      // en que Vitest decida correr los archivos.
       const r = await request(app)
-        .get("/api/admin/busquedas?texto=" + encodeURIComponent("arrendamiento"))
+        .get(
+          "/api/admin/busquedas?texto=" +
+            encodeURIComponent("arrendamiento") +
+            "&desde=2024-01-01&hasta=2024-01-06",
+        )
         .set("X-Admin-Key", ADMIN_KEY);
       expect(r.status).toBe(200);
       expect(r.body.total).toBe(2);
@@ -1769,6 +1825,19 @@ suite("API de integración (/api/*)", () => {
       delete process.env.ADMIN_KEY;
     });
 
+    it("apodo pelado cuya norma NO está sembrada en la base: filtros.titulo_norma es null, no explota (server-comun.ts:483, tituloDeNorma)", async () => {
+      // "codigo penal" es un alias sembrado por las migraciones (ALIAS de
+      // códigos), pero la norma que apunta ("impo-codigo-codigo-penal") no
+      // tiene fila en `leyes` en esta base de test (solo "codigo civil" se
+      // siembra explícitamente en api.alias-fragmento.int.test.ts) — el
+      // SELECT de tituloDeNorma() devuelve 0 filas y `res.rows[0]?.titulo`
+      // cae al `?? null` en vez de romper con `undefined`.
+      const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent("codigo penal")}`);
+      expect(r.status).toBe(200);
+      expect(r.body.filtros.fuente_id).toBe("impo-codigo-codigo-penal");
+      expect(r.body.filtros.titulo_norma).toBeNull();
+    });
+
     it("apodo pelado en /api/buscar/articulos -> filtros.fuente_id y filtros.titulo_norma resueltos", async () => {
       const r = await request(app).get(`/api/buscar/articulos?q=${encodeURIComponent(TERMINO)}`);
       expect(r.status).toBe(200);
@@ -1908,6 +1977,23 @@ suite("API de integración (/api/*)", () => {
       const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
       expect(ids).not.toContain(FUENTE_HUERFANA);
       expect(ids).toContain("parlamento-ley-20000");
+    });
+
+    it("numero_ley explícito + texto conceptual: idPromovidoLeyes() corre (computarLeyes) y sigue sin promover", async () => {
+      // La prueba de arriba (sin "administrativo") deja textoConceptual vacío
+      // → modo 'filtros' → el handler ni siquiera llama a computarLeyes()/
+      // idPromovidoLeyes() (ver el comentario grande más abajo, "Las tres
+      // pruebas de abajo agregan administrativo..."). Con texto conceptual
+      // real en la query, el handler SÍ toma el camino con cascada +
+      // promoción, y ahí es donde idPromovidoLeyes() evalúa
+      // `interp.numeroLey !== null` de verdad y corta antes de promover.
+      const r = await request(app).get(
+        `/api/buscar/leyes?q=${encodeURIComponent(`${TERMINO} administrativo ley 20000`)}`
+      );
+      expect(r.status).toBe(200);
+      expect(r.body.modo).not.toBe("filtros");
+      const ids = (r.body.data as Array<{ fuente_id: string }>).map(f => f.fuente_id);
+      expect(ids).not.toContain(FUENTE_HUERFANA);
     });
 
     // Las tres pruebas de abajo agregan "administrativo" (palabra real del
@@ -2483,6 +2569,27 @@ suite("API de integración (/api/*)", () => {
       expect(articulos.status).toBe(200);
       expect(articulos.body.total).toBeGreaterThan(0);
       expect(leyes.body.conteos.constitucion).toBe(articulos.body.totalCoincidencias ?? articulos.body.total);
+    });
+
+    it("q=stopword de dominio + ?tipo=ley (sin ningún otro filtro): 'data' SÍ se acota por tipo, pero 'conteos' cuenta el corpus entero (contarPorTipo sin WHERE, leyes.ts:505)", async () => {
+      // "leyes" es puro stopword de dominio (tsquery null): con ?tipo=ley
+      // como único filtro, la query principal SÍ arma un WHERE (tipo_norma
+      // = 'ley', modo 'filtros'), pero contarPorTipo() recalcula los
+      // filtros con incluirTipo:false (para poder contar CADA tipo, no solo
+      // el pedido) — sin ningún otro filtro estructurado (fecha, artículo,
+      // identificador), ese segundo WHERE queda vacío y el `where.length ?
+      // ... : ""` cae al string vacío: cuenta TODO el corpus sembrado, no
+      // solo 'ley'.
+      const r = await request(app).get("/api/buscar/leyes?q=leyes&tipo=ley");
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("filtros");
+      const tipos = (r.body.data as Array<{ tipo_norma: string }>).map(d => d.tipo_norma);
+      expect(tipos.length).toBeGreaterThan(0);
+      expect(tipos.every(t => t === "ley")).toBe(true);
+      // Hay decretos y una constitución sembrados en el corpus de este mismo
+      // describe (y en fixtures globales) — si contarPorTipo aplicara el
+      // filtro tipo=ley igual que la query principal, estos conteos serían 0.
+      expect(r.body.conteos.decreto).toBeGreaterThan(0);
     });
   });
 

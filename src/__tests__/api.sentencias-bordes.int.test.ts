@@ -193,5 +193,48 @@ suite("Bordes de jurisprudencia + validaciones públicas (Task 3 cobertura)", ()
       expect(r.status).toBe(400);
       expect(r.body.error).toBe("No se pudo interpretar la búsqueda (sin términos ni filtros)");
     });
+
+    it("GET /api/buscar/articulos sin q → 400 (falta el parámetro, ni siquiera llega a interpretar)", async () => {
+      const r = await request(app).get("/api/buscar/articulos");
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("Falta el parámetro q (texto a buscar)");
+    });
+
+    it("GET /api/buscar/sentencias sin q → 400 (falta el parámetro, ni siquiera llega a interpretar)", async () => {
+      const r = await request(app).get("/api/buscar/sentencias");
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("Falta el parámetro q (texto a buscar)");
+    });
+
+    it("GET /api/buscar/sentencias?importancia=INVALIDA → 400 (filtrosSentencias corta antes de interpretar filtros de fecha, sentencias.ts:65)", async () => {
+      // filtrosSentencias() devuelve null (ya respondió el 400) y el handler
+      // corta ahí mismo — sin este `if (clausulas === null) return;` seguiría
+      // armando la query con una respuesta ya enviada (doble respuesta).
+      const r = await request(app).get("/api/buscar/sentencias?q=despido&importancia=INVALIDA");
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("Parámetro importancia inválido (usar: ALTA|MEDIA|BAJA)");
+    });
+
+    it("GET /api/buscar/sentencias?tipo=INVALIDO → 400 (mismo corte temprano)", async () => {
+      const r = await request(app).get("/api/buscar/sentencias?q=despido&tipo=INVALIDO");
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("Parámetro tipo inválido (usar: DEFINITIVA|INTERLOCUTORIA)");
+    });
+  });
+
+  describe("GET /api/buscar/sentencias sin ningún filtro estructurado (solo stopwords, sin sede/tipo/importancia/fecha)", () => {
+    it("q='la de' (puras stopwords, sin querystring extra): lista TODAS las sentencias sin WHERE (sentencias.ts:138)", async () => {
+      // filtrosSentencias() no agrega nada (sin ?sede/?importancia/?tipo) y
+      // el pre-parser no extrae fechas de "la de" — clausulas queda [] y el
+      // `where = clausulas.length > 0 ? ... : ""` cae al string vacío: un
+      // SELECT sin WHERE sobre toda la tabla `sentencias`. Comparamos contra
+      // un COUNT(*) crudo en vez de un número fijo porque la tabla es
+      // compartida entre archivos de test (fileParallelism: false).
+      const totalReal = await pool.query<{ n: string }>(`SELECT count(*) AS n FROM sentencias`);
+      const r = await request(app).get("/api/buscar/sentencias?q=" + encodeURIComponent("la de"));
+      expect(r.status).toBe(200);
+      expect(r.body.modo).toBe("filtros");
+      expect(r.body.total).toBe(parseInt(totalReal.rows[0].n, 10));
+    });
   });
 });

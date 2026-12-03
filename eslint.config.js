@@ -40,6 +40,8 @@ const LEGACY_FILES = [
   "src/__tests__/api.admin-destacado-sin-embedding.int.test.ts",
   "src/__tests__/api.alias-fragmento.int.test.ts",
   "src/__tests__/api.arranque.int.test.ts",
+  "src/__tests__/api.correccion-typos.int.test.ts",
+  "src/__tests__/api.cors-rate-defaults.int.test.ts",
   "src/__tests__/api.degradacion-feedback-embed.int.test.ts",
   "src/__tests__/api.degradacion-semantica.int.test.ts",
   "src/__tests__/api.degradacion.int.test.ts",

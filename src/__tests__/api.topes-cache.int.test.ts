@@ -23,6 +23,7 @@ vi.hoisted(() => {
   process.env.RATE_LIMIT_LIMPIEZA_CADA = "2";
   process.env.CACHE_BUSQUEDA_MAX = "2";
   process.env.CACHE_LEY_MAX = "2";
+  process.env.CACHE_LEY_TTL_MS = "10";
 });
 
 const HAY_DB = !!process.env.TEST_DATABASE_URL;
@@ -33,11 +34,14 @@ suite("Topes configurables de cache (Task 5)", () => {
   let cacheBusquedaMw: typeof import("../api/middleware").cacheBusquedaMw;
   let leyCacheGet: typeof import("../api/server-comun").leyCacheGet;
   let leyCacheSet: typeof import("../api/server-comun").leyCacheSet;
+  let parsePaginacion: typeof import("../api/server-comun").parsePaginacion;
+  let ipReal: typeof import("../api/server-comun").ipReal;
+  let registrarBusqueda: typeof import("../api/server-comun").registrarBusqueda;
 
   beforeAll(async () => {
     await ejecutarMigraciones();
     ({ crearRateLimitPorIp, cacheBusquedaMw } = await import("../api/middleware.js"));
-    ({ leyCacheGet, leyCacheSet } = await import("../api/server-comun.js"));
+    ({ leyCacheGet, leyCacheSet, parsePaginacion, ipReal, registrarBusqueda } = await import("../api/server-comun.js"));
   });
 
   afterAll(async () => {
@@ -105,5 +109,35 @@ suite("Topes configurables de cache (Task 5)", () => {
     expect(leyCacheGet("ley-uno")).toBeUndefined();
     expect(leyCacheGet("ley-dos")).toEqual({ titulo: "Ley Dos" });
     expect(leyCacheGet("ley-tres")).toEqual({ titulo: "Ley Tres" });
+  });
+
+  it("leyCacheGet: una entrada vencida (CACHE_LEY_TTL_MS=10) se descarta y devuelve undefined (server-comun.ts:61)", async () => {
+    leyCacheSet("ley-vencida", { titulo: "Se vence" });
+    expect(leyCacheGet("ley-vencida")).toEqual({ titulo: "Se vence" }); // todavía fresca
+    await new Promise(r => setTimeout(r, 25)); // > CACHE_LEY_TTL_MS (10ms)
+    expect(leyCacheGet("ley-vencida")).toBeUndefined();
+  });
+
+  it("parsePaginacion: page/pageSize no numéricos o en 0 caen al default, no a NaN/0 (server-comun.ts:40-41)", () => {
+    expect(parsePaginacion({ page: "abc", pageSize: "xyz" })).toEqual({ page: 1, pageSize: 20 });
+    expect(parsePaginacion({ page: "0", pageSize: "0" })).toEqual({ page: 1, pageSize: 20 });
+  });
+
+  it("ipReal: sin header cf-connecting-ip NI req.ip, devuelve 'desconocida' (server-comun.ts:98)", () => {
+    const req = { headers: {} } as Parameters<typeof ipReal>[0];
+    expect(ipReal(req)).toBe("desconocida");
+  });
+
+  it("registrarBusqueda: modo/total undefined se guardan como NULL, no como el string 'undefined' (server-comun.ts:139)", async () => {
+    const req = { headers: {}, ip: "192.0.2.55" } as Parameters<typeof registrarBusqueda>[0];
+    registrarBusqueda(req, "leyes", "zzz-registrar-busqueda-null", undefined, undefined);
+    // Fire-and-forget: esperamos un tick para que el INSERT (sin await en el
+    // código de producción) llegue a la base antes de verificar.
+    await new Promise(r => setTimeout(r, 200));
+    const fila = await pool.query<{ modo: string | null; total: number | null }>(
+      `SELECT modo, total FROM busquedas_log WHERE q = 'zzz-registrar-busqueda-null' ORDER BY id DESC LIMIT 1`,
+    );
+    expect(fila.rows[0].modo).toBeNull();
+    expect(fila.rows[0].total).toBeNull();
   });
 });

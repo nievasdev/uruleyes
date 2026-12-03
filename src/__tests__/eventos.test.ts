@@ -93,6 +93,12 @@ describe("validarEvento", () => {
     expect(validarEvento({ ...clickBase, fuenteId: "a".repeat(101) }).ok).toBe(false);
   });
 
+  it("rechaza fuenteId no-string (coerce a '' por el ternario, cae en el mismo error)", () => {
+    const r = validarEvento({ ...clickBase, fuenteId: 12345 });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe("fuenteId inválido");
+  });
+
   it("rechaza articuloId no entero, negativo, cero o en un dwell", () => {
     expect(validarEvento({ ...clickBase, articuloId: 1.5 }).ok).toBe(false);
     expect(validarEvento({ ...clickBase, articuloId: -1 }).ok).toBe(false);

@@ -118,6 +118,25 @@ suite("sugerencias de reformulación en /api/buscar/*", () => {
     expect(r.body.sugerencia).toBeNull();
   });
 
+  it("query de puras stopwords de dominio (qNormalizada === ''), sin identificador: null aunque haya sugerencias aprobadas cargadas (interpretar.ts:473)", async () => {
+    // Con el mapa de sugerencias VACÍO, buscarSugerencia corta antes (guard
+    // !HAY_SUGERENCIAS) y este branch ni se evalúa — por eso hace falta al
+    // menos una sugerencia aprobada cargada (la de Q_MALA de arriba alcanza).
+    // "leyes normas" son dos stopwords de dominio: normalizarParaFeedback
+    // las descarta y queda "" sin haber pasado por ningún identificador.
+    await sembrarSugerencia(Q_MALA, SUGERENCIA, "aprobada");
+
+    // "?tipo=ley" es el único filtro estructurado: sin él, "leyes normas" no
+    // deja ni texto conceptual ni ningún otro filtro y el handler corta con
+    // 400 ("sin términos ni filtros") antes de llegar a armar el envelope.
+    const r = await request(app).get(
+      "/api/buscar/leyes?tipo=ley&q=" + encodeURIComponent("leyes normas"),
+    );
+
+    expect(r.status).toBe(200);
+    expect(r.body.sugerencia).toBeNull();
+  });
+
   it("NUNCA sugiere sobre una query con número de ley, aunque haya fila aprobada", async () => {
     // Principio 3: los identificadores van a match exacto y no se tocan.
     // Ofrecerle "probá con…" a alguien que pidió la 19.889 es el riesgo

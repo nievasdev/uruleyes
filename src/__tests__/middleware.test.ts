@@ -5,6 +5,7 @@
  * depender de timers).
  */
 import { describe, it, expect } from "vitest";
+import { EventEmitter } from "node:events";
 import express from "express";
 import request from "supertest";
 import { crearLimitador, crearRateLimitPorIp, cacheBusquedaMw, crearVerificadorSecretCliente } from "../api/middleware";
@@ -84,6 +85,19 @@ describe("crearRateLimitPorIp", () => {
     await new Promise((r) => setTimeout(r, 60));
     expect((await request(app).get("/x").set("CF-Connecting-IP", ip)).status).toBe(200);
   });
+
+  it("sin CF-Connecting-IP y sin req.ip (llamada directa): cae a 'desconocida' y no explota (middleware.ts:59)", () => {
+    // Un request HTTP real siempre trae req.ip (viene del socket) — para
+    // ejercitar el fallback final del encadenado de `??` hay que invocar el
+    // middleware directo con un req mínimo que no tenga NI el header NI
+    // `.ip`, algo que supertest no puede producir.
+    const mw = crearRateLimitPorIp(5, 60_000);
+    const req = { headers: {} } as unknown as Parameters<typeof mw>[0];
+    let siguio = false;
+    const res = { set: () => {}, status: () => res, json: () => {} } as unknown as Parameters<typeof mw>[1];
+    mw(req, res, () => { siguio = true; });
+    expect(siguio).toBe(true);
+  });
 });
 
 describe("cacheBusquedaMw (caché + coalescing)", () => {
@@ -138,6 +152,27 @@ describe("cacheBusquedaMw (caché + coalescing)", () => {
     const b = await request(app).get(url);
     expect(b.status).toBe(400);
     expect(b.headers["x-cache"]).not.toBe("HIT"); // un 400 no se sirve de caché
+  });
+
+  it("el cierre del socket ANTES de terminar limpia el registro en-vuelo (middleware.ts:154)", () => {
+    // Llamada directa (sin supertest/socket real) para poder emitir 'close'
+    // a voluntad ANTES de que el handler llegue a responder — reproduce un
+    // cliente que aborta a mitad de una búsqueda en curso.
+    const req = { originalUrl: "/q?cerrado=1" } as unknown as Parameters<typeof cacheBusquedaMw>[0];
+    let siguio = false;
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      set: () => {},
+      json: () => {},
+    }) as unknown as Parameters<typeof cacheBusquedaMw>[1];
+
+    cacheBusquedaMw(req, res, () => { siguio = true; });
+    expect(siguio).toBe(true);
+
+    // El socket cierra mientras la request sigue "en vuelo" (nunca se llamó
+    // res.json): dispara la rama que borra el registro y rechaza la promesa
+    // compartida. No debe tirar (unhandledRejection) ni explotar.
+    expect(() => (res as unknown as EventEmitter).emit("close")).not.toThrow();
   });
 });
 
