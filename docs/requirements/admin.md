@@ -100,7 +100,7 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   *Covered by:* `› endpoint inválido → 400`, `› desde inválido → 400`.
 - **CA-144** (R-76) — Given `pageSize=2`, then `totalPages` is right; given non-numeric
   pagination, then the defaults apply.
-  *Covered by:* `› paginación: pageSize=2 → totalPages correcto (default 50/tope 200)`; *non-numeric case by (branch `test/cobertura-api`):* `api.admin-bordes.int.test.ts › page/pageSize no numéricos → caen al default`.
+  *Covered by:* `› paginación: pageSize=2 → totalPages correcto (default 50/tope 200)`, `api.admin-bordes.int.test.ts › page/pageSize no numéricos → caen al default`.
 - **CA-145** (R-77) — Given log rows, then totals, percentage, top queries and top zero-result
   queries; given no rows in range, then a 0 percentage; given an invalid `desde`, then 400.
   *Covered by:* `› GET /api/admin/busquedas/agregados: totales, pctSinResultados, topQueries y topSinResultados`, `› …sin filas en rango → pctSinResultados=0`, `› …con desde inválido → 400`.
@@ -110,7 +110,7 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   *Covered by:* `admin: /api/admin/eventos/agregados › agregados: totales, topNormas, topQueryNorma (mediana)…`, `› desde inválido → 400`; `admin navigation aggregates › a query → norm pair that was read but never clicked › has no average click position, and still reports its dwell`.
 - **CA-147** (R-76, R-77, R-78) — Given no filters at all, then all three endpoints answer 200;
   given a clicked norm with no matching row, then it appears with empty metadata.
-  *Covered by (branch `test/cobertura-api`):* `api.admin-bordes.int.test.ts › ramas de WHERE vacío…` (four cases).
+  *Covered by:* `api.admin-bordes.int.test.ts › ramas de WHERE vacío…` (four cases).
 
 ### Moderation and dictionaries
 
@@ -124,7 +124,7 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   *Covered by:* `› aprobar/rechazar id inexistente → 404`.
 - **CA-151** (R-80) — Given no `estado`, `estado=pendiente` or `estado=xxx`, then all, the
   pending ones, or 400.
-  *Covered by (branch `test/cobertura-api`):* `api.admin-bordes.int.test.ts › GET /api/admin/sugerencias (listado paginado)` (three cases).
+  *Covered by:* `api.admin-bordes.int.test.ts › GET /api/admin/sugerencias (listado paginado)` (three cases).
 - **CA-152** (R-80) — Given a suggestion approved or written through the API, then it is live
   without a restart; given an identifier-only key, then 400.
   *Covered by:* see CA-106, CA-118, CA-119.
@@ -137,7 +137,7 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   synonym without a restart; given a 1-character term, no array, 11 synonyms or only synonyms
   equal to the term, then 400; non-string entries are dropped; `DELETE` twice gives 200 then
   404.
-  *Covered by (branch `test/cobertura-api`):* `api.admin-bordes.int.test.ts › CRUD de sinónimos` (nine cases).
+  *Covered by:* `api.admin-bordes.int.test.ts › CRUD de sinónimos` (nine cases).
 - **CA-155** (R-83) — Given a `PUT` to an existing law, then 200 and listed; to a missing law or a
   non-integer number, then 400; `DELETE` removes it and then 404.
   *Covered by:* `admin: /api/admin/alias…` (four cases).

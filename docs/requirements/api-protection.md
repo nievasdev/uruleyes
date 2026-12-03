@@ -67,7 +67,7 @@ Tests named below live in `src/__tests__/middleware.test.ts` unless another file
   *Covered by:* `api.int.test.ts › GET /api/buscar/articulos repetido → caché de búsqueda (MISS → HIT)`.
 - **CA-169** (R-92) — Given more entries than the cache maximum, then the oldest is dropped
   (search cache and norm-page cache); given many IPs, then expired rate-limit entries are swept.
-  *Covered by (branch `test/cobertura-api`):* `api.topes-cache.int.test.ts` (three cases).
+  *Covered by:* `api.topes-cache.int.test.ts` (three cases).
 - **CA-170** (R-90) — Given `CF-Connecting-IP`, then it identifies the user; without it, then
   `X-Forwarded-For` through the first proxy does.
   *Covered by:* `api.int.test.ts › log de búsquedas › el ip_hash distingue usuarios y es estable por IP (CF-Connecting-IP)`, `› sin CF-Connecting-IP, req.ip deriva de X-Forwarded-For (trust proxy)`.
@@ -82,10 +82,10 @@ Tests named below live in `src/__tests__/middleware.test.ts` unless another file
   *Covered by:* `api.cors-rate-defaults.int.test.ts › CORS_ORIGIN seteada: un origen de la lista recibe…`, `› CORS_ORIGIN seteada: un origen FUERA de la lista no recibe el header…`; `CORS without an allow-list › reflects whatever origin the request comes from`.
 - **CA-174** (R-96) — Given a malformed JSON body, then the central handler answers 500 without
   the stack.
-  *Covered by (branch `test/cobertura-api`):* `api.degradacion.int.test.ts › server.ts: body JSON malformado en POST /api/feedback cae en el error handler global`.
+  *Covered by:* `api.degradacion.int.test.ts › server.ts: body JSON malformado en POST /api/feedback cae en el error handler global`.
 - **CA-175** (R-96) — Given the featured-norm, feedback-boost, alias-promotion or norm-title
   query fails, then the search still answers 200 without that piece.
-  *Covered by (branch `test/cobertura-api`):* `api.degradacion.int.test.ts` (the six `buscar/…` and `server-comun.ts` cases).
+  *Covered by:* `api.degradacion.int.test.ts` (the six `buscar/…` and `server-comun.ts` cases).
 - **CA-176** (R-96) — Given the ruling list, ruling page, citations or case-law search query
   fails, then 500 with a generic message.
-  *Covered by (branch `test/cobertura-api`):* `api.degradacion.int.test.ts` (the four `sentencias`/`leyes.ts` cases).
+  *Covered by:* `api.degradacion.int.test.ts` (the four `sentencias`/`leyes.ts` cases).

@@ -44,7 +44,7 @@ Tests named below live in `src/__tests__/sentencias-api.int.test.ts` unless anot
   *Covered by:* `› ?q=ley 19315 → modo citas, devuelve test-bjn-1 con articulo_citado 64`.
 - **CA-84** (R-42) — Given `decreto 324/007`, then `modo: "citas"` and the ruling that cites
   that decree.
-  *Covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › ?q=decreto 324/007 → modo citas…`.
+  *Covered by:* `api.sentencias-bordes.int.test.ts › ?q=decreto 324/007 → modo citas…`.
 - **CA-85** (R-42) — Given several cited norms in one ruling, then the ruling appears once, and
   ALTA rulings come before MEDIA and BAJA.
   *No test yet.*
@@ -58,7 +58,7 @@ Tests named below live in `src/__tests__/sentencias-api.int.test.ts` unless anot
 - **CA-89** (R-45, R-44) — Given only a date range, then rulings in that range, newest first
   (`modo: "filtros"`); given `despido antes de 2019` or `después de 2020`, then only the rulings
   in that range.
-  *Covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › ?q=después de 2020 (solo filtro de fecha…)`, `› ?q=despido antes de 2019…`, `› ?q=despido después de 2020…`.
+  *Covered by:* `api.sentencias-bordes.int.test.ts › ?q=después de 2020 (solo filtro de fecha…)`, `› ?q=despido antes de 2019…`, `› ?q=despido después de 2020…`.
 - **CA-90** (R-43) — Given two equally relevant rulings, ALTA and BAJA, then the ALTA one ranks
   first.
   *No test yet.*

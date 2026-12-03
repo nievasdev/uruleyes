@@ -61,7 +61,7 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   `sede=suprema`, then only the matching rulings (`sede` case-insensitive, by containment).
   *Covered by:* `sentencias-api.int.test.ts › ?importancia=ALTA…`, `› ?tipo=INTERLOCUTORIA…`, `› ?anio=2021…`, `› ?sede=suprema…`.
 - **CA-127** (R-68) — Given `anio=abc` or `tipo=xxx`, then 400.
-  *Covered by (branch `test/cobertura-api`, not merged yet):* `api.sentencias-bordes.int.test.ts › ?anio=abc → 400`, `› ?tipo=xxx → 400`.
+  *Covered by:* `api.sentencias-bordes.int.test.ts › ?anio=abc → 400`, `› ?tipo=xxx → 400`.
 - **CA-128** (R-69) — Given an existing ruling, then 200 with the full text and its two
   citations, without `tsv`; given an unknown one, then 404.
   *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias/:fuenteId (detalle) › 200…`, `› 404 si no existe`.
