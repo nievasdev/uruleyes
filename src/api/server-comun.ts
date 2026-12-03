@@ -427,7 +427,8 @@ export async function haySemantica(): Promise<boolean> {
  * Ej: 'plazo para reclamar despido' -> 'plazo or reclamar or despido'
  */
 function reescribirComoOr(q: string): string | null {
-  const terminos = (q.match(/"[^"]+"|\S+/g) ?? [])
+  const terminos = [...q.matchAll(/"[^"]+"|\S+/g)]
+    .map(m => m[0])
     .filter(t => !/^(or|-)/i.test(t));
   if (terminos.length < 2) return null;
   return terminos.join(" or ");

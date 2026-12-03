@@ -87,8 +87,11 @@ const BOOST_ALIAS_FUENTE = 3;
  */
 export function crearHandlerBuscarArticulos(registrarLog: boolean) {
   return async (req: express.Request, res: express.Response) => {
-  const q = parseQ(req, res);
-  if (q === null) return;
+  const qParseada = parseQ(req, res);
+  if (qParseada === null) return;
+  // Re-bound as a plain `string`: the narrowing above does not reach the hoisted
+  // `function` declarations below, which would otherwise need inert `?? ""` fallbacks.
+  const q: string = qParseada;
   const tipo = parseTipo(req, res);
   if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
@@ -216,9 +219,8 @@ export function crearHandlerBuscarArticulos(registrarLog: boolean) {
   let vecClave: number[] | null = null;
   async function obtenerVecClave(): Promise<number[]> {
     // `q` es la query original del request (la misma que buscarPromovidos le
-    // pasa a buscarFactoresAprobados); ya pasó la guardia de parseQ, pero TS
-    // no propaga ese estrechamiento dentro de la closure.
-    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    // pasa a buscarFactoresAprobados).
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q));
     return vecClave;
   }
 
@@ -321,9 +323,7 @@ export function crearHandlerBuscarArticulos(registrarLog: boolean) {
     // por id en el Map, no un factor global suelto — ver JSDoc de
     // OpcionesRRF en ranking.ts.
     const penalizados = armarPenalizadosArticulos(idsDerogados, PENALIZACION_DEROGADA);
-    // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
-    // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
-    const promovidos = await buscarPromovidos(q ?? "", candidatos);
+    const promovidos = await buscarPromovidos(q, candidatos);
 
     // Fusión RRF de ambas ramas → lista completa ordenada por relevancia.
     const { ordenados, origen } = fusionarRRF(ftsIds, semIds, {
@@ -352,7 +352,7 @@ export function crearHandlerBuscarArticulos(registrarLog: boolean) {
 
     const filas = (await detalles(pagina, textoUsado)).map(f => ({
       ...f,
-      origen: origen.get(f.id) ?? "fts",
+      origen: origen.get(f.id), // fusionarRRF sets an origen for every id it ranks
     }));
 
     return { modo, textoUsado, total, totalCoincidencias: totalCoinc, filas, ftsVacio };

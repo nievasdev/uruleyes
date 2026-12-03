@@ -146,7 +146,7 @@ export async function contarLeyesFts(
     `SELECT count(*)::int AS total FROM leyes l WHERE ${where.join(" AND ")}`,
     params
   );
-  return r.rows[0]?.total ?? 0;
+  return r.rows[0].total; // count(*) without GROUP BY always returns one row
 }
 
 /** Ids de leyes candidatas por similitud coseno de embeddings (>= `umbral`, tope `limite`). */

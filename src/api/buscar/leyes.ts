@@ -173,8 +173,11 @@ async function traerDestacado(
 
 export function crearHandlerBuscarLeyes(registrarLog: boolean) {
   return async (req: express.Request, res: express.Response) => {
-  const q = parseQ(req, res);
-  if (q === null) return;
+  const qParseada = parseQ(req, res);
+  if (qParseada === null) return;
+  // Re-bound as a plain `string`: the narrowing above does not reach the hoisted
+  // `function` declarations below, which would otherwise need inert `?? ""` fallbacks.
+  const q: string = qParseada;
   const tipo = parseTipo(req, res);
   if (tipo === false) return;
   const { page, pageSize } = parsePaginacion(req.query);
@@ -213,9 +216,7 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
    */
   let vecClave: number[] | null = null;
   async function obtenerVecClave(): Promise<number[]> {
-    // `q` ya pasó la guardia de parseQ, pero TS no propaga ese estrechamiento
-    // dentro de la closure — el ?? "" es inerte (mismo caso que tamanoListaTipo).
-    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q ?? ""));
+    if (!vecClave) vecClave = await embeberConsulta(normalizarParaFeedback(q));
     return vecClave;
   }
 
@@ -363,7 +364,7 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     const datosCandidatos = await datosCandidatosLeyes(candidatos);
     const promovidos = await promovidosLeyes(candidatos);
     const idPromovido = await idPromovidoLeyes();
-    const queryNormalizada = normalizarQueryParaTitulo(q ?? "");
+    const queryNormalizada = normalizarQueryParaTitulo(q);
 
     const { ordenados, origen, insertado } = rankearLeyes(
       { ftsIds, semIds, datosCandidatos, promovidos, idPromovido, queryNormalizada },
@@ -474,9 +475,7 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     // reinterpretar, porque la pestaña (?tipo=T) sí los reinterpreta y
     // terminaría mostrando más resultados que los que anuncia este badge.
     if (rc.ftsVacio && fraseExactaOriginal) {
-      // `q` ya pasó la guardia de null en el handler (parseQ), pero TS no
-      // propaga ese estrechamiento dentro de esta closure — el ?? "" es inerte.
-      const interpSC = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
+      const interpSC = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
       const planSC = planificarTsquery(interpSC);
       if (planSC.texto && planSC.fn) {
         const rcSC = await corrida(planSC.texto, planSC.textoOr, planSC.fn as FnTsquery, interpSC);
@@ -544,7 +543,7 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
          WHERE ${where.join(" AND ")}`,
         params
       );
-      return r.rows[0]?.total ?? 0;
+      return r.rows[0].total; // count(*) without GROUP BY always returns one row
     }
 
     // Vector de la rama semántica: memoizado UNA sola vez (con el
@@ -590,7 +589,7 @@ export function crearHandlerBuscarLeyes(registrarLog: boolean) {
     // ftsVacio (no total===0 — con semántica activa puede haber candidatos
     // puramente semánticos con la frase entre comillas).
     if (fraseExactaOriginal && resultado.ftsVacio) {
-      const interpSinComillas = await interpretarQuery((q ?? "").replace(/"/g, " "), corregirTypos);
+      const interpSinComillas = await interpretarQuery(q.replace(/"/g, " "), corregirTypos);
       const planSinComillas = planificarTsquery(interpSinComillas);
       if (planSinComillas.texto && planSinComillas.fn) {
         resultado = await nivel(
