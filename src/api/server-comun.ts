@@ -48,7 +48,7 @@ export function floatEnv(nombre: string, def: number): number {
 const CACHE_LEY_MAX = intEnv("CACHE_LEY_MAX", 2000);
 export const CACHE_LEY_TTL_MS = parseInt(process.env.CACHE_LEY_TTL_MS ?? "300000", 10); // 5 min
 // TTL + LRU logic lives in ttl-cache.ts (pure, unit-tested); these keep their old names until
-// leyes.ts and sentencias.ts are refactored.
+// server-comun.ts is refactored.
 const cacheLey = createTtlCache<unknown>({ ttlMs: CACHE_LEY_TTL_MS, maxEntries: CACHE_LEY_MAX });
 
 export function leyCacheGet(fuenteId: string): unknown | undefined {
@@ -276,7 +276,7 @@ export async function buscarFactoresAprobados(
  * comparten el mismo tope numérico pero no el mismo cupo.
  *
  * Etapa 2 del refactor: vive acá porque la comparten dos routers hermanos
- * (`sentencias.ts` para `/api/sentencias/:id` y `leyes.ts` para
+ * (`rulings.ts` para `/api/sentencias/:id` y `leyes.ts` para
  * `/api/leyes/:id/sentencias`) — no es exclusiva de ninguno de los dos.
  */
 const MAX_INFLIGHT_LEY = parseInt(process.env.MAX_INFLIGHT_LEY ?? "200", 10);
@@ -297,7 +297,7 @@ const TIPOS_SENTENCIA_VALIDOS = ["DEFINITIVA", "INTERLOCUTORIA"];
  * exactos), importancia y tipo (valores cerrados → 400 si no validan).
  * Devuelve null si respondió un 400.
  *
- * Compartida por `/api/sentencias` (sentencias.ts) y
+ * Compartida por `/api/sentencias` (rulings.ts) y
  * `crearHandlerBuscarSentencias` (server.ts, Etapa 4 del refactor).
  */
 export function filtrosSentencias(

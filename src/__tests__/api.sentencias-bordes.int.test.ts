@@ -162,18 +162,6 @@ suite("Bordes de jurisprudencia + validaciones públicas (Task 3 cobertura)", ()
     });
   });
 
-  describe("GET /api/sentencias — validaciones públicas", () => {
-    it("?anio=abc → 400", async () => {
-      const r = await request(app).get("/api/sentencias?anio=abc");
-      expect(r.status).toBe(400);
-    });
-
-    it("?tipo=xxx → 400", async () => {
-      const r = await request(app).get("/api/sentencias?tipo=xxx");
-      expect(r.status).toBe(400);
-    });
-  });
-
   describe("GET /api/raw/impo-textos-leyes/:fuenteId — 404", () => {
     it("fuenteId inexistente → 404", async () => {
       const r = await request(app).get("/api/raw/impo-textos-leyes/no-existe");

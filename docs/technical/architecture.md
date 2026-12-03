@@ -34,7 +34,7 @@ src/
     buscar/       the three search endpoints and their pure ranking cores
     server.ts     app assembly (middleware order, routers, error handler) and startup
     server-comun.ts  helpers shared by handlers (pagination, logging, envelope, boosts)
-    admin.ts  leyes.ts  sentencias.ts  raw.ts  feedback.ts  eventos.ts  middleware.ts
+    admin.ts  leyes.ts  rulings.ts  raw.ts  feedback.ts  eventos.ts  middleware.ts
   ingesta/        the CLI and every ingestion job
     index.ts      flag parsing and dispatch
     sentencias/   the case-law (BJN) scraper, parser, normalization and report

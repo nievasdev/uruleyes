@@ -36,6 +36,7 @@ const NORM_COLUMNS = `id, fuente_id, numero_ley, tipo_norma, anio_norma, titulo,
   fecha_promulgacion, fecha_publicacion, firmantes, acceso, vigencia, derogada_por`;
 
 /** The norms by law number, highest first, without their full text (its length instead). */
+// Stryker disable next-line StringLiteral: Express treats "" and "/" as the same route
 lawsRouter.get("/", async (req, res) => {
   const { page, pageSize } = parsePagination(req.query);
   const [rows, count] = await Promise.all([

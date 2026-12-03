@@ -1,6 +1,6 @@
 /**
- * Tests de INTEGRACIÓN de los endpoints de jurisprudencia (/api/sentencias*,
- * /api/buscar/sentencias, /api/leyes/:fuenteId/sentencias) contra un Postgres
+ * Tests de INTEGRACIÓN de los endpoints de jurisprudencia
+ * (/api/buscar/sentencias, /api/leyes/:fuenteId/sentencias) contra un Postgres
  * real. Mismo patrón que api.int.test.ts: describe.skip si no hay
  * TEST_DATABASE_URL, migraciones + seed en beforeAll, supertest sobre
  * crearApp().
@@ -124,7 +124,7 @@ async function sembrar(pool: Pool): Promise<void> {
   );
 }
 
-suite("API de jurisprudencia (/api/sentencias*, /api/buscar/sentencias)", () => {
+suite("API de jurisprudencia (/api/buscar/sentencias)", () => {
   let app: Express;
 
   beforeAll(async () => {
@@ -142,82 +142,6 @@ suite("API de jurisprudencia (/api/sentencias*, /api/buscar/sentencias)", () => 
     await pool.query(`DELETE FROM sentencias WHERE fuente_id LIKE 'test-bjn-%'`);
     await pool.query(`DELETE FROM leyes WHERE fuente_id LIKE 'test-bjn-%'`);
     await pool.end();
-  });
-
-  describe("GET /api/sentencias (listado)", () => {
-    it("200 → envelope paginado, sin texto pero con texto_length, orden fecha DESC", async () => {
-      const r = await request(app).get("/api/sentencias?pageSize=100");
-      expect(r.status).toBe(200);
-      expect(r.body).toMatchObject({ page: 1, pageSize: 100 });
-      expect(typeof r.body.total).toBe("number");
-      expect(typeof r.body.totalPages).toBe("number");
-      expect(r.body.total).toBeGreaterThanOrEqual(3);
-
-      const fuentes = r.body.data.map((s: { fuente_id: string }) => s.fuente_id);
-      expect(fuentes).toEqual(expect.arrayContaining(["test-bjn-1", "test-bjn-2", "test-bjn-3"]));
-
-      for (const fila of r.body.data) {
-        expect(fila.texto).toBeUndefined();
-        expect(typeof fila.texto_length).toBe("number");
-      }
-
-      // Orden por fecha_sentencia DESC: dentro de nuestro seed, 2021 > 2020 > 2019.
-      const propias = r.body.data.filter((s: { fuente_id: string }) => s.fuente_id.startsWith("test-bjn-"));
-      const idx = (fid: string) => propias.findIndex((s: { fuente_id: string }) => s.fuente_id === fid);
-      expect(idx("test-bjn-2")).toBeLessThan(idx("test-bjn-1"));
-      expect(idx("test-bjn-1")).toBeLessThan(idx("test-bjn-3"));
-    });
-
-    it("?importancia=ALTA → solo test-bjn-1", async () => {
-      const r = await request(app).get("/api/sentencias?importancia=ALTA&pageSize=100");
-      expect(r.status).toBe(200);
-      const propias = r.body.data.filter((s: { fuente_id: string }) => s.fuente_id.startsWith("test-bjn-"));
-      expect(propias.map((s: { fuente_id: string }) => s.fuente_id)).toEqual(["test-bjn-1"]);
-    });
-
-    it("?importancia=banana → 400", async () => {
-      const r = await request(app).get("/api/sentencias?importancia=banana");
-      expect(r.status).toBe(400);
-    });
-
-    it("?tipo=INTERLOCUTORIA → solo test-bjn-3", async () => {
-      const r = await request(app).get("/api/sentencias?tipo=INTERLOCUTORIA&pageSize=100");
-      expect(r.status).toBe(200);
-      const propias = r.body.data.filter((s: { fuente_id: string }) => s.fuente_id.startsWith("test-bjn-"));
-      expect(propias.map((s: { fuente_id: string }) => s.fuente_id)).toEqual(["test-bjn-3"]);
-    });
-
-    it("?anio=2021 → solo test-bjn-2", async () => {
-      const r = await request(app).get("/api/sentencias?anio=2021&pageSize=100");
-      expect(r.status).toBe(200);
-      const propias = r.body.data.filter((s: { fuente_id: string }) => s.fuente_id.startsWith("test-bjn-"));
-      expect(propias.map((s: { fuente_id: string }) => s.fuente_id)).toEqual(["test-bjn-2"]);
-    });
-
-    it("?sede=suprema → ILIKE contains, case-insensitive, solo test-bjn-2", async () => {
-      const r = await request(app).get("/api/sentencias?sede=suprema&pageSize=100");
-      expect(r.status).toBe(200);
-      const propias = r.body.data.filter((s: { fuente_id: string }) => s.fuente_id.startsWith("test-bjn-"));
-      expect(propias.map((s: { fuente_id: string }) => s.fuente_id)).toEqual(["test-bjn-2"]);
-    });
-  });
-
-  describe("GET /api/sentencias/:fuenteId (detalle)", () => {
-    it("200 → texto completo, citas (2), sin tsv", async () => {
-      const r = await request(app).get("/api/sentencias/test-bjn-1");
-      expect(r.status).toBe(200);
-      expect(r.body.texto).toContain("arrendamiento");
-      expect(r.body.tsv).toBeUndefined();
-      expect(r.body.citas).toHaveLength(2);
-      const conArticulo = r.body.citas.find((c: { articulo: string | null }) => c.articulo === "64");
-      expect(conArticulo).toBeDefined();
-      expect(conArticulo.numero_norma).toBe(19315);
-    });
-
-    it("404 si no existe", async () => {
-      const r = await request(app).get("/api/sentencias/no-existe");
-      expect(r.status).toBe(404);
-    });
   });
 
   describe("GET /api/buscar/sentencias (búsqueda FTS + citas)", () => {

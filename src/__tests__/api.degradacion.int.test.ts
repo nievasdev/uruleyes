@@ -239,32 +239,6 @@ suite("API de integración — ramas de degradación (catch → warn/500)", () =
     }
   });
 
-  it("sentencias.ts: GET /api/sentencias → 500 si la query de listado falla", async () => {
-    const espia = fallarQuery("FROM sentencias");
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const r = await request(app).get("/api/sentencias");
-      expect(r.status).toBe(500);
-      expect(r.body).toEqual({ error: "Error consultando sentencias" });
-    } finally {
-      espia.mockRestore();
-      errSpy.mockRestore();
-    }
-  });
-
-  it("sentencias.ts: GET /api/sentencias/:fuenteId → 500 si la query de detalle falla", async () => {
-    const espia = fallarQuery("FROM sentencias");
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const r = await request(app).get("/api/sentencias/no-importa-77926");
-      expect(r.status).toBe(500);
-      expect(r.body).toEqual({ error: "Error consultando la sentencia" });
-    } finally {
-      espia.mockRestore();
-      errSpy.mockRestore();
-    }
-  });
-
   it("leyes.ts: GET /api/leyes/:fuenteId/sentencias → 500 si la query de citas falla", async () => {
     const espia = fallarQuery("JOIN sentencias_citas");
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});

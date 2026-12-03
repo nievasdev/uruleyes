@@ -21,7 +21,6 @@
     "src/api/buscar/ranking.ts": ["types"],
     "src/api/eventos.ts": ["types"],
     "src/api/feedback.ts": ["types"],
-    "src/api/sentencias.ts": ["types"],
     "src/api/server-comun.ts": ["exports"],
     "src/comun/destacados-db.ts": ["exports", "types"],
     "src/comun/embeddings/pool.ts": ["exports"],

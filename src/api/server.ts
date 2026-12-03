@@ -26,7 +26,7 @@ import { routerAdmin } from "./admin";
 import { routerEventos } from "./eventos";
 import { rawRouter } from "./raw";
 import { lawsRouter } from "./leyes";
-import { routerSentencias } from "./sentencias";
+import { rulingsRouter } from "./rulings";
 import { routerFeedback } from "./feedback";
 import {
   routerBuscar,
@@ -115,13 +115,13 @@ app.use("/api/admin", routerAdmin);
 /**
  * Endpoints de lectura de las tablas raw / normalizada `leyes` / sentencias
  * (no-búsqueda) / feedback: cada uno en su propio router hermano (ver
- * src/raw.ts, src/leyes.ts, src/sentencias.ts, src/feedback.ts). Montados
+ * src/raw.ts, src/leyes.ts, src/rulings.ts, src/feedback.ts). Montados
  * ANTES de las rutas de búsqueda que quedan más abajo en este archivo (no
  * hay solapamiento de paths, así que el orden entre ellos es indiferente).
  */
 app.use("/api/raw", rawRouter);
 app.use("/api/leyes", lawsRouter);
-app.use("/api/sentencias", routerSentencias);
+app.use("/api/sentencias", rulingsRouter);
 app.use("/api", routerFeedback);
 
 /**

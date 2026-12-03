@@ -2,7 +2,7 @@
 
 Read-only endpoints that are not searches: the norm and ruling pages of the frontend, and
 paginated access to the raw scraped tables. Implementation: `src/api/leyes.ts`,
-`src/api/sentencias.ts`, `src/api/raw.ts`, `src/api/eventos.ts` (`/health`).
+`src/api/rulings.ts`, `src/api/raw.ts`, `src/api/eventos.ts` (`/health`).
 
 Pagination everywhere: `page` (default 1) and `pageSize` (default 20, at most 100), answered
 with `data`, `page`, `pageSize`, `total`, `totalPages`.
@@ -26,12 +26,14 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   once, with the cited article, ordered by curated importance and then newest — the order is
   applied before the cut, so heavily cited norms keep their ALTA rulings. 404 if the norm does
   not exist.
-- **R-68 — Ruling list.** `GET /api/sentencias` lists rulings newest first, without the text but
-  with `texto_length`, filterable by `sede`, `importancia`, `tipo` (as in R-44) and `anio`
-  (an integer; anything else answers 400).
+- **R-68 — Ruling list.** `GET /api/sentencias` lists rulings newest first (on the same date, the
+  one stored later first; undated ones last), without the text but with `texto_length`,
+  filterable by `sede`, `importancia`, `tipo` (as in R-44) and `anio` (read as the integer it
+  starts with; anything else answers 400). An empty result is one empty page (`totalPages` 1).
 - **R-69 — Ruling page.** `GET /api/sentencias/:fuenteId` returns the ruling with its full text
-  and its normative citations, without the internal search vector; 404 if it does not exist.
-  Cached like norm pages.
+  and its normative citations in the order they were stored, without the internal search vector
+  nor the embedding; 404 if it does not exist. Browsers and the CDN may keep it for five minutes
+  (`Cache-Control`); unlike norm pages, the API keeps no copy in memory.
 - **R-70 — Raw Parliament rows.** `GET /api/raw/parlamento-leyes-promulgadas` returns the
   scraped rows unchanged (`payload` as received), newest year first.
 - **R-71 — Raw IMPO texts.** `GET /api/raw/impo-textos-leyes` lists the scraped law texts
@@ -53,19 +55,23 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   unknown one, then 404; given `MAX_INFLIGHT_LEY=0`, then 503.
   *Covered by:* `laws-api.int.test.ts › GET /api/leyes/:fuenteId` (three cases);
   `laws-api-load-shedding.int.test.ts › answers 503 for an existing norm when the in-flight cap is zero`.
-- **CA-124** (R-68) — Given `GET /api/sentencias`, then a paginated envelope, newest first,
-  without text but with `texto_length`.
-  *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias (listado) › 200 → envelope paginado…`.
-- **CA-125** (R-68) — Given `importancia=banana`, then 400.
-  *Covered by:* `sentencias-api.int.test.ts › ?importancia=banana → 400`.
-- **CA-126** (R-68) — Given `importancia=ALTA`, `tipo=INTERLOCUTORIA`, `anio=2021` or
-  `sede=suprema`, then only the matching rulings (`sede` case-insensitive, by containment).
-  *Covered by:* `sentencias-api.int.test.ts › ?importancia=ALTA…`, `› ?tipo=INTERLOCUTORIA…`, `› ?anio=2021…`, `› ?sede=suprema…`.
-- **CA-127** (R-68) — Given `anio=abc` or `tipo=xxx`, then 400.
-  *Covered by:* `api.sentencias-bordes.int.test.ts › ?anio=abc → 400`, `› ?tipo=xxx → 400`.
+- **CA-124** (R-68) — Given `GET /api/sentencias`, then a paginated envelope, newest first (the
+  later one first on the same date, undated last), without text but with `texto_length`,
+  skipping the earlier pages; given no match, then one empty page; given a database failure,
+  then a generic 500.
+  *Covered by:* `rulings-api.int.test.ts › GET /api/sentencias: the list` (five cases).
+- **CA-125** (R-68) — Given `importancia=banana`, then 400 naming the valid values.
+  *Covered by:* `rulings-api.int.test.ts › answers 400 for an unknown importance, and stops there`.
+- **CA-126** (R-68) — Given `importancia=alta`, `tipo=INTERLOCUTORIA`, `anio=2020`, `anio=2021abc`
+  or `sede=APELACIONES`, then only the matching rulings (`importancia` in any case, `sede`
+  case-insensitive by containment); the filters combine and the filtered list paginates.
+  *Covered by:* `rulings-api.int.test.ts › GET /api/sentencias: the filters` (seven cases).
+- **CA-127** (R-68) — Given `anio=abc` or `tipo=xxx`, then 400 with its message.
+  *Covered by:* `rulings-api.int.test.ts › answers 400 for a year that is not a number, and stops there`, `› answers 400 for an unknown type, and stops there`.
 - **CA-128** (R-69) — Given an existing ruling, then 200 with the full text and its two
-  citations, without `tsv`; given an unknown one, then 404.
-  *Covered by:* `sentencias-api.int.test.ts › GET /api/sentencias/:fuenteId (detalle) › 200…`, `› 404 si no existe`.
+  citations in stored order, without `tsv` nor `embedding`; given an unknown one, then 404;
+  given a database failure, then a generic 500.
+  *Covered by:* `rulings-api.int.test.ts › GET /api/sentencias/:fuenteId: a ruling's page` (four cases).
 - **CA-129** (R-67) — Given a cited law, then `{ fuenteId, total, data }` with the rulings citing it
   as a law or a decree-law, each once with the cited article, by importance and then newest; a
   law that has a year is still matched as a law; given an unknown norm, then 404; given a database
@@ -91,8 +97,8 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 - **CA-133** (R-71) — Given `GET /api/raw/impo-textos-leyes/:fuenteId`, then the full HTML;
   given a law whose text was not scraped, then 404.
   *Covered by:* `raw-api.int.test.ts › GET /api/raw/impo-textos-leyes/:fuenteId` (two cases).
-- **CA-134** (R-69) — Given a ruling page requested twice, then the second comes from the cache.
-  *No test yet.*
+- **CA-134** (R-69) — Given a ruling page, then `Cache-Control: public, max-age=300`.
+  *Covered by:* `rulings-api.int.test.ts › lets browsers and the CDN keep it for five minutes`.
 - **CA-135** (R-72) — Given more concurrent norm-page requests than the cap, then the excess
   answers 503 with `Retry-After`.
   *Covered by the limiter itself:* `middleware.test.ts › crearLimitador` (see CA-165). *Wiring on

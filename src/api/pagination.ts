@@ -6,7 +6,7 @@
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
-interface PageRequest {
+export interface PageRequest {
   page: number;
   pageSize: number;
 }
