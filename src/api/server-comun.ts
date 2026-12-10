@@ -288,49 +288,6 @@ export const CAMPOS_SENTENCIA_LISTA = `
   s.fecha_sentencia, s.iue, s.procedimiento, s.materias, s.redactores,
   s.descriptores, s.resumen, length(s.texto) AS texto_length`;
 
-const IMPORTANCIAS_VALIDAS = ["ALTA", "MEDIA", "BAJA"];
-const TIPOS_SENTENCIA_VALIDOS = ["DEFINITIVA", "INTERLOCUTORIA"];
-
-/**
- * Filtros comunes de sentencias por query param: sede (contiene,
- * case-insensitive — los nombres de sede son largos y nadie los tipea
- * exactos), importancia y tipo (valores cerrados → 400 si no validan).
- * Devuelve null si respondió un 400.
- *
- * Compartida por `/api/sentencias` (rulings.ts) y
- * `crearHandlerBuscarSentencias` (server.ts, Etapa 4 del refactor).
- */
-export function filtrosSentencias(
-  req: express.Request,
-  res: express.Response,
-  params: unknown[]
-): string[] | null {
-  const clausulas: string[] = [];
-  if (req.query.sede !== undefined) {
-    params.push(`%${String(req.query.sede).replace(/[%_]/g, "\\$&")}%`);
-    clausulas.push(`s.sede ILIKE $${params.length}`);
-  }
-  if (req.query.importancia !== undefined) {
-    const imp = String(req.query.importancia).toUpperCase();
-    if (!IMPORTANCIAS_VALIDAS.includes(imp)) {
-      res.status(400).json({ error: `Parámetro importancia inválido (usar: ${IMPORTANCIAS_VALIDAS.join("|")})` });
-      return null;
-    }
-    params.push(imp);
-    clausulas.push(`s.importancia = $${params.length}`);
-  }
-  if (req.query.tipo !== undefined) {
-    const tipo = String(req.query.tipo).toUpperCase();
-    if (!TIPOS_SENTENCIA_VALIDOS.includes(tipo)) {
-      res.status(400).json({ error: `Parámetro tipo inválido (usar: ${TIPOS_SENTENCIA_VALIDOS.join("|")})` });
-      return null;
-    }
-    params.push(tipo);
-    clausulas.push(`s.tipo = $${params.length}`);
-  }
-  return clausulas;
-}
-
 /**
  * Perillas y helpers de búsqueda compartidos por crearHandlerBuscarLeyes
  * (buscar-leyes.ts, Etapa 3 del refactor) y crearHandlerBuscarArticulos

@@ -7,11 +7,11 @@
 import express from "express";
 import { pool } from "../comun/db";
 import { paginated, parsePagination, type PageRequest } from "./pagination";
+import { parseRulingFilters, toWhere, withConditions, type RulingFilter } from "./ruling-filters";
 import {
   CACHE_LEY_TTL_MS as PAGE_CACHE_TTL_MS,
   limitarSentencia as limitRulingQueries,
   CAMPOS_SENTENCIA_LISTA as RULING_LIST_COLUMNS,
-  filtrosSentencias as addRulingFilters,
 } from "./server-comun";
 
 export const rulingsRouter = express.Router();
@@ -29,11 +29,6 @@ const RULING_PAGE_COLUMNS = `
   length(s.texto) AS texto_length, s.fecha_normalizacion`;
 
 const INVALID_YEAR = Symbol("invalid year");
-
-interface ListFilter {
-  where: string;
-  params: unknown[];
-}
 
 // Stryker disable next-line StringLiteral: Express treats "" and "/" as the same route
 rulingsRouter.get("/", async (req, res) => {
@@ -63,21 +58,19 @@ rulingsRouter.get("/:fuenteId", limitRulingQueries, async (req, res) => {
   }
 });
 
-/** The WHERE of the list from `sede`, `importancia`, `tipo` and `anio`; null once it answered 400. */
-function buildListFilter(req: express.Request, res: express.Response): ListFilter | null {
-  const params: unknown[] = [];
-  const clauses = addRulingFilters(req, res, params);
-  if (clauses === null) return null;
+/** The list filter from `sede`, `importancia`, `tipo` and `anio`; null once it answered 400. */
+function buildListFilter(req: express.Request, res: express.Response): RulingFilter | null {
+  const filter = parseRulingFilters(req.query);
+  if ("error" in filter) {
+    res.status(HTTP_BAD_REQUEST).json({ error: filter.error });
+    return null;
+  }
   const year = parseYear(req.query.anio);
   if (year === INVALID_YEAR) {
     res.status(HTTP_BAD_REQUEST).json({ error: "Parámetro anio inválido" });
     return null;
   }
-  if (year !== undefined) {
-    params.push(year);
-    clauses.push(`s.anio = $${params.length}`);
-  }
-  return { where: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", params };
+  return withConditions(filter, year === undefined ? [] : [{ test: "s.anio =", value: year }]);
 }
 
 /** `anio` read as the integer it starts with; undefined when it is absent. */
@@ -88,7 +81,9 @@ function parseYear(raw: unknown): number | undefined | typeof INVALID_YEAR {
 }
 
 /** The filtered rulings, newest first (the later one first on the same date), undated last. */
-async function listRulings({ where, params }: ListFilter, { page, pageSize }: PageRequest) {
+export async function listRulings(filter: RulingFilter, { page, pageSize }: PageRequest) {
+  const { params } = filter;
+  const where = toWhere(filter);
   const pageParams = [...params, pageSize, (page - 1) * pageSize];
   const [rows, count] = await Promise.all([
     pool.query(

@@ -85,7 +85,6 @@ const LEGACY_FILES = [
   "src/api/buscar/matching-articulos.ts",
   "src/api/buscar/matching-leyes.ts",
   "src/api/buscar/ranking.ts",
-  "src/api/buscar/sentencias.ts",
   "src/api/eventos.ts",
   "src/api/feedback.ts",
   "src/api/middleware.ts",

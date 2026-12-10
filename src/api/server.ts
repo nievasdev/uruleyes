@@ -32,7 +32,7 @@ import {
   routerBuscar,
   crearHandlerBuscarLeyes,
   crearHandlerBuscarArticulos,
-  crearHandlerBuscarSentencias,
+  createCaseLawSearchHandler,
 } from "./buscar/router";
 import { intEnv, corregirTypos } from "./server-comun";
 
@@ -151,7 +151,7 @@ app.use("/api/buscar", routerBuscar);
  */
 routerAdmin.get("/buscar/leyes", limitarBusqueda, crearHandlerBuscarLeyes(false));
 routerAdmin.get("/buscar/articulos", limitarBusqueda, crearHandlerBuscarArticulos(false));
-routerAdmin.get("/buscar/sentencias", limitarBusqueda, crearHandlerBuscarSentencias(false));
+routerAdmin.get("/buscar/sentencias", limitarBusqueda, createCaseLawSearchHandler(false));
 
 /**
  * Middleware de error central: cualquier excepción no atrapada en un handler

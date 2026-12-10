@@ -26,7 +26,7 @@ function integerOr(raw: unknown, fallback: number): number {
   return Number.parseInt(String(raw), 10) || fallback;
 }
 
-interface Paginated<T> extends PageRequest {
+export interface Paginated<T> extends PageRequest {
   data: T[];
   total: number;
   totalPages: number;

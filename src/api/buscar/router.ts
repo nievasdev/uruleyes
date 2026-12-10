@@ -18,12 +18,12 @@
 import express from "express";
 import { crearHandlerBuscarLeyes } from "./leyes";
 import { crearHandlerBuscarArticulos } from "./articulos";
-import { crearHandlerBuscarSentencias } from "./sentencias";
+import { createCaseLawSearchHandler } from "./case-law-search";
 
 export const routerBuscar = express.Router();
 
 routerBuscar.get("/leyes", crearHandlerBuscarLeyes(true));
 routerBuscar.get("/articulos", crearHandlerBuscarArticulos(true));
-routerBuscar.get("/sentencias", crearHandlerBuscarSentencias(true));
+routerBuscar.get("/sentencias", createCaseLawSearchHandler(true));
 
-export { crearHandlerBuscarLeyes, crearHandlerBuscarArticulos, crearHandlerBuscarSentencias };
+export { crearHandlerBuscarLeyes, crearHandlerBuscarArticulos, createCaseLawSearchHandler };
