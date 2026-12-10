@@ -19,7 +19,7 @@ keywords = ["://"]
 [rules.allowlist]
 description = "Obvious placeholders"
 regexTarget = "match"
-regexes = ['''(?i):(password|pass|passwd|secret|changeme|contrase(ñ|n)a)@$''']
+regexes = ['''(?i):(password|pass|passwd|secret|changeme|cambiame|contrase(ñ|n)a)@$''']
 
 [allowlist]
 description = "Fake keys used only by the test suites"
