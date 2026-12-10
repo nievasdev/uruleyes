@@ -17,7 +17,7 @@
 #
 # Uso (desde el sistema local):
 #   K=$(cat <archivo con la ADMIN_KEY>) \
-#     tailscale ssh "$URULEYES_SSH" 'bash -s' < scripts/medir-latencia.sh "$K"
+#     ssh "$URULEYES_SSH" 'bash -s' < scripts/medir-latencia.sh "$K"
 #   (URULEYES_SSH = usuario@host del server, ej. deploy@mi-server)
 #
 # Variables:

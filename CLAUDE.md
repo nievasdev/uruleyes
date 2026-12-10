@@ -161,7 +161,7 @@ cycle, never extended.
 - Tests never call external services (Parliament, IMPO, BJN, Gemini, Ollama, SMTP): mock or fake
   them.
 - **Querying the production API** (searches, admin): always over SSH against localhost on the
-  server (`tailscale ssh "$URULEYES_SSH" "curl -s http://127.0.0.1:4000/api/…"`), never through
+  server (`ssh "$URULEYES_SSH" "curl -s http://127.0.0.1:4000/api/…"`), never through
   the public domain, so testing does not pollute the CDN analytics. Prefer the internal channel
   `/api/admin/buscar/*`, which is not logged either.
 - **One branch.** The refactor lives on a single branch; no parallel branches or worktrees. Work

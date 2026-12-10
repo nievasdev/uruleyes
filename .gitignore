@@ -24,6 +24,8 @@ dist-ssr/
 !.claude/skills/
 # Local-only skill: its origin and license are unknown, so it is not published.
 .claude/skills/clean-code-ts/
+# The maintainer's own moderation routine, which talks to the production server.
+.claude/skills/revisar-sugerencias/
 Thelegaltool/
 
 # Resultados de pruebas de carga (loadtest/), no versionados

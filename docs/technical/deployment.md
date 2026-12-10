@@ -45,12 +45,11 @@ Why some details matter:
 the running container — rolling back if the smoke test fails. `deploy.sh prep` builds and starts
 without a canary.
 
-### Continuous deployment
+### Continuous integration and deployment
 
-`.github/workflows/ci.yml` runs the tests on every push and pull request, scans the history for
-secrets, and on `main` joins the tailnet with a Tailscale OAuth client (`TS_OAUTH_CLIENT_ID`,
-`TS_OAUTH_CLIENT_SECRET`) and runs `deploy.sh prod` over SSH on the repository variable
-`DEPLOY_SSH_TARGET` (`user@host`).
+`.github/workflows/ci.yml` runs the tests on every push and pull request and scans the history
+for secrets. It does not deploy: the CI of a public repository must not reach the server. The
+maintainer deploys by running `deploy.sh prod` on the server after merging to `main`.
 
 ## Host prerequisites (one-time)
 

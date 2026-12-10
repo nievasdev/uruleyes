@@ -11,8 +11,8 @@
  * (principio 2 de docs/decisiones-busqueda.md). En query-time solo se lee el
  * mapa en memoria que arma sugerencias-db.ts.
  *
- * TODA candidata nace 'pendiente': nada llega a producción sin que un humano
- * (o Claude vía la skill revisar-sugerencias) la apruebe. Ver el CHECK de
+ * TODA candidata nace 'pendiente': nada llega a producción sin que la
+ * revisión del mantenedor la apruebe. Ver el CHECK de
  * `estado` y el comentario de la tabla en migrations.ts.
  * ──────────────────────────────────────────────────────────
  */

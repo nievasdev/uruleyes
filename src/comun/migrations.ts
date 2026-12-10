@@ -555,8 +555,8 @@ const SQL_TABLAS = `
   -- solo un identificador no se sugiere jamás — principio 3 de
   -- docs/decisiones-busqueda.md).
   --
-  -- estado: TODA candidata nace 'pendiente' y solo un humano (o Claude vía la
-  -- skill revisar-sugerencias) la pasa a 'aprobada'. Solo las aprobadas llegan
+  -- estado: TODA candidata nace 'pendiente' y solo la revisión del
+  -- mantenedor la pasa a 'aprobada'. Solo las aprobadas llegan
   -- a query-time. 'rechazada' es una lápida deliberada: la minería no vuelve a
   -- proponer lo mismo en la próxima corrida, así que la baja se hace cambiando
   -- el estado y NUNCA borrando la fila.
