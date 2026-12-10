@@ -48,7 +48,6 @@ src/
 scripts/          one-off scripts, evaluation runners, the ephemeral PostgreSQL helper
 deploy/           systemd unit and reverse-proxy examples
 loadtest/         load and stress tests
-legacy/           early exploratory scripts (reference only, not built or linted)
 ```
 
 ## Design pattern: vertical slices with ports and adapters

@@ -9,7 +9,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     // Los *.int.test.ts (integración, necesitan Postgres) van por su propia
     // config (vitest.int.config.ts); el runner unitario por defecto los excluye.
-    exclude: ["**/node_modules/**", "**/dist/**", "legacy/**", "loadtest/**", "**/*.int.test.ts"],
+    exclude: ["**/node_modules/**", "**/dist/**","loadtest/**", "**/*.int.test.ts"],
     // Off by default; scripts/cobertura.sh turns it on. Declaring the provider here is what
     // tells knip that @vitest/coverage-v8 is used.
     coverage: { provider: "v8" },

@@ -134,7 +134,6 @@ module.exports = tseslint.config(
       // así que sin esta línea el lint de la rama de trabajo se rompe con
       // errores de código que no es suyo. Cada worktree se lintea solo.
       ".claude/**",
-      "legacy/**",
       "loadtest/**",
       "coverage/**",
       ".stryker-tmp/**", // Stryker's sandbox copy of the repo, while a mutation run is going
