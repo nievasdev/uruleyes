@@ -11,7 +11,15 @@ visitor counts as new once, and a past feedback voter can vote again once.
 Run it by hand on the host, in order, from the deployment directory (`$URULEYES_DIR`). The API
 is down for the few seconds of step 3.
 
-## 1. Generate the salt and keep it in the env file
+The order matters: no API may write a salted row before the rehash runs, or the rehash would
+hash that row twice. So the API stays stopped from the rehash until the new image is up.
+
+## 1. Bring the code to the host, without restarting the API
+
+Update the checkout (it brings `scripts/rehash-ip-hashes.ts`); do not rebuild or restart the
+container yet.
+
+## 2. Generate the salt and keep it in the env file
 
 ```bash
 echo "FEEDBACK_SALT=$(openssl rand -hex 24)" >> .env.prod
@@ -20,17 +28,12 @@ echo "FEEDBACK_SALT=$(openssl rand -hex 24)" >> .env.prod
 Never change it afterwards: a new salt orphans every hash again, and the rehash refuses a second
 run (table `ip_hash_rehashes`).
 
-## 2. Deploy the code that requires it
-
-Deploy as any other change. If the API container restarts before step 1 is done, it does not
-start (`MissingFeedbackSaltError`).
-
-## 3. Stop the API, rehash, start it
+## 3. Stop the API, rehash, start the new image
 
 ```bash
 docker compose --env-file .env.prod stop
 FEEDBACK_SALT="$(grep '^FEEDBACK_SALT=' .env.prod | cut -d= -f2)" npx tsx scripts/rehash-ip-hashes.ts
-docker compose --env-file .env.prod up -d
+docker compose --env-file .env.prod up -d --build
 ```
 
 The script prints the rows it rehashed per table (`busquedas_log`, `eventos_navegacion`,
