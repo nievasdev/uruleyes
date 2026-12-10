@@ -54,10 +54,9 @@ services:
       MAX_BUSQUEDAS_POR_MINUTO: ${MAX_BUSQUEDAS_POR_MINUTO:-}
       MAX_INFLIGHT_BUSQUEDA: ${MAX_INFLIGHT_BUSQUEDA:-}
       MAX_INFLIGHT_LEY: ${MAX_INFLIGHT_LEY:-}
-      # FEEDBACK_SALT: se expone para poder setearlo, pero TODAVÍA NO está
-      # definido en el .env de prod — cambiarlo invalida los ip_hash ya
-      # guardados (rompe el dedup de votos de feedback y la continuidad de
-      # busquedas_log). Es una decisión aparte, no tomarla acá de rebote.
+      # FEEDBACK_SALT: obligatorio, el API no arranca sin él (src/api/main.ts).
+      # Cambiarlo huérfana los ip_hash guardados salvo que se rehasheen
+      # (docs/technical/runbooks: rehash-ip-hashes).
       FEEDBACK_SALT: ${FEEDBACK_SALT:-}
     # En Linux, "host.docker.internal" no existe por defecto (es una
     # convención de Docker Desktop en Mac/Windows); esto la habilita

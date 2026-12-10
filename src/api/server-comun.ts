@@ -73,14 +73,11 @@ export function servirLeyCacheada(req: express.Request, res: express.Response, n
 
 /**
  * Salt para el hash de IPs (log de búsquedas + feedback): nunca se guarda la
- * IP cruda, solo sha256(ip + salt). El salt por env permite rotarlo (invalida
- * la correlación histórica de IPs) sin tocar código. El default es un valor
- * aleatorio fijo (no adivinable como lo era "uruleyes"): el repo es privado,
- * así que sirve como salt real sin exigir configuración — pero OJO: cambiarlo
- * (o setear FEEDBACK_SALT) después de tener votos/logs reales huérfana todos
- * los ip_hash existentes (dedup y usuariosUnicos cuentan de cero).
+ * IP cruda, solo sha256(ip + salt). Sin default: main.ts no arranca el API
+ * si falta o está vacío (feedback-salt.ts). OJO: cambiarlo huérfana todos los
+ * ip_hash existentes salvo que se rehasheen (scripts/rehash-ip-hashes.ts).
  */
-const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "a2d54c9ca2426cd4dd8f14a08feba21bf2c7c441ba52b790";
+const FEEDBACK_SALT = process.env.FEEDBACK_SALT ?? "";
 
 /** IP real del cliente, priorizando el header de Cloudflare (ver trust proxy arriba). */
 export function ipReal(req: express.Request): string {

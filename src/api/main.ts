@@ -1,8 +1,9 @@
 /**
- * Entry point del API (Dockerfile y `npm run serve`). Sin lógica ni
- * condicionales a propósito: todo lo testeable vive en `arrancar()`
- * (server.ts), y este archivo se cubre importándolo con server mockeado.
+ * Entry point of the API (Dockerfile and `npm run serve`). It refuses to start without the salt of
+ * the IP hashes; everything else lives in `arrancar()` (server.ts).
  */
+import { requireFeedbackSalt } from "./feedback-salt";
 import { arrancar } from "./server";
 
+requireFeedbackSalt(process.env.FEEDBACK_SALT);
 void arrancar();

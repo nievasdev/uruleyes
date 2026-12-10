@@ -11,7 +11,8 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 ## Requirements
 
 - **R-97 — Raw IPs are never stored.** Every record keeps `ip_hash = sha256(ip + FEEDBACK_SALT)`
-  instead of the IP. The IP is the one described in R-90.
+  instead of the IP. The IP is the one described in R-90. The salt is private and required: the
+  API does not start without it or with it empty, and there is no default in the code.
 - **R-98 — Every public search is logged, after answering.** Each `/api/buscar/*` request writes
   one `busquedas_log` row (hashed IP, raw query up to 500 characters, normalized key, endpoint,
   mode, honest match count) after the response is sent, without waiting for it: a slow or
@@ -61,14 +62,6 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   dwell, a field that does not apply to the type, a report through a search endpoint or a click
   through `informe`, or a non-object body, then it is rejected without throwing.
   *Covered by:* `eventos.test.ts › validarEvento` (the fifteen `rechaza …`, `exige …` and `capea …` cases).
-- **CA-186** (R-97) — Given a production deployment, then `FEEDBACK_SALT` is set to a private
-  value.
-  *No test yet.* See "Open question" below.
-
-## Open question
-
-`FEEDBACK_SALT` has a default value written in the source code (`src/api/server-comun.ts`). Once
-the repository is public, a deployment that relies on that default has a public salt, and a
-hashed IPv4 can be reversed by trying every address. Whether to require the variable (and what
-to do without it) is a decision for the maintainer: changing the salt of an existing deployment
-orphans every hash already stored.
+- **CA-186** (R-97) — Given `FEEDBACK_SALT` missing or empty, then the API does not start and
+  says which variable to set; given it set, then the API starts.
+  *Covered by:* `feedback-salt.test.ts › requireFeedbackSalt`, `api.main.int.test.ts › main.ts (entry point)`.

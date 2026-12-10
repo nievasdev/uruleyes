@@ -15,7 +15,8 @@ through an env file (`--env-file .env.prod`, `.env.prep`), which sets at least:
 | `DATABASE_URL` | Each environment has its own database |
 | `CORS_ORIGIN` | The frontend's origin(s) |
 | `EMBED_WORKERS` | Worker threads for query embeddings (fewer = less CPU, more latency) |
-| `ADMIN_KEY`, `CLIENT_SECRET`, `FEEDBACK_SALT` | Admin key, client deterrent secret, IP hash salt |
+| `ADMIN_KEY`, `CLIENT_SECRET` | Admin key, client deterrent secret |
+| `FEEDBACK_SALT` | IP hash salt, **required**: the API does not start if it is missing or empty. Changing it orphans the stored hashes unless they are rehashed (`scripts/rehash-ip-hashes.ts`) |
 | `MEM_LIMIT`, `CPUS` | Hard caps so the container can never choke the host |
 | `DOCKER_SUBNET` | A **fixed** subnet for the environment's network |
 | `RESTART_POLICY` | `unless-stopped` in production |
