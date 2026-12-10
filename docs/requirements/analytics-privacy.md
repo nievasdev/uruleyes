@@ -12,7 +12,9 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
 
 - **R-97 — Raw IPs are never stored.** Every record keeps `ip_hash = sha256(ip + FEEDBACK_SALT)`
   instead of the IP. The IP is the one described in R-90. The salt is private and required: the
-  API does not start without it or with it empty, and there is no default in the code.
+  API does not start without it or with it empty, and there is no default in the code. The
+  hashes stored while production ran without a salt are rehashed once as
+  `sha256(old hash + FEEDBACK_SALT)` ([runbook](../technical/runbooks/rehash-ip-hashes.md)).
 - **R-98 — Every public search is logged, after answering.** Each `/api/buscar/*` request writes
   one `busquedas_log` row (hashed IP, raw query up to 500 characters, normalized key, endpoint,
   mode, honest match count) after the response is sent, without waiting for it: a slow or
@@ -63,5 +65,6 @@ Tests named below live in `src/__tests__/api.int.test.ts` unless another file is
   through `informe`, or a non-object body, then it is rejected without throwing.
   *Covered by:* `eventos.test.ts › validarEvento` (the fifteen `rechaza …`, `exige …` and `capea …` cases).
 - **CA-186** (R-97) — Given `FEEDBACK_SALT` missing or empty, then the API does not start and
-  says which variable to set; given it set, then the API starts.
-  *Covered by:* `feedback-salt.test.ts › requireFeedbackSalt`, `api.main.int.test.ts › main.ts (entry point)`.
+  says which variable to set; given it set, then the API starts. Given unsalted hashes, then the
+  rehash salts every one in every table, all or none, and refuses a second run or a missing salt.
+  *Covered by:* `feedback-salt.test.ts › requireFeedbackSalt`, `api.main.int.test.ts › main.ts (entry point)`, `ip-hash-rehash.int.test.ts › rehashIpHashes`.
