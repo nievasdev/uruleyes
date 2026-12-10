@@ -42,8 +42,8 @@ runs only the unit tests. Vitest is the runner.
 | knip | `npm run knip` | No unused files, exports or dependencies |
 | Stryker | `MUTATE=<files> npm run mutation` | Mutation score of 100% against the unit tests |
 | Stryker | `MUTATE=<files> npm run mutation:int` | Same, against the integration tests |
-| gitleaks | pre-commit hook and CI | No secrets in commits or history |
-| commitlint | commit-msg hook and CI | Conventional Commits |
+| gitleaks | pre-commit hook | No secrets in commits |
+| commitlint | commit-msg hook | Conventional Commits |
 
 ### ESLint
 

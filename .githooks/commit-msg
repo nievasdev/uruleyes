@@ -13,7 +13,7 @@ set -uo pipefail
 RAIZ="$(git rev-parse --show-toplevel)"
 cd "$RAIZ" || exit 1
 
-if ! npx --no-install commitlint --edit "$1"; then
+if ! npm run --silent lint:commit -- "$1"; then
   printf '\n✗ commit-msg: the message does not follow Conventional Commits — commit aborted.\n'
   printf '  Format: <type>(<optional scope>): <description>\n'
   printf '  Types:  feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert\n'

@@ -26,6 +26,7 @@
     "test:int": "bash test-all.sh --int",
     "test:load": "bash test-all.sh --load",
     "test:all": "bash test-all.sh --int --load",
+    "lint:commit": "commitlint --edit",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "test:integracion": "vitest run --config vitest.int.config.ts",

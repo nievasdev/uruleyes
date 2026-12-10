@@ -71,7 +71,7 @@ Every change comes with tests, and the whole suite has to pass.
 ## Commit messages
 
 [Conventional Commits](https://www.conventionalcommits.org), checked locally by the
-`commit-msg` hook and in CI for every pull request:
+`commit-msg` hook:
 
 ```
 <type>(<optional scope>): <description>
@@ -89,8 +89,7 @@ Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`
 1. Fork the repository and create a branch from `main`.
 2. Make your change, with tests.
 3. Open a pull request against `main`. Explain what it changes and why.
-4. CI runs the checks. For first-time contributors a maintainer approves the run first.
-5. A maintainer reviews it. Only maintainers merge, and merging to `main` deploys.
+4. A maintainer runs the checks (`./test-all.sh --int`) and reviews it. Only maintainers merge.
 
 ## Being a good citizen with the data sources
 

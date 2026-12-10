@@ -47,9 +47,9 @@ without a canary.
 
 ### Continuous integration and deployment
 
-`.github/workflows/ci.yml` runs the tests on every push and pull request and scans the history
-for secrets. It does not deploy: the CI of a public repository must not reach the server. The
-maintainer deploys by running `deploy.sh prod` on the server after merging to `main`.
+There is no CI service: the git hooks run the checks locally (`.githooks/`), and the maintainer
+runs them on pull requests before merging. Nothing deploys automatically: the maintainer runs
+`deploy.sh prod` on the server after merging to `main`.
 
 ## Host prerequisites (one-time)
 
