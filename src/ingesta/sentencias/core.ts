@@ -68,7 +68,7 @@ function recortar(texto: string, desde: number, hasta: number): string {
 
 /** Clave de dedup de una cita. */
 function claveCita(c: CitaNormativa): string {
-  return `${c.tipoNorma}|${c.numeroNorma ?? c.codigo ?? ""}|${c.articulo ?? ""}`;
+  return `${c.tipoNorma}|${c.numeroNorma ?? c.codigo ?? ""}|${c.anioNorma ?? ""}|${c.articulo ?? ""}`;
 }
 
 /**
