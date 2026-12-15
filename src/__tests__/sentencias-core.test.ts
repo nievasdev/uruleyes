@@ -67,6 +67,19 @@ describe("extraerCitas", () => {
     });
   });
 
+  it("keeps decrees with the same number but different years as separate citations (#1)", () => {
+    const citas = extraerCitas("decreto 324/2007 y decreto 324/2008");
+    expect(citas).toHaveLength(2);
+    expect(citas[0]).toMatchObject({ tipoNorma: "decreto", numeroNorma: 324, anioNorma: 2007 });
+    expect(citas[1]).toMatchObject({ tipoNorma: "decreto", numeroNorma: 324, anioNorma: 2008 });
+  });
+
+  it("still deduplicates the same decree cited twice", () => {
+    const citas = extraerCitas("decreto 324/007 y, nuevamente, decreto Nº 324/2007");
+    expect(citas).toHaveLength(1);
+    expect(citas[0]).toMatchObject({ tipoNorma: "decreto", numeroNorma: 324, anioNorma: 2007 });
+  });
+
   it("'decreto-ley 14.219' → tipoNorma decreto_ley, y NO aparece también como ley", () => {
     const citas = extraerCitas("conforme al decreto-ley 14.219 y sus modificativas");
     expect(citas).toHaveLength(1);
